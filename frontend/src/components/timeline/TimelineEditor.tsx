@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
-  getTimeline, saveTimeline, fetchShots,
+  getTimeline, saveTimeline, fetchScenes, fetchShots,
   startTimelineRender, getTimelineRenderStatus,
   uploadVideoAsset, getVideoAssetUrl,
   uploadAudioReference, getAudioUrl,
@@ -272,6 +272,119 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     };
   }, [hydrateTimeline, projectId]);
 
+  const appendShotsToTimeline = useCallback(async (
+    shots: Awaited<ReturnType<typeof fetchShots>>,
+    scopeLabel: string,
+    orderLabel: string,
+  ) => {
+    const readyShots = shots
+      .filter((shot) => !shot.hidden)
+      .map((shot) => {
+        const take = shot.video_takes?.find((item) => item.selected) || shot.video_takes?.[0];
+        const path = shot.video_clip_path || take?.path;
+        return path ? { shot, take, path, sourceId: take ? `${shot.id}_${take.id}` : shot.id } : null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    if (readyShots.length === 0) {
+      setSceneImportMessage(`${scopeLabel}没有已生成视频`);
+      return;
+    }
+
+    const currentTimeline = useStudioStore.getState().timeline;
+    if (currentTimeline.projectId !== projectId) {
+      throw new Error("时间线项目尚未加载完成，请稍后重试");
+    }
+    const existingVideoClips = currentTimeline.videoTracks.flatMap((track) => track.clips);
+    const existingSourceIds = new Set(existingVideoClips.map((clip) => clip.sourceId));
+    const existingShotSources = existingVideoClips
+      .filter((clip) => clip.sourceType === "shot")
+      .map((clip) => clip.sourceId);
+    const candidates = readyShots.filter(({ shot, sourceId }) =>
+      !existingSourceIds.has(shot.id)
+      && !existingSourceIds.has(sourceId)
+      && !existingShotSources.some((existingId) =>
+        existingId === shot.id || existingId.startsWith(`${shot.id}_`),
+      ),
+    );
+    const skippedCount = readyShots.length - candidates.length;
+    if (candidates.length === 0) {
+      setSceneImportMessage(`${scopeLabel}的 ${skippedCount} 段视频都已在时间线上`);
+      return;
+    }
+
+    const clipsWithDuration: Array<(typeof candidates)[number] & { duration: number | null }> = [];
+    for (let index = 0; index < candidates.length; index += 4) {
+      const batch = await Promise.all(candidates.slice(index, index + 4).map(async (item) => ({
+        ...item,
+        duration: await readVideoDuration(item.path),
+      })));
+      clipsWithDuration.push(...batch);
+    }
+
+    const latestTimeline = useStudioStore.getState().timeline;
+    if (latestTimeline.projectId !== projectId) {
+      throw new Error("当前项目已切换，未修改时间线");
+    }
+    let cursor = (latestTimeline.videoTracks[0]?.clips ?? []).reduce((max, clip) => {
+      const trimIn = clip.trimInSeconds ?? 0;
+      const duration = typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > trimIn
+        ? clip.trimOutSeconds - trimIn
+        : typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
+          ? clip.mediaDurationSeconds
+          : 5;
+      return Math.max(max, clip.startTime + duration);
+    }, 0);
+
+    setTimelineProjectId(projectId);
+    pushUndoSnapshot();
+    let audioTrackId = latestTimeline.audioTracks.find((track) => track.clips.length === 0)?.id;
+    if (!audioTrackId) {
+      addAudioTrack();
+      audioTrackId = useStudioStore.getState().activeAudioTrackId || undefined;
+    }
+
+    for (const item of clipsWithDuration) {
+      const duration = item.duration && item.duration > 0 ? item.duration : null;
+      const groupId = `scene_${item.shot.scene_id ?? "unassigned"}_${item.shot.id}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+      const name = item.take ? `${item.shot.name} (Take ${item.take.id})` : item.shot.name;
+      addTimelineClip("video", {
+        sourceType: "shot",
+        sourceId: item.sourceId,
+        name,
+        sourceUrl: item.path,
+        trimInSeconds: 0,
+        trimOutSeconds: duration,
+        startTime: cursor,
+        mediaDurationSeconds: duration,
+        groupId,
+      });
+      addTimelineClip("audio", {
+        sourceType: "shot",
+        sourceId: item.sourceId,
+        name: `${name} (Audio)`,
+        sourceUrl: item.path,
+        trimInSeconds: 0,
+        trimOutSeconds: duration,
+        startTime: cursor,
+        mediaDurationSeconds: duration,
+        groupId,
+      }, audioTrackId);
+      cursor += duration ?? 5;
+    }
+
+    const unknownDurationCount = clipsWithDuration.filter((item) => !item.duration || item.duration <= 0).length;
+    const skipped = skippedCount ? `，跳过 ${skippedCount} 段已导入视频` : "";
+    const durationNote = unknownDurationCount ? `，${unknownDurationCount} 段时长暂按 5 秒排布` : "";
+    setSceneImportMessage(`已按${orderLabel}追加 ${candidates.length} 段视频${skipped}${durationNote}`);
+  }, [
+    addAudioTrack,
+    addTimelineClip,
+    projectId,
+    pushUndoSnapshot,
+    setTimelineProjectId,
+  ]);
+
   const handleImportSceneVideos = useCallback(async () => {
     if (!selectedSceneId || !timelineReady || sceneImporting || sceneImportLockRef.current) return;
     sceneImportLockRef.current = true;
@@ -279,101 +392,8 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     setSceneImportMessage("");
     try {
       const sceneShots = await fetchShots(projectId, selectedSceneId);
-      const readyShots = sceneShots
-        .filter((shot) => !shot.hidden)
-        .sort((a, b) => (a.sequence_order ?? 0) - (b.sequence_order ?? 0))
-        .map((shot) => {
-          const take = shot.video_takes?.find((item) => item.selected) || shot.video_takes?.[0];
-          const path = shot.video_clip_path || take?.path;
-          return path ? { shot, take, path, sourceId: take ? `${shot.id}_${take.id}` : shot.id } : null;
-        })
-        .filter((item): item is NonNullable<typeof item> => item !== null);
-
-      if (readyShots.length === 0) {
-        setSceneImportMessage("当前场景没有已生成视频");
-        return;
-      }
-
-      const currentTimeline = useStudioStore.getState().timeline;
-      if (currentTimeline.projectId !== projectId) {
-        throw new Error("时间线项目尚未加载完成，请稍后重试");
-      }
-      const existingSourceIds = new Set(
-        currentTimeline.videoTracks.flatMap((track) => track.clips.map((clip) => clip.sourceId)),
-      );
-      const candidates = readyShots.filter(({ shot, sourceId }) =>
-        !existingSourceIds.has(shot.id) && !existingSourceIds.has(sourceId),
-      );
-      const skippedCount = readyShots.length - candidates.length;
-      if (candidates.length === 0) {
-        setSceneImportMessage(`当前场景的 ${skippedCount} 段视频都已在时间线上`);
-        return;
-      }
-
-      const clipsWithDuration: Array<(typeof candidates)[number] & { duration: number | null }> = [];
-      for (let index = 0; index < candidates.length; index += 4) {
-        const batch = await Promise.all(candidates.slice(index, index + 4).map(async (item) => ({
-          ...item,
-          duration: await readVideoDuration(item.path),
-        })));
-        clipsWithDuration.push(...batch);
-      }
-
-      const latestTimeline = useStudioStore.getState().timeline;
-      if (latestTimeline.projectId !== projectId) {
-        throw new Error("当前项目已切换，未修改时间线");
-      }
-      let cursor = (latestTimeline.videoTracks[0]?.clips ?? []).reduce((max, clip) => {
-        const trimIn = clip.trimInSeconds ?? 0;
-        const duration = typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > trimIn
-          ? clip.trimOutSeconds - trimIn
-          : typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
-            ? clip.mediaDurationSeconds
-            : 5;
-        return Math.max(max, clip.startTime + duration);
-      }, 0);
-
-      setTimelineProjectId(projectId);
-      pushUndoSnapshot();
-      let audioTrackId = latestTimeline.audioTracks.find((track) => track.clips.length === 0)?.id;
-      if (!audioTrackId) {
-        addAudioTrack();
-        audioTrackId = useStudioStore.getState().activeAudioTrackId || undefined;
-      }
-
-      for (const item of clipsWithDuration) {
-        const duration = item.duration && item.duration > 0 ? item.duration : null;
-        const groupId = `scene_${selectedSceneId}_${item.shot.id}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-        const name = item.take ? `${item.shot.name} (Take ${item.take.id})` : item.shot.name;
-        addTimelineClip("video", {
-          sourceType: "shot",
-          sourceId: item.sourceId,
-          name,
-          sourceUrl: item.path,
-          trimInSeconds: 0,
-          trimOutSeconds: duration,
-          startTime: cursor,
-          mediaDurationSeconds: duration,
-          groupId,
-        });
-        addTimelineClip("audio", {
-          sourceType: "shot",
-          sourceId: item.sourceId,
-          name: `${name} (Audio)`,
-          sourceUrl: item.path,
-          trimInSeconds: 0,
-          trimOutSeconds: duration,
-          startTime: cursor,
-          mediaDurationSeconds: duration,
-          groupId,
-        }, audioTrackId);
-        cursor += duration ?? 5;
-      }
-
-      const unknownDurationCount = clipsWithDuration.filter((item) => !item.duration || item.duration <= 0).length;
-      const skipped = skippedCount ? `，跳过 ${skippedCount} 段已导入视频` : "";
-      const durationNote = unknownDurationCount ? `，${unknownDurationCount} 段时长暂按 5 秒排布` : "";
-      setSceneImportMessage(`已按镜头顺序追加 ${candidates.length} 段视频${skipped}${durationNote}`);
+      sceneShots.sort((a, b) => (a.sequence_order ?? 0) - (b.sequence_order ?? 0));
+      await appendShotsToTimeline(sceneShots, "当前场景", "镜头顺序");
     } catch (error) {
       setSceneImportMessage(error instanceof Error ? error.message : "导入场景视频失败");
     } finally {
@@ -381,15 +401,54 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       setSceneImporting(false);
     }
   }, [
-    addAudioTrack,
-    addTimelineClip,
+    appendShotsToTimeline,
     projectId,
-    pushUndoSnapshot,
     sceneImporting,
     selectedSceneId,
-    setTimelineProjectId,
     timelineReady,
   ]);
+
+  const handleImportAllSceneVideos = useCallback(async () => {
+    if (!timelineReady || sceneImporting || sceneImportLockRef.current) return;
+    sceneImportLockRef.current = true;
+    setSceneImporting(true);
+    setSceneImportMessage("");
+    try {
+      const [scenes, projectShots] = await Promise.all([
+        fetchScenes(projectId),
+        fetchShots(projectId),
+      ]);
+      if (scenes.length === 0) {
+        setSceneImportMessage("项目还没有场次");
+        return;
+      }
+
+      const orderedScenes = scenes
+        .map((scene, index) => ({ scene, index }))
+        .sort((a, b) =>
+          (a.scene.sequence_order ?? 0) - (b.scene.sequence_order ?? 0) || a.index - b.index,
+        );
+      const sceneOrder = new Map(orderedScenes.map(({ scene }, index) => [scene.id, index]));
+      const orderedShots = projectShots
+        .filter((shot) => !shot.hidden && shot.scene_id && sceneOrder.has(shot.scene_id))
+        .sort((a, b) =>
+          sceneOrder.get(a.scene_id!)! - sceneOrder.get(b.scene_id!)!
+          || (a.sequence_order ?? 0) - (b.sequence_order ?? 0),
+        );
+      await appendShotsToTimeline(orderedShots, "全剧", "场次和镜头顺序");
+    } catch (error) {
+      setSceneImportMessage(error instanceof Error ? error.message : "生成全剧粗剪失败");
+    } finally {
+      sceneImportLockRef.current = false;
+      setSceneImporting(false);
+    }
+  }, [
+    appendShotsToTimeline,
+    projectId,
+    sceneImporting,
+    timelineReady,
+  ]);
+
 
   useEffect(() => {
     if (!hasLoadedTimelineRef.current) return;
@@ -3136,12 +3195,21 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
                 <button
                   className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-studio-accent/30 bg-studio-accent/10 text-xs text-studio-accent hover:bg-studio-accent/20 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => { void handleImportAllSceneVideos(); }}
+                  disabled={!timelineReady || sceneImporting}
+                  title="按场次和镜头顺序追加全剧尚未入轨的已生成视频，保留现有剪辑"
+                >
+                  {sceneImporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clapperboard className="w-3.5 h-3.5" />}
+                  全剧粗剪
+                </button>
+                <button
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-studio-border bg-studio-bg text-xs text-studio-muted hover:text-studio-text hover:border-studio-accent/40 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                   onClick={() => { void handleImportSceneVideos(); }}
                   disabled={!timelineReady || !selectedSceneId || sceneImporting}
                   title={selectedSceneId ? "按镜头顺序导入当前场景中尚未导入的生成视频" : "请先在分镜页选择场景"}
                 >
                   {sceneImporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                  导入当前场景
+                  当前场景
                 </button>
                 {sceneImportMessage && (
                   <span className="max-w-[220px] truncate text-[10px] text-studio-muted" title={sceneImportMessage}>
