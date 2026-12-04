@@ -821,6 +821,17 @@ export async function generateShotVideo(req: ShotVideoRequest): Promise<ShotVide
       extra_params: req.extra_params || {},
     }),
   });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    let detail = text;
+    try {
+      const body = JSON.parse(text);
+      if (typeof body.detail === "string") detail = body.detail;
+    } catch {
+      // Keep the response body as the most useful available error detail.
+    }
+    throw new Error(detail || `Video generation failed (HTTP ${resp.status})`);
+  }
   return resp.json();
 }
 

@@ -9,7 +9,8 @@ import {
   type ShotResponse,
 } from "@/lib/api";
 import { ScenePanel } from "./ScenePanel";
-import { findRecoverableSceneFrameQueue, SceneFrameQueue } from "./SceneFrameQueue";
+import { findRecoverableSceneQueue, SceneFrameQueue } from "./SceneFrameQueue";
+import { SceneVideoQueue } from "./SceneVideoQueue";
 import { ShotCreatePanel } from "./ShotCreatePanel";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers,
@@ -55,7 +56,7 @@ export function ShotComposer({ projectId }: { projectId: string }) {
     if (restoredQueueProjectRef.current === projectId) return;
     restoredQueueProjectRef.current = projectId;
     if (!selectedSceneId) {
-      const recoverableSceneId = findRecoverableSceneFrameQueue(projectId);
+      const recoverableSceneId = findRecoverableSceneQueue(projectId);
       if (recoverableSceneId) setSelectedSceneId(recoverableSceneId);
     }
   }, [projectId, selectedSceneId, setSelectedSceneId]);
@@ -255,6 +256,14 @@ export function ShotComposer({ projectId }: { projectId: string }) {
               sceneId={selectedSceneId}
               shots={sortedShots}
               modelId={selectedStoryboardDriver}
+            />
+          )}
+          {selectedSceneId && (
+            <SceneVideoQueue
+              key={projectId + ":video:" + selectedSceneId}
+              projectId={projectId}
+              sceneId={selectedSceneId}
+              shots={sortedShots}
             />
           )}
 

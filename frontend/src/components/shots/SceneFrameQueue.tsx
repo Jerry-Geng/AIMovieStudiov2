@@ -10,6 +10,7 @@ import {
   type ShotResponse,
 } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
+import { claimSceneQueue } from "./SceneQueueCoordinator";
 
 type FailedShot = { shotId: string; name: string; error: string };
 type QueueState = {
@@ -28,13 +29,16 @@ type QueueState = {
 
 const activeRuns = new Set<string>();
 
-export function findRecoverableSceneFrameQueue(projectId: string): string | null {
-  const prefix = "ai-movie-studio:frame-queue:v1:" + projectId + ":";
+export function findRecoverableSceneQueue(projectId: string): string | null {
+  const prefixes = [
+    "ai-movie-studio:frame-queue:v1:" + projectId + ":",
+    "ai-movie-studio:video-queue:v1:" + projectId + ":",
+  ];
   let candidate: QueueState | null = null;
   try {
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const key = window.localStorage.key(index);
-      if (!key?.startsWith(prefix)) continue;
+      if (!key || !prefixes.some((prefix) => key.startsWith(prefix))) continue;
       const state = readQueue(key);
       if (!state || !["running", "paused", "failed"].includes(state.status)) continue;
       if (!candidate || state.updatedAt > candidate.updatedAt) candidate = state;
@@ -136,6 +140,11 @@ async function runQueue(
   refreshShots: () => Promise<void>,
 ): Promise<void> {
   if (activeRuns.has(key)) return;
+  const releaseQueue = await claimSceneQueue(key);
+  if (!releaseQueue || activeRuns.has(key)) {
+    releaseQueue?.();
+    return;
+  }
   activeRuns.add(key);
 
   const save = (state: QueueState) => writeQueue(key, state, publish);
@@ -263,6 +272,7 @@ async function runQueue(
     }
   } finally {
     activeRuns.delete(key);
+    releaseQueue();
   }
 }
 
