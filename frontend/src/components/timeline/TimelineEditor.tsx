@@ -52,15 +52,27 @@ import {
 } from "lucide-react";
 import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
+import { DissolvePreview } from "./DissolvePreview";
 import { planStoryboardPreview } from "@/lib/storyboardPreview";
 import { planShotTimelineImports, type ExistingShotTimelineClip } from "@/lib/shotTimelineImport";
 import {
   getTimelineAudioTiming, getTimelinePlaybackTracks, hasLinkedTimelineAudio,
   stopTimelineAudio, syncTimelineAudio,
 } from "@/lib/timelineAudio";
+import { isTimelinePictureStill, planTimelineDissolves, timelinePictureSpeed } from "@/lib/timelineDissolve";
 
 interface TimelineEditorProps {
   projectId?: string;
+}
+
+function seekPreviewVideo(video: HTMLVideoElement, sourceUrl: string, seconds: number) {
+  video.pause();
+  if (video.src !== new URL(sourceUrl, window.location.href).href) {
+    video.src = sourceUrl;
+    video.load();
+  }
+  const time = Math.max(0, seconds);
+  if (Math.abs(video.currentTime - time) > 0.001) video.currentTime = time;
 }
 
 const TIMELINE_FORMATS = [
@@ -202,27 +214,8 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const fullscreenVideoRef = useRef<HTMLVideoElement | null>(null);
   const activeTimelineAudioRef = useRef(new Map<string, HTMLAudioElement>());
   const togglePlaySequenceRef = useRef<() => void>(() => {});
-  const seekToTimelineTimeRef = useRef<(t: number) => void>(() => {});
+  const seekToTimelineTimeRef = useRef<(t: number, shouldSnap?: boolean) => void>(() => {});
   const playheadSecondsRef = useRef(0);
-  const lastScrubClipIdRef = useRef<string | null>(null);
-  const lastScrubPreviewModeRef = useRef<string | null>(null);
-  const lastScrubPreviewUrlRef = useRef<string | null>(null);
-  const lastSeekTimeRef = useRef<number | null>(null);
-  const dissolveNextVideoRef = useRef<HTMLVideoElement | null>(null);
-  const dissolvePrevVideoRef = useRef<HTMLVideoElement | null>(null);
-  const dissolveNextAudioRef = useRef<HTMLAudioElement | null>(null);
-  const dissolvePrevAudioRef = useRef<HTMLAudioElement | null>(null);
-  const [isDissolveNextReady, setIsDissolveNextReady] = useState(false);
-  const [isDissolvePrevReady, setIsDissolvePrevReady] = useState(false);
-  const [isDissolveCompositing, setIsDissolveCompositing] = useState(false); // kept for audio effect deps; use isCompositing for video
-  // Tracks whether the base video has finished loading/seeking after a
-  // source switch at the cut. Compositing stays on until this is true,
-  // preventing a tail flash if the base hasn't caught up yet.
-  const [baseReadyAfterCut, setBaseReadyAfterCut] = useState(true);
-  // When the base video starts clip B with a dissolve offset (overlap model),
-  // this tracks how many seconds the base video is ahead of the timeline
-  // position.  handleTimeUpdate subtracts this when computing the playhead.
-  const playbackOffsetRef = useRef(0);
   const timelineCanvasRef = useRef<HTMLDivElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const hasLoadedTimelineRef = useRef(false);
@@ -775,7 +768,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const videoLayout = useMemo(() => {
     const clips = v1?.clips ?? [];
     return clips.map((c) => {
-      const speed = c.speed || 1;
+      const speed = timelinePictureSpeed(c.speed);
       const rawDuration =
         typeof c.trimOutSeconds === "number" && c.trimOutSeconds > c.trimInSeconds
           ? c.trimOutSeconds - c.trimInSeconds
@@ -853,223 +846,30 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   }, [playheadSeconds, v1?.clips, videoLayout]);
 
   // Cross-dissolve preview overlay: renders a second video element and crossfades it
-  const dissolveOverlay = useMemo(() => {
-    if (!v1?.clips.length) return null;
-    const layout = videoLayout.find((l) => playheadSeconds >= l.start && playheadSeconds < l.end);
-    if (!layout) return null;
-    const clip = v1.clips.find((c) => c.id === layout.id);
-    if (!clip) return null;
-
-    const idx = videoLayout.findIndex((vl) => vl.id === clip.id);
-    const timeInClip = playheadSeconds - layout.start;
-    const clipDuration = layout.duration;
-
-    const smoothstep01 = (x: number) => {
-      const t = Math.max(0, Math.min(1, x));
-      return t * t * (3 - 2 * t);
-    };
-
-    const preloadMarginSeconds = 0.6;
-
-    // Identify a dissolve junction (prev -> next) regardless of which side the playhead is on.
-    const findJunction = (): {
-      prevClip: any;
-      nextClip: any;
-      prevLayout: { id: string; start: number; end: number; duration: number };
-      nextLayout: { id: string; start: number; end: number; duration: number };
-    } | null => {
-      // If current clip has dissolve out and next has dissolve in
-      if (clip.transitionOut?.type === "dissolve" && idx >= 0 && idx < videoLayout.length - 1) {
-        const nextLayout = videoLayout[idx + 1];
-        const nextClip = v1.clips.find((c) => c.id === nextLayout.id);
-        if (nextClip?.transitionIn?.type === "dissolve") {
-          return { prevClip: clip, nextClip, prevLayout: layout, nextLayout };
-        }
-      }
-
-      // If current clip has dissolve in and previous has dissolve out
-      if (clip.transitionIn?.type === "dissolve" && idx > 0) {
-        const prevLayout = videoLayout[idx - 1];
-        const prevClip = v1.clips.find((c) => c.id === prevLayout.id);
-        if (prevClip?.transitionOut?.type === "dissolve") {
-          return { prevClip, nextClip: clip, prevLayout, nextLayout: layout };
-        }
-      }
-
-      return null;
-    };
-
-    const j = findJunction();
-    if (!j?.prevClip?.sourceUrl || !j?.nextClip?.sourceUrl) return null;
-
-    const prevDur = j.prevLayout.duration;
-    const nextDur = j.nextLayout.duration;
-    const outDur = Math.max(0.1, Math.min(j.prevClip.transitionOut?.durationSeconds ?? 0, prevDur));
-    const inDur = Math.max(0.1, Math.min(j.nextClip.transitionIn?.durationSeconds ?? 0, nextDur));
-    const total = Math.max(0.001, outDur + inDur);
-
-    // Keep compositing active briefly after the dissolve window ends.
-    // This prevents a 1-frame flash when the base video swaps sources at the cut.
-    const postHoldSeconds = 0.12;
-
-    const cutTime = j.prevLayout.end;
-    const tRel = playheadSeconds - cutTime;
-
-    // Only return overlay info within a small window around the dissolve to enable preloading.
-    if (tRel < -outDur - preloadMarginSeconds) return null;
-    if (tRel > inDur + postHoldSeconds + preloadMarginSeconds) return null;
-
-    const mixInput = (tRel + outDur) / total;
-    const mix = smoothstep01(mixInput);
-    const prevOpacity = 1 - mix;
-    const nextOpacity = mix;
-
-    const prevTrimIn = typeof j.prevClip.trimInSeconds === "number" ? j.prevClip.trimInSeconds : 0;
-    const nextTrimIn = typeof j.nextClip.trimInSeconds === "number" ? j.nextClip.trimInSeconds : 0;
-
-    // Time mapping for an overlap-based dissolve:
-    // - before the cut, we show the head of the next clip "early" (as if it started outDur earlier)
-    // - after the cut, we continue from that point.
-    // This makes the dissolve continuous and matches what an NLE does with media handles.
-    const prevWindowStart = Math.max(0, prevDur - outDur);
-    const tOverlap = tRel + outDur; // continues past the dissolve for postHoldSeconds
-    const prevTimeIn = Math.max(0, Math.min(prevDur - 0.01, prevWindowStart + tOverlap));
-    const nextTimeIn = Math.max(0, Math.min(nextDur - 0.01, tOverlap));
-
-    const active = tRel >= -outDur && tRel <= inDur + postHoldSeconds;
-
-    return {
-      prev: {
-        src: j.prevClip.sourceUrl as string,
-        clipId: j.prevClip.id as string,
-        timeSeconds: prevTrimIn + prevTimeIn,
-        useEmbeddedAudio: !hasLinkedTimelineAudio(j.prevClip, audioTracks),
-        opacity: prevOpacity,
-        active,
-      },
-      next: {
-        src: j.nextClip.sourceUrl as string,
-        clipId: j.nextClip.id as string,
-        timeSeconds: nextTrimIn + nextTimeIn,
-        useEmbeddedAudio: !hasLinkedTimelineAudio(j.nextClip, audioTracks),
-        opacity: nextOpacity,
-        active,
-      },
-      active,
-      tRelSeconds: tRel,
-      cutTimeSeconds: cutTime,
-    };
-  }, [audioTracks, defaultClipSeconds, playheadSeconds, v1?.clips, videoLayout]);
-
-  const nextOverlay = dissolveOverlay?.next ?? null;
-  const prevOverlay = dissolveOverlay?.prev ?? null;
-  const dissolveActive = dissolveOverlay?.active ?? false;
-  const dissolveTRelSeconds = (dissolveOverlay as any)?.tRelSeconds ?? null;
-  const hideBaseAroundCut = typeof dissolveTRelSeconds === "number" && Math.abs(dissolveTRelSeconds) < 0.08;
-
-  const shouldCompositeNow =
-    dissolveActive &&
-    !!nextOverlay &&
-    !!prevOverlay &&
-    nextOverlay.active &&
-    prevOverlay.active &&
-    isDissolveNextReady &&
-    isDissolvePrevReady;
-
-  // Compute base visibility inline (not via useEffect) so the base and
-  // overlay swap on the SAME render.  This avoids a 1-frame black gap at
-  // the dissolve tail where the overlay has disappeared but the base hasn't
-  // been told to show yet.
-  //
-  // The "latched compositing" state is tracked via a ref so it updates
-  // synchronously during render (no 1-render delay from useEffect).
-  const compositingLatchRef = useRef(false);
-  // Latch on: as soon as we should composite, latch on
-  if (shouldCompositeNow) compositingLatchRef.current = true;
-  // Latch off: when dissolve is over AND base is ready
-  if (!dissolveActive && baseReadyAfterCut) compositingLatchRef.current = false;
-  // Safety: if dissolve is over but base never ready, force off after 2s
-  useEffect(() => {
-    if (!dissolveActive && !baseReadyAfterCut) {
-      const t = window.setTimeout(() => setBaseReadyAfterCut(true), 2000);
-      return () => window.clearTimeout(t);
-    }
-  }, [dissolveActive, baseReadyAfterCut]);
-
-  const isCompositing = compositingLatchRef.current;
-
-  // Sync state for audio effect dependencies (refs don't trigger re-renders)
-  useEffect(() => {
-    setIsDissolveCompositing(isCompositing);
-  }, [isCompositing]);
-
-  const baseVisible =
-    !hideBaseAroundCut &&
-    !shouldCompositeNow &&
-    (!isCompositing || (!dissolveActive && baseReadyAfterCut));
-
-  const lastDissolveActiveRef = useRef(false);
-  useEffect(() => {
-    // When scrubbing across the cut, we may hide the base video during the dissolve.
-    // As soon as the dissolve ends, force the base video to re-sync to the correct frame
-    // to avoid a 1-frame flash/jump.
-    const wasActive = lastDissolveActiveRef.current;
-    lastDissolveActiveRef.current = dissolveActive;
-    if (!wasActive || dissolveActive) return;
-
-    const v = videoRef.current;
-    if (!v) return;
-
-    const layoutIndex = videoLayout.findIndex((l) => playheadSeconds >= l.start && playheadSeconds < l.end);
-    if (layoutIndex < 0) return;
-    const layout = videoLayout[layoutIndex];
-    const clip = v1?.clips?.[layoutIndex];
-    if (!clip || !clip.sourceUrl) return;
-    if (clip.sourceType === "asset_image") return;
-
-    const targetTimeRaw = clip.trimInSeconds + (playheadSeconds - layout.start);
-    const maxMediaTime =
-      typeof clip.trimOutSeconds === "number"
-        ? clip.trimOutSeconds
-        : typeof (clip as any).mediaDurationSeconds === "number"
-          ? (clip as any).mediaDurationSeconds
-          : null;
-    const targetTime =
-      typeof maxMediaTime === "number" ? Math.min(targetTimeRaw, Math.max(0, maxMediaTime - 0.01)) : targetTimeRaw;
-
-    if (!isPlayingSequence) {
-      // Scrubbing: full re-sync (switch source + seek)
-      const nextSrc = clip.sourceUrl;
-      const currentSrc = v.src;
-      const resolvedNextSrc = nextSrc.startsWith("http") ? nextSrc : new URL(nextSrc, window.location.origin).href;
-      if (currentSrc !== resolvedNextSrc) {
-        v.src = nextSrc;
-        v.load();
-      }
-      try {
-        v.currentTime = Math.max(0, targetTime);
-      } catch {
-        // ignore
-      }
-      playbackOffsetRef.current = 0;
-    } else {
-      // Playback: the base video started clip B with a dissolve offset
-      // (seekOffset = outDur).  The offset persists for the entire clip B
-      // because the base video is always outDur ahead of the timeline
-      // position (overlap model).  Do NOT reset it here — that would cause
-      // the playhead to jump forward by outDur.
-      // Just correct any drift from the expected position.
-      const expectedTime = targetTime + playbackOffsetRef.current;
-      const drift = Math.abs((v.currentTime ?? 0) - expectedTime);
-      if (drift > 0.04) {
-        try {
-          v.currentTime = Math.max(0, expectedTime);
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }, [dissolveActive, isPlayingSequence, playheadSeconds, v1?.clips, videoLayout]);
+  const pictureFps = timeline.fps || 24;
+  const dissolves = useMemo(
+    () => planTimelineDissolves(v1?.clips ?? [], pictureFps),
+    [v1?.clips, pictureFps],
+  );
+  const frame = Math.floor(playheadSeconds * pictureFps + 1e-7);
+  const activeDissolve = dissolves.find((plan) => frame >= plan.start && frame < plan.end);
+  // Load the next pair before it is needed so decoding can start before the cut.
+  const previewDissolve = activeDissolve ?? dissolves.find(
+    (plan) => plan.start > frame && plan.start - frame <= pictureFps * 0.6,
+  );
+  const dissolvePreview = previewDissolve && (
+    <DissolvePreview
+      key={JSON.stringify([
+        previewDissolve.cut,
+        previewDissolve.left.clip.id, previewDissolve.left.clip.sourceUrl,
+        previewDissolve.right.clip.id, previewDissolve.right.clip.sourceUrl,
+      ])}
+      plan={previewDissolve}
+      frame={frame}
+      fps={pictureFps}
+      playing={isPlayingSequence}
+    />
+  );
 
   const audioLayouts = useMemo(() => {
     return (audioTracks ?? []).map((track) => {
@@ -1230,12 +1030,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       videoRef.current.pause();
       videoRef.current.muted = false;
     }
-    if (dissolveNextAudioRef.current) {
-      dissolveNextAudioRef.current.pause();
-    }
-    if (dissolvePrevAudioRef.current) {
-      dissolvePrevAudioRef.current.pause();
-    }
     stopTimelineAudio(activeTimelineAudioRef.current);
     setIsPlayingSequence(false);
     setPlayingIndex(null);
@@ -1245,76 +1039,11 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     (videoClip: TimelineClip | null) => {
       const video = videoRef.current;
       if (!video) return;
-      video.muted = dissolveActive || shouldCompositeNow || isDissolveCompositing
-        || !!(videoClip && hasLinkedTimelineAudio(videoClip, audioTracks));
+      video.muted = !!(videoClip && hasLinkedTimelineAudio(videoClip, audioTracks));
     },
-    [audioTracks, dissolveActive, isDissolveCompositing, shouldCompositeNow]
+    [audioTracks]
   );
 
-  const syncDissolveAudio = useCallback(
-    async (
-      a: HTMLAudioElement,
-      lastSrcRef: ReturnType<typeof useRef<string | null>>,
-      overlay: { src: string; timeSeconds: number; volume: number } | null,
-      enabled: boolean
-    ) => {
-      if (!enabled || !overlay) {
-        a.pause();
-        return;
-      }
-
-      const targetVolume = Math.max(0, Math.min(1, overlay.volume));
-      a.volume = targetVolume;
-      a.muted = false;
-      a.preload = "auto";
-
-      const nextSrc = overlay.src;
-      const domHasSrc = (a.currentSrc && a.currentSrc.length > 0) || (a.src && a.src.length > 0);
-      const isSameSrc = lastSrcRef.current === nextSrc && domHasSrc;
-      if (!isSameSrc) {
-        lastSrcRef.current = nextSrc;
-        a.pause();
-        a.src = nextSrc;
-        a.load();
-        if (a.readyState < 1) {
-          await new Promise<void>((resolve, reject) => {
-            const timeout = window.setTimeout(() => reject(new Error("Audio load timeout")), 7000);
-            const onLoaded = () => {
-              window.clearTimeout(timeout);
-              resolve();
-            };
-            const onErr = () => {
-              window.clearTimeout(timeout);
-              reject(new Error("Audio load error"));
-            };
-            a.addEventListener("loadedmetadata", onLoaded, { once: true });
-            a.addEventListener("error", onErr, { once: true });
-          });
-        }
-      }
-
-      const targetTime = Math.max(0, overlay.timeSeconds);
-      const drift = Math.abs((a.currentTime ?? 0) - targetTime);
-      if (drift > 0.15) {
-        try {
-          a.currentTime = targetTime;
-        } catch {
-          // ignore
-        }
-      }
-
-      if (isPlayingSequence) {
-        try {
-          await a.play();
-        } catch {
-          // ignore
-        }
-      } else {
-        a.pause();
-      }
-    },
-    [isPlayingSequence]
-  );
 
   const syncAllAudioAtTime = useCallback((timeSeconds: number) => {
     syncTimelineAudio(activeTimelineAudioRef.current, playbackAudioTracksRef.current, timeSeconds);
@@ -1443,13 +1172,13 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       if (e.key === "ArrowLeft" && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault();
         const fps = timeline.fps || 24;
-        seekToTimelineTimeRef.current(Math.max(0, playheadSecondsRef.current - 1 / fps));
+        seekToTimelineTimeRef.current(Math.max(0, playheadSecondsRef.current - 1 / fps), false);
         return;
       }
       if (e.key === "ArrowRight" && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault();
         const fps = timeline.fps || 24;
-        seekToTimelineTimeRef.current(Math.min(totalSeconds, playheadSecondsRef.current + 1 / fps));
+        seekToTimelineTimeRef.current(Math.min(totalSeconds, playheadSecondsRef.current + 1 / fps), false);
         return;
       }
       // Home / End - go to start / end
@@ -1546,7 +1275,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       if (!clip) return;
       stopPlayback();
 
-      if (clip.sourceType === "asset_image") {
+      if (isTimelinePictureStill(clip)) {
         setPreviewMode("image");
         setPreviewImageUrl(clip.sourceUrl);
         const layout = videoLayout.find((l) => l.id === clipId);
@@ -1561,7 +1290,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
       const v = videoRef.current;
       v.pause();
-      setBaseReadyAfterCut(false);
       v.src = clip.sourceUrl;
       v.load();
 
@@ -1592,7 +1320,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   // Audio mixing is handled by syncAllAudioAtTime()
 
   const startPlaybackFromIndex = useCallback(
-    async (index: number, startAtSeconds?: number, seekOffset?: number) => {
+    async (index: number, startAtSeconds?: number) => {
       const clip = v1?.clips[index];
       if (!clip) return;
 
@@ -1724,7 +1452,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         const newSrc = clip.sourceUrl.startsWith("http") ? clip.sourceUrl : new URL(clip.sourceUrl, window.location.origin).href;
         
         if (currentSrc !== newSrc) {
-          setBaseReadyAfterCut(false);
           v.src = clip.sourceUrl;
           v.load();
 
@@ -1751,9 +1478,8 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         }
 
         const offsetSeconds = layout ? Math.max(0, startTimelineSeconds - layout.start) : 0;
-        const seekOff = seekOffset ?? 0;
-        playbackOffsetRef.current = seekOff;
-        const rawStartAt = clip.trimInSeconds + offsetSeconds + seekOff;
+        const speed = timelinePictureSpeed(clip.speed);
+        const rawStartAt = clip.trimInSeconds + offsetSeconds * speed;
 
         const mediaCeiling =
           typeof clip.trimOutSeconds === "number"
@@ -1780,6 +1506,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           }
         }
         updateVideoMute(clip);
+        v.playbackRate = speed;
         await videoRef.current.play();
         setIsPlayingSequence(true);
         
@@ -1867,24 +1594,32 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     const clip = v1?.clips[playingIndex];
     const layout = videoLayout[playingIndex];
     if (!clip || !layout) return playheadSecondsRef.current;
-    // Compensate for the overlap offset used by the picture dissolve preview.
     return Math.max(layout.start, Math.min(
       layout.end,
-      layout.start + video.currentTime - clip.trimInSeconds - playbackOffsetRef.current,
+      layout.start + (video.currentTime - clip.trimInSeconds) / timelinePictureSpeed(clip.speed),
     ));
   }, [playingIndex, v1?.clips, videoLayout]);
 
   useEffect(() => {
     if (!isPlayingSequence || playingIndex === null || previewMode !== "video") return;
-    // Native timeupdate events are too sparse for a short audio fade.
+    // Sample audio fades and the dissolve at frame cadence near a cut.
+    let lastFrame = -1;
     let frame = requestAnimationFrame(function tick() {
       if (videoRef.current && !videoRef.current.paused) {
-        syncAllAudioAtTime(videoTimeOnTimeline());
+        const time = videoTimeOnTimeline();
+        syncAllAudioAtTime(time);
+        const nextFrame = Math.floor(time * pictureFps + 1e-7);
+        if (nextFrame !== lastFrame && dissolves.some(
+          (plan) => nextFrame >= plan.start - pictureFps * 0.6 && nextFrame <= plan.end + 1,
+        )) {
+          setPlayheadSeconds(time);
+        }
+        lastFrame = nextFrame;
       }
       frame = requestAnimationFrame(tick);
     });
     return () => cancelAnimationFrame(frame);
-  }, [isPlayingSequence, playingIndex, previewMode, syncAllAudioAtTime, videoTimeOnTimeline]);
+  }, [dissolves, isPlayingSequence, pictureFps, playingIndex, previewMode, syncAllAudioAtTime, videoTimeOnTimeline]);
 
   const handleTimeUpdate = useCallback(() => {
     if (!videoRef.current || playingIndex === null || !isPlayingSequence) return;
@@ -1916,16 +1651,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         }
         return;
       }
-      // If there's a dissolve at this cut, the overlay has been showing the
-      // next clip starting outDur before the cut (overlap model).  Pass the
-      // dissolve offset so the base video starts at the same position the
-      // overlay is showing, preventing a frame jump at the dissolve tail.
-      const nextClip = v1?.clips[nextIndex];
-      const dissolveOffset =
-        clip.transitionOut?.type === "dissolve" && nextClip?.transitionIn?.type === "dissolve"
-          ? (clip.transitionOut?.durationSeconds ?? 0)
-          : 0;
-      void startPlaybackFromIndex(nextIndex, undefined, dissolveOffset > 0 ? dissolveOffset : undefined);
+      void startPlaybackFromIndex(nextIndex);
     }
   }, [contentEnd, isPlayingSequence, loopPlayback, playingIndex, startAudioOnlyFromTime, startPlaybackFromIndex, stopPlayback, syncAllAudioAtTime, updateVideoMute, v1, videoTimeOnTimeline]);
 
@@ -1972,8 +1698,8 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   }, [snapEnabled, videoLayout, audioLayouts, markers, totalSeconds]);
 
   const seekToTimelineTime = useCallback(
-    (t: number) => {
-      const snapped = snapTime(t);
+    (t: number, shouldSnap = true) => {
+      const snapped = shouldSnap ? snapTime(t) : t;
       const clamped = Math.max(0, Math.min(totalSeconds, snapped));
       setPlayheadSeconds(clamped);
       setPlaybackError(null);
@@ -1999,40 +1725,20 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       const clip = v1?.clips[layoutIndex];
       if (!clip) return;
 
-      // Only update selectedClipId when the clip actually changes
-      if (lastScrubClipIdRef.current !== clip.id) {
-        lastScrubClipIdRef.current = clip.id;
-        setSelectedClipId(clip.id);
-      }
-
-      if (clip.sourceType === "asset_image") {
-        stopPlayback();
-        if (lastScrubPreviewModeRef.current !== "image") {
-          lastScrubPreviewModeRef.current = "image";
-          setPreviewMode("image");
-        }
-        if (lastScrubPreviewUrlRef.current !== clip.sourceUrl) {
-          lastScrubPreviewUrlRef.current = clip.sourceUrl;
-          setPreviewImageUrl(clip.sourceUrl);
-        }
+      setSelectedClipId(clip.id);
+      if (isTimelinePictureStill(clip)) {
+        setPreviewMode("image");
+        setPreviewImageUrl(clip.sourceUrl);
         return;
       }
 
-      if (!videoRef.current) return;
-
-      if (lastScrubPreviewModeRef.current !== "video") {
-        lastScrubPreviewModeRef.current = "video";
-        setPreviewMode("video");
-      }
-      if (lastScrubPreviewUrlRef.current !== null) {
-        lastScrubPreviewUrlRef.current = null;
-        setPreviewImageUrl(null);
-      }
-
       const v = videoRef.current;
-      v.pause();
+      if (!v || !clip.sourceUrl) return;
 
-      const targetTimeRaw = clip.trimInSeconds + (clamped - layout.start);
+      setPreviewMode("video");
+      setPreviewImageUrl(null);
+
+      const targetTimeRaw = clip.trimInSeconds + (clamped - layout.start) * timelinePictureSpeed(clip.speed);
       const maxMediaTime =
         typeof clip.trimOutSeconds === "number"
           ? clip.trimOutSeconds
@@ -2044,42 +1750,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           ? Math.min(targetTimeRaw, Math.max(0, maxMediaTime - 0.01))
           : targetTimeRaw;
 
-      const nextSrc = clip.sourceUrl;
-      const isSameSrc = lastPreviewVideoSrcRef.current === nextSrc;
-      if (!isSameSrc) {
-        lastPreviewVideoSrcRef.current = nextSrc;
-        lastSeekTimeRef.current = targetTime;
-        setBaseReadyAfterCut(false);
-        let applied = false;
-        const applySeek = () => {
-          if (applied) return;
-          applied = true;
-          try {
-            v.currentTime = Math.max(0, targetTime);
-          } catch {
-            // ignore
-          }
-        };
-        const onLoaded = () => {
-          v.removeEventListener("loadeddata", onLoaded);
-          v.removeEventListener("loadedmetadata", onLoaded);
-          applySeek();
-        };
-        v.addEventListener("loadedmetadata", onLoaded);
-        v.addEventListener("loadeddata", onLoaded);
-        v.src = nextSrc;
-        v.load();
-      } else {
-        // Only seek if target time has changed by more than 50ms to avoid excessive seeking
-        if (lastSeekTimeRef.current === null || Math.abs(lastSeekTimeRef.current - targetTime) > 0.05) {
-          lastSeekTimeRef.current = targetTime;
-          try {
-            v.currentTime = Math.max(0, targetTime);
-          } catch {
-            // ignore
-          }
-        }
-      }
+      seekPreviewVideo(v, clip.sourceUrl, targetTime);
 
       updateVideoMute(clip);
     },
@@ -2096,7 +1767,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       const fps = timeline.fps || 24;
       const frameDur = 1 / fps;
       const next = Math.max(0, Math.min(totalSeconds, playheadSecondsRef.current + direction * frameDur));
-      seekToTimelineTime(next);
+      seekToTimelineTime(next, false);
     },
     [seekToTimelineTime, timeline.fps, totalSeconds]
   );
@@ -2105,6 +1776,22 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     playheadSecondsRef.current = playheadSeconds;
   }, [playheadSeconds]);
 
+  useEffect(() => {
+    if (!fullscreenPreview || previewImageUrl) return;
+    const base = videoRef.current;
+    const preview = fullscreenVideoRef.current;
+    if (!base?.src || !preview) return;
+    if (preview.src !== base.src) preview.src = base.src;
+    if (Math.abs(preview.currentTime - base.currentTime) > (isPlayingSequence ? 0.1 : 0.001)) {
+      preview.currentTime = base.currentTime;
+    }
+    preview.playbackRate = base.playbackRate;
+    if (isPlayingSequence && !base.paused) {
+      if (preview.paused) void preview.play().catch(() => {});
+    } else {
+      preview.pause();
+    }
+  }, [fullscreenPreview, isPlayingSequence, playheadSeconds, previewImageUrl]);
   const scrubToClientX = useCallback(
     (clientX: number) => {
       lastScrubClientXRef.current = clientX;
@@ -2141,11 +1828,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const lastTrimClientXRef = useRef<number | null>(null);
   const scrubRAFRef = useRef<number | null>(null);
   const lastScrubClientXRef = useRef<number | null>(null);
-  const lastPreviewVideoSrcRef = useRef<string | null>(null);
-  const lastDissolveNextVideoSrcRef = useRef<string | null>(null);
-  const lastDissolvePrevVideoSrcRef = useRef<string | null>(null);
-  const lastDissolveNextAudioSrcRef = useRef<string | null>(null);
-  const lastDissolvePrevAudioSrcRef = useRef<string | null>(null);
 
   const deleteSelectedTransition = useCallback(() => {
     if (!selectedTransitionKey) return;
@@ -2185,238 +1867,13 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     };
   }, [deleteSelectedTransition, selectedTransitionKey]);
 
-  const seekVideoPreviewTo = useCallback(
-    (clip: any, timeSeconds: number) => {
-      if (!videoRef.current || !clip?.sourceUrl) return;
+  const seekVideoPreviewTo = useCallback((clip: TimelineClip, timeSeconds: number) => {
+    if (!videoRef.current || !clip.sourceUrl) return;
+    setPreviewMode("video");
+    setPreviewImageUrl(null);
+    seekPreviewVideo(videoRef.current, clip.sourceUrl, timeSeconds);
+  }, []);
 
-      const v = videoRef.current;
-      v.pause();
-
-      setPreviewMode("video");
-      setPreviewImageUrl(null);
-
-      const nextSrc = clip.sourceUrl;
-      const isSameSrc = lastPreviewVideoSrcRef.current === nextSrc;
-
-      const applySeek = () => {
-        try {
-          v.currentTime = Math.max(0, timeSeconds);
-        } catch {
-          // ignore
-        }
-      };
-
-      if (!isSameSrc) {
-        lastPreviewVideoSrcRef.current = nextSrc;
-        let applied = false;
-        const applyOnce = () => {
-          if (applied) return;
-          applied = true;
-          applySeek();
-        };
-
-        const onLoaded = () => {
-          applyOnce();
-        };
-
-        v.addEventListener("loadedmetadata", onLoaded, { once: true });
-        v.addEventListener("loadeddata", onLoaded, { once: true });
-        v.src = nextSrc;
-        v.load();
-        return;
-      }
-
-      applySeek();
-    },
-    []
-  );
-
-  const syncOverlayVideo = useCallback(
-    async (
-      v: HTMLVideoElement,
-      lastSrcRef: ReturnType<typeof useRef<string | null>>,
-      overlay: { src: string; timeSeconds: number } | null,
-      setReady: (ready: boolean) => void
-    ) => {
-      if (!overlay) {
-        setReady(false);
-        return;
-      }
-
-      v.muted = true;
-      v.preload = "auto";
-
-      const nextSrc = overlay.src;
-      const targetTime = Math.max(0, overlay.timeSeconds);
-
-      const waitFor = (eventName: keyof HTMLMediaElementEventMap, timeoutMs: number) => {
-        return new Promise<void>((resolve, reject) => {
-          const onEvent = () => {
-            cleanup();
-            resolve();
-          };
-          const onError = () => {
-            cleanup();
-            reject(new Error("overlay video error"));
-          };
-          const cleanup = () => {
-            v.removeEventListener(eventName, onEvent);
-            v.removeEventListener("error", onError);
-            if (timeoutId) window.clearTimeout(timeoutId);
-          };
-          const timeoutId = window.setTimeout(() => {
-            cleanup();
-            reject(new Error(`overlay video timeout: ${eventName}`));
-          }, timeoutMs);
-          v.addEventListener(eventName, onEvent, { once: true });
-          v.addEventListener("error", onError, { once: true });
-        });
-      };
-
-      const ensurePlaybackState = async () => {
-        if (!isPlayingSequence) {
-          v.pause();
-          return;
-        }
-        try {
-          await v.play();
-        } catch {
-          // ignore autoplay restrictions
-        }
-      };
-
-      const seekAndGate = async () => {
-        setReady(false);
-        try {
-          v.currentTime = targetTime;
-        } catch {
-          // ignore
-        }
-        try {
-          if (v.readyState < 1) {
-            await waitFor("loadedmetadata", 6000);
-            try {
-              v.currentTime = targetTime;
-            } catch {
-              // ignore
-            }
-          }
-          await waitFor("seeked", 6000);
-        } catch {
-          try {
-            await waitFor("canplay", 6000);
-          } catch {
-            // ignore
-          }
-        }
-        // Wait one animation frame so the browser actually paints the seeked
-        // frame to the compositor before we mark the overlay as "ready".
-        // Without this, the base video hides on the same tick the seeked
-        // event fires, but the overlay's first frame isn't visible yet —
-        // causing a 1-frame flash at the dissolve head.
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        setReady(true);
-      };
-
-      const domHasSrc = (v.currentSrc && v.currentSrc.length > 0) || (v.src && v.src.length > 0);
-      const isSameSrc = lastSrcRef.current === nextSrc && domHasSrc;
-      if (!isSameSrc) {
-        lastSrcRef.current = nextSrc;
-        v.pause();
-        setReady(false);
-        v.src = nextSrc;
-        v.load();
-        await seekAndGate();
-        await ensurePlaybackState();
-        return;
-      }
-
-      // Same source: avoid toggling ready state (can cause visible flashing).
-      // Just seek directly if drift is noticeable.
-      const drift = Math.abs((v.currentTime ?? 0) - targetTime);
-      // Tight threshold during playback to keep overlay in sync with base.
-      // 0.2s drift (the old value) is 5-6 frames at 30fps — a visible jump
-      // at the dissolve head when compositing takes over from the base.
-      const driftThreshold = 0.05;
-      if (drift > driftThreshold) {
-        try {
-          v.currentTime = targetTime;
-        } catch {
-          // ignore
-        }
-      }
-
-      setReady(true);
-      await ensurePlaybackState();
-    },
-    [isPlayingSequence]
-  );
-
-  useEffect(() => {
-    const v = dissolveNextVideoRef.current;
-    if (!v) return;
-    void syncOverlayVideo(
-      v,
-      lastDissolveNextVideoSrcRef,
-      nextOverlay ? { src: nextOverlay.src, timeSeconds: nextOverlay.timeSeconds } : null,
-      setIsDissolveNextReady
-    );
-  }, [nextOverlay?.src, nextOverlay?.timeSeconds, syncOverlayVideo]);
-
-  useEffect(() => {
-    const v = dissolvePrevVideoRef.current;
-    if (!v) return;
-    void syncOverlayVideo(
-      v,
-      lastDissolvePrevVideoSrcRef,
-      prevOverlay ? { src: prevOverlay.src, timeSeconds: prevOverlay.timeSeconds } : null,
-      setIsDissolvePrevReady
-    );
-  }, [prevOverlay?.src, prevOverlay?.timeSeconds, syncOverlayVideo]);
-
-  useEffect(() => {
-    const a = dissolvePrevAudioRef.current;
-    if (!a) return;
-    const enabled =
-      previewMode === "video" &&
-      (dissolveActive || shouldCompositeNow || isDissolveCompositing) &&
-      !!prevOverlay?.active && prevOverlay.useEmbeddedAudio;
-
-    void syncDissolveAudio(
-      a,
-      lastDissolvePrevAudioSrcRef,
-      prevOverlay
-        ? {
-            src: prevOverlay.src,
-            timeSeconds: prevOverlay.timeSeconds,
-            volume: prevOverlay.opacity,
-          }
-        : null,
-      enabled
-    );
-  }, [dissolveActive, isDissolveCompositing, previewMode, prevOverlay, shouldCompositeNow, syncDissolveAudio]);
-
-  useEffect(() => {
-    const a = dissolveNextAudioRef.current;
-    if (!a) return;
-    const enabled =
-      previewMode === "video" &&
-      (dissolveActive || shouldCompositeNow || isDissolveCompositing) &&
-      !!nextOverlay?.active && nextOverlay.useEmbeddedAudio;
-
-    void syncDissolveAudio(
-      a,
-      lastDissolveNextAudioSrcRef,
-      nextOverlay
-        ? {
-            src: nextOverlay.src,
-            timeSeconds: nextOverlay.timeSeconds,
-            volume: nextOverlay.opacity,
-          }
-        : null,
-      enabled
-    );
-  }, [dissolveActive, isDissolveCompositing, nextOverlay, previewMode, shouldCompositeNow, syncDissolveAudio]);
   
   useEffect(() => {
     if (!draggingClip && !trimmingClip) return;
@@ -2784,31 +2241,11 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                 <video
                   ref={videoRef}
                   className={
-                    "w-full h-full " +
+                    "w-full h-full object-contain " +
                     (previewMode === "image" && previewImageUrl ? "opacity-0 pointer-events-none" : "")
-                  }
-                  style={
-                    previewMode === "video" && (nextOverlay || prevOverlay)
-                      ? {
-                          opacity: baseVisible ? 1 : 0,
-                          willChange: "opacity",
-                          transition: "none",
-                        }
-                      : undefined
                   }
                   controls={false}
                   onTimeUpdate={handleTimeUpdate}
-                  onCanPlay={() => {
-                    // Wait one animation frame so the browser actually paints the
-                    // frame before we mark the base as ready.  Without this, the
-                    // overlay disappears on the same tick onCanPlay fires, but the
-                    // base's first frame isn't visible yet — causing a 1-frame
-                    // black flash at the dissolve tail.
-                    requestAnimationFrame(() => setBaseReadyAfterCut(true));
-                  }}
-                  onSeeked={() => {
-                    requestAnimationFrame(() => setBaseReadyAfterCut(true));
-                  }}
                   onEnded={() => {
                     if (!isPlayingSequence || playingIndex === null) return;
                     const nextIndex = playingIndex + 1;
@@ -2818,43 +2255,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                       else stopPlayback();
                       return;
                     }
-                    // Pass dissolve offset if there's a dissolve at this cut
-                    const curClip = v1?.clips[playingIndex];
-                    const nextClip = v1?.clips[nextIndex];
-                    const dissolveOffset =
-                      curClip?.transitionOut?.type === "dissolve" && nextClip?.transitionIn?.type === "dissolve"
-                        ? (curClip.transitionOut?.durationSeconds ?? 0)
-                        : 0;
-                    void startPlaybackFromIndex(nextIndex, undefined, dissolveOffset > 0 ? dissolveOffset : undefined);
+                    void startPlaybackFromIndex(nextIndex);
                   }}
                 />
-                {/* Cross-dissolve overlay videos (next + prev) */}
-                {previewMode === "video" && (
-                  <>
-                    <video
-                      ref={dissolveNextVideoRef}
-                      className="absolute inset-0 w-full h-full pointer-events-none"
-                      style={{
-                        opacity: !baseVisible && (isDissolveNextReady || !dissolveActive) ? (nextOverlay?.opacity ?? 1) : 0,
-                        willChange: "opacity",
-                      }}
-                      controls={false}
-                      muted
-                      playsInline
-                    />
-                    <video
-                      ref={dissolvePrevVideoRef}
-                      className="absolute inset-0 w-full h-full pointer-events-none"
-                      style={{
-                        opacity: !baseVisible && (isDissolvePrevReady || !dissolveActive) ? (prevOverlay?.opacity ?? 0) : 0,
-                        willChange: "opacity",
-                      }}
-                      controls={false}
-                      muted
-                      playsInline
-                    />
-                  </>
-                )}
                 {previewMode === "image" && previewImageUrl && (
                   <img
                     src={previewImageUrl}
@@ -2882,6 +2285,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                     }}
                   />
                 )}
+                {!fullscreenPreview && dissolvePreview}
               </div>
 
               {/* Professional transport bar */}
@@ -4721,17 +4125,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           </div>
         </div>
       </div>
-      {/* Embedded-audio fallback for clips without an explicit audio track */}
-      <div style={{ display: "none" }}>
-        <audio
-          ref={dissolvePrevAudioRef}
-          preload="auto"
-        />
-        <audio
-          ref={dissolveNextAudioRef}
-          preload="auto"
-        />
-      </div>
 
       {/* Right-click Context Menu */}
       {contextMenu && (
@@ -4889,24 +4282,13 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
               <img src={previewImageUrl} alt="Fullscreen preview" className="max-w-full max-h-full object-contain" />
             ) : (
               <video
-                ref={(el) => {
-                  fullscreenVideoRef.current = el;
-                  if (el && videoRef.current) {
-                    const src = videoRef.current.src;
-                    if (src) {
-                      el.src = src;
-                      el.load();
-                      el.currentTime = videoRef.current.currentTime;
-                      if (isPlayingSequence) {
-                        void el.play().catch(() => {});
-                      }
-                    }
-                  }
-                }}
+                ref={fullscreenVideoRef}
+                muted
                 className="max-w-full max-h-full"
                 playsInline
               />
             )}
+            {dissolvePreview}
           </div>
           {/* Fullscreen transport controls */}
           <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent px-6 pb-4 pt-8">
