@@ -6,9 +6,9 @@ import {
   fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
   addSceneReferenceAsset, removeSceneReferenceAsset,
   updateSceneReferenceRetention, syncSceneRecipeToShots,
-  fetchShots, type SceneResponse,
+  fetchShots, createShot, type SceneResponse,
 } from "@/lib/api";
-import { Plus, Trash2, Film, Sun, Moon, Sunrise, Sunset, Building2, X, Layers, PanelLeftClose, PanelLeftOpen, Clapperboard, Copy, Check, Maximize2, RefreshCw } from "lucide-react";
+import { Plus, Trash2, Film, Sun, Moon, Sunrise, Sunset, Building2, X, Layers, PanelLeftClose, PanelLeftOpen, Clapperboard, Copy, Check, Maximize2, RefreshCw, Loader2 } from "lucide-react";
 
 const TIME_OF_DAY_ICONS: Record<string, any> = {
   dawn: Sunrise,
@@ -51,6 +51,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [copiedShotKey, setCopiedShotKey] = useState<string | null>(null);
   const [enlargedBreakdown, setEnlargedBreakdown] = useState<string | null>(null);
+  const [creatingDraftShotsSceneId, setCreatingDraftShotsSceneId] = useState<string | null>(null);
+  const [draftShotsProgress, setDraftShotsProgress] = useState("");
 
   const refresh = async () => {
     const data = await fetchScenes(projectId);
@@ -78,6 +80,74 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     } catch (err) {
       console.error("Failed to copy breakdown text:", err);
     }
+  };
+
+  const handleCreateDraftShots = async (scene: SceneResponse) => {
+    const breakdown = scene.script_breakdown ?? [];
+    if (breakdown.length === 0 || creatingDraftShotsSceneId) return;
+
+    setCreatingDraftShotsSceneId(scene.id);
+    let created = 0;
+    let skipped = 0;
+    const failures: string[] = [];
+    const shotTypeOptions = new Set([
+      "wide", "medium", "close_up", "extreme_close_up", "over_the_shoulder",
+      "establishing", "subsequent", "insert", "pov", "aerial", "two_shot",
+    ]);
+    const draftKey = (name: string, description: string) =>
+      JSON.stringify([name.trim(), description.trim()]);
+
+    try {
+      const existingShots = await fetchShots(projectId, scene.id);
+      const existingKeys = new Set(existingShots.map((shot) => draftKey(shot.name, shot.description)));
+
+      for (const [index, item] of breakdown.entries()) {
+        setDraftShotsProgress((index + 1) + "/" + breakdown.length);
+        const name = item.name?.trim() || "Shot " + (index + 1);
+        const action = item.action_lines?.length
+          ? item.action_lines.filter(Boolean).join("\n")
+          : item.action || "";
+        const dialogueBlocks = (item.dialogue_blocks ?? []).map((block) =>
+          block.parenthetical
+            ? block.character + "\n(" + block.parenthetical + ")\n" + block.text
+            : block.character + "\n" + block.text
+        );
+        const dialogue = dialogueBlocks.length > 0 ? dialogueBlocks.join("\n\n") : item.dialogue || "";
+        const description = [
+          action,
+          dialogue,
+          item.transition ? "Transition: " + item.transition : "",
+        ].filter(Boolean).join("\n\n").trim() || item.description || name;
+        const key = draftKey(name, description);
+
+        if (existingKeys.has(key)) {
+          skipped += 1;
+          continue;
+        }
+
+        const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
+        try {
+          await createShot(projectId, name, description, scene.id, shotType);
+          existingKeys.add(key);
+          created += 1;
+        } catch (err) {
+          failures.push(name + ": " + (err instanceof Error ? err.message : "Could not create shot"));
+        }
+      }
+    } catch (err) {
+      failures.push("Could not load existing shots: " + (err instanceof Error ? err.message : "Unknown error"));
+    }
+
+    try {
+      setShots(await fetchShots(projectId));
+    } catch (err) {
+      failures.push("Could not refresh the storyboard: " + (err instanceof Error ? err.message : "Unknown error"));
+    }
+
+    setCreatingDraftShotsSceneId(null);
+    setDraftShotsProgress("");
+    const summary = "Created " + created + " draft shot(s); skipped " + skipped + " matching shot(s).";
+    alert(failures.length > 0 ? summary + "\n" + failures.slice(0, 5).join("\n") : summary);
   };
 
   const [syncingSceneId, setSyncingSceneId] = useState<string | null>(null);
@@ -511,16 +581,37 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                         <label className="text-[10px] text-studio-muted uppercase tracking-wider flex items-center gap-1">
                           <Clapperboard className="w-3 h-3" /> Screenplay Breakdown
                         </label>
-                        <button
-                          onClick={() => setEnlargedBreakdown(scene.id)}
-                          className="p-0.5 rounded hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors"
-                          title="Enlarge breakdown for reading"
-                        >
-                          <Maximize2 className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={(e) => { e.stopPropagation(); void handleCreateDraftShots(scene); }}
+                            disabled={creatingDraftShotsSceneId !== null}
+                            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-studio-accent/15 text-studio-muted hover:text-studio-accent transition-colors disabled:opacity-60"
+                            title="Create draft shots from this breakdown. Matching shots are skipped; no images are generated."
+                            aria-label="Create draft shots from screenplay breakdown"
+                          >
+                            {creatingDraftShotsSceneId === scene.id ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span className="text-[9px]">{draftShotsProgress}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3 h-3" />
+                                <span className="text-[9px]">Add shots</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            onClick={() => setEnlargedBreakdown(scene.id)}
+                            className="p-0.5 rounded hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors"
+                            title="Enlarge breakdown for reading"
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                       <p className="text-[9px] text-studio-muted/60 mb-2 leading-relaxed">
-                        Reference from the imported script. Copy any shot's text into a new shot's description.
+                        Use Add shots to create draft entries for the whole scene, or copy an individual entry. Frames are generated separately.
                       </p>
                       <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                         {scene.script_breakdown!.map((bd, bdIdx) => {

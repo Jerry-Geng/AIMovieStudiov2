@@ -363,7 +363,7 @@ Once the app is running in your browser:
 
 1. **Create a project** - Click "New Project" or select an existing one.
 2. **Build scenes** - In the left sidebar, create scenes and add reference assets (characters, locations, props). These form the "recipe" the AI uses to keep your film consistent.
-   - **Import a screenplay** *(optional)* - Click the **Screenplay** button in the header to import a Fountain (`.fountain`, `.txt`, `.spmd`) or Final Draft (`.fdx`) file. The parser creates scenes with time-of-day, mood, and lighting inferred from the script. Each scene's recipe shows the script breakdown formatted as a screenplay — copy dialogue/action into new shots as you build the storyboard. Use **Delete all** in the Scenes header to remove an entire imported screenplay at once.
+   - **Import a screenplay** *(optional)* - Click the **Screenplay** button in the header to import a Fountain (`.fountain`, `.txt`, `.spmd`) or Final Draft (`.fdx`) file. The parser creates scenes with time-of-day, mood, and lighting inferred from the script. Each scene's recipe shows the screenplay breakdown. Use Add shots to create draft shots for a scene in one action, then review them before generating frames. Use **Delete all** in the Scenes header to remove an entire imported screenplay at once.
 3. **Create shots** - Click "New Shot" within a scene. The first shot is auto-established (wide shot). Subsequent shots open the **3D camera widget** where you can:
    - Drag the camera around the subject in 3D space
    - Use sliders for precise horizontal/vertical angle and zoom

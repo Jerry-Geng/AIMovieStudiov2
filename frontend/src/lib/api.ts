@@ -591,6 +591,10 @@ export async function createShot(projectId: string, name: string, description: s
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ project_id: projectId, name, description, scene_id: sceneId, shot_type: shotType || "medium", hidden: hidden || false }),
   });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to create shot" }));
+    throw new Error(err.detail || "Failed to create shot");
+  }
   return resp.json();
 }
 
