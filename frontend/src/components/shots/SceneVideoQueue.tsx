@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
 
+type ResolutionTier = "native" | "fast";
 type FailedShot = { shotId: string; name: string; error: string };
 type QueueState = {
   version: 1;
@@ -20,6 +21,7 @@ type QueueState = {
   sceneId: string;
   modelId: string;
   durationSeconds: number;
+  resolution: ResolutionTier;
   shotIds: string[];
   completedShotIds: string[];
   failedShots: FailedShot[];
@@ -36,7 +38,7 @@ function readQueue(key: string): QueueState | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as QueueState;
     if (value.version !== 1 || !Array.isArray(value.shotIds) || !Array.isArray(value.completedShotIds) || !Array.isArray(value.failedShots)) return null;
-    return value;
+    return { ...value, resolution: value.resolution === "fast" ? "fast" : "native" };
   } catch {
     return null;
   }
@@ -60,9 +62,10 @@ export function SceneVideoQueue({
     [projectId, sceneId],
   );
   const { videoDrivers, selectedVideoDriver, setSelectedVideoDriver } = useStudioStore();
-  const availableDrivers = videoDrivers.filter((driver) => driver.supported_features?.includes("image_to_video"));
+  const availableDrivers = useMemo(() => videoDrivers.filter((driver) => driver.supported_features?.includes("image_to_video")), [videoDrivers]);
   const selectedDriver = availableDrivers.find((driver) => driver.driver_id === selectedVideoDriver) || availableDrivers[0];
   const [durationSeconds, setDurationSeconds] = useState(5);
+  const [resolutionTier, setResolutionTier] = useState<ResolutionTier>("native");
   const [queue, setQueue] = useState<QueueState | null>(null);
   const mounted = useRef(false);
   const refreshShots = useCallback(async () => {
@@ -78,6 +81,7 @@ export function SceneVideoQueue({
   const queueSettingsHydratedRef = useRef(false);
 
   useEffect(() => {
+    queueSettingsHydratedRef.current = false;
     mounted.current = true;
     let cancelled = false;
     let migrationAttempted = false;
@@ -85,7 +89,7 @@ export function SceneVideoQueue({
       let serverState: QueueState | null = null;
       try {
         const value = await fetchSceneQueue(projectId, sceneId, "video");
-        serverState = value as QueueState | null;
+        serverState = value ? { ...(value as QueueState), resolution: (value as QueueState).resolution === "fast" ? "fast" : "native" } : null;
       } catch (error) {
         if (!cancelled) console.warn("Could not load the server scene video queue:", error);
       }
@@ -112,6 +116,9 @@ export function SceneVideoQueue({
         if (!queueSettingsHydratedRef.current) {
           queueSettingsHydratedRef.current = true;
           setDurationSeconds(serverState.durationSeconds || 5);
+          const queueDriver = availableDrivers.find((driver) => driver.driver_id === serverState!.modelId);
+          if (queueDriver) setSelectedVideoDriver(queueDriver.driver_id);
+          setResolutionTier(serverState.resolution);
         }
         const completedSignature = serverState.completedShotIds.join("|");
         if (completedSignatureRef.current === null) completedSignatureRef.current = completedSignature;
@@ -130,10 +137,10 @@ export function SceneVideoQueue({
       mounted.current = false;
       clearInterval(timer);
     };
-  }, [key, projectId, sceneId, refreshShots]);
+  }, [key, projectId, sceneId, refreshShots, availableDrivers, setSelectedVideoDriver]);
 
   const applyServerState = (value: Record<string, any>) => {
-    const next = value as QueueState;
+    const next: QueueState = { ...(value as QueueState), resolution: (value as QueueState).resolution === "fast" ? "fast" : "native" };
     storeQueueLocally(key, next);
     setQueue(next);
   };
@@ -161,6 +168,8 @@ export function SceneVideoQueue({
   const activeShotName = shots.find((shot) => shot.id === queue?.activeShotId)?.name || queue?.activeShotId;
   const queueBusy = queue?.status === "running" || queue?.status === "paused" || (!!queue?.activeShotId && !!queue.activeJobId);
   const maxDuration = selectedDriver?.max_duration_seconds || 15;
+  const resolutionTiers = selectedDriver?.resolution_tiers?.length ? selectedDriver.resolution_tiers : ["native"];
+  const activeResolutionTier: ResolutionTier = resolutionTiers.includes(resolutionTier) ? resolutionTier : "native";
 
   const startQueue = (shotIds: string[]) => {
     if (!shotIds.length || !selectedDriver || controlBusy) return;
@@ -170,6 +179,7 @@ export function SceneVideoQueue({
       sceneId,
       modelId: selectedDriver.driver_id,
       durationSeconds: Math.min(durationSeconds, selectedDriver.max_duration_seconds || durationSeconds),
+      resolution: activeResolutionTier,
       shotIds,
       completedShotIds: [],
       failedShots: [],
@@ -193,6 +203,7 @@ export function SceneVideoQueue({
     withControl(() => retrySceneQueue(projectId, sceneId, "video", {
       modelId: selectedDriver?.driver_id || queue.modelId,
       durationSeconds,
+      resolution: activeResolutionTier,
     }));
   };
 
@@ -214,7 +225,11 @@ export function SceneVideoQueue({
           模型
           <select
             value={selectedDriver?.driver_id || ""}
-            onChange={(event) => setSelectedVideoDriver(event.target.value)}
+            onChange={(event) => {
+              const nextDriver = availableDrivers.find((driver) => driver.driver_id === event.target.value);
+              setSelectedVideoDriver(event.target.value);
+              setResolutionTier((current) => nextDriver?.resolution_tiers?.includes(current) ? current : "native");
+            }}
             disabled={queueBusy || controlBusy || availableDrivers.length === 0}
             className="max-w-44 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text disabled:opacity-50"
           >
@@ -223,6 +238,21 @@ export function SceneVideoQueue({
             ))}
           </select>
         </label>
+        {resolutionTiers.length > 1 && (
+          <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+            分辨率
+            <select
+              value={activeResolutionTier}
+              onChange={(event) => setResolutionTier(event.target.value as ResolutionTier)}
+              disabled={queueBusy || controlBusy}
+              className="rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text disabled:opacity-50"
+            >
+              {resolutionTiers.map((tier) => (
+                <option key={tier} value={tier}>{tier === "fast" ? "快速草稿" : "原生"}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="flex items-center gap-1 text-[10px] text-studio-muted">
           时长
           <input

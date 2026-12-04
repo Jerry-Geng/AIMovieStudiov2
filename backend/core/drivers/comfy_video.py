@@ -72,6 +72,7 @@ MODEL_CAPABILITIES = {
         "supports_reference_audio": True,
         "supports_camera_control": True,
         "max_duration": 10.0,
+        "resolution_tiers": ["native", "fast"],
     },
     "wan_video": {
         "display_name": "Wan Video (ComfyUI)",
@@ -92,8 +93,14 @@ MODEL_CAPABILITIES = {
         "supports_reference_audio": True,
         "supports_camera_control": True,
         "max_duration": 15.0,
+        "resolution_tiers": ["native", "fast"],
     },
 }
+
+
+def _fast_dimension(value: int) -> int:
+    """Halve a video dimension while keeping it aligned to 8 pixels."""
+    return max(256, int(round((value * 0.5) / 8) * 8))
 
 
 class ComfyVideoDriver(VideoDriver):
@@ -486,6 +493,8 @@ class ComfyVideoDriver(VideoDriver):
                     "4:3": (1024, 768),
                 }
                 dims = ar_map.get(request.aspect_ratio.value if request.aspect_ratio else "16:9", (1280, 720))
+                if request.resolution == "fast":
+                    dims = (_fast_dimension(dims[0]), _fast_dimension(dims[1]))
                 inputs["width"] = dims[0]
                 inputs["height"] = dims[1]
                 fps = inputs.get("frame_rate", 24)
@@ -519,7 +528,10 @@ class ComfyVideoDriver(VideoDriver):
                 inputs["aspect_ratio"] = formatted
                 inputs["resolution"] = formatted
                 # Allow user to override megapixels via extra_params (resolution quality dropdown)
-                if request.extra_params and "megapixels" in request.extra_params:
+                if request.resolution == "fast":
+                    # The stock H3 workflow is 0.4 MP; 0.1 MP roughly halves each dimension.
+                    inputs["megapixels"] = 0.1
+                elif request.extra_params and "megapixels" in request.extra_params:
                     inputs["megapixels"] = request.extra_params["megapixels"]
 
             # --- LTX 2.3 FLF2V: seed via RandomNoise ---
@@ -542,6 +554,8 @@ class ComfyVideoDriver(VideoDriver):
                         "1:1": (960, 960), "4:3": (1024, 768), "21:9": (1280, 548),
                     }
                     dims = ar_map_ltx.get(request.aspect_ratio.value if request.aspect_ratio else "16:9", (1280, 720))
+                    if request.resolution == "fast":
+                        dims = (_fast_dimension(dims[0]), _fast_dimension(dims[1]))
                     inputs["value"] = dims[0]
                 elif "Height" in meta_title or "height" in meta_title:
                     ar_map_ltx = {
@@ -549,6 +563,8 @@ class ComfyVideoDriver(VideoDriver):
                         "1:1": (960, 960), "4:3": (1024, 768), "21:9": (1280, 548),
                     }
                     dims = ar_map_ltx.get(request.aspect_ratio.value if request.aspect_ratio else "16:9", (1280, 720))
+                    if request.resolution == "fast":
+                        dims = (_fast_dimension(dims[0]), _fast_dimension(dims[1]))
                     inputs["value"] = dims[1]
 
             # --- First frame (I2V / R2V) ---
@@ -887,6 +903,7 @@ class ComfyVideoDriver(VideoDriver):
         raise IOError("Failed to download video")
 
     def get_info(self) -> DriverInfo:
+        caps = MODEL_CAPABILITIES.get(self._model_id, {})
         return DriverInfo(
             driver_id=self.driver_id,
             display_name=self.driver_name,
@@ -895,4 +912,5 @@ class ComfyVideoDriver(VideoDriver):
             max_duration_seconds=self.max_duration_seconds,
             requires_api_key=False,
             supports_loras=True,
+            resolution_tiers=caps.get("resolution_tiers", ["native"]),
         )

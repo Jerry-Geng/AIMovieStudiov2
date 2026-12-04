@@ -17,7 +17,7 @@ _queue_locks: Dict[str, asyncio.Lock] = {}
 _ALLOWED_KINDS = {"frame", "video"}
 _ALLOWED_STATUSES = {"running", "paused", "completed", "failed"}
 _ALLOWED_FIELDS = {
-    "version", "projectId", "sceneId", "modelId", "durationSeconds",
+    "version", "projectId", "sceneId", "modelId", "durationSeconds", "resolution",
     "shotIds", "completedShotIds", "failedShots", "activeShotId",
     "activeJobId", "activeTakeId", "status", "updatedAt", "runner",
 }
@@ -77,6 +77,18 @@ def _write_state(path: Path, state: dict) -> None:
             temp_path.unlink(missing_ok=True)
 
 
+def _validate_video_resolution(model_id: str, resolution: Any) -> str:
+    if not isinstance(resolution, str) or resolution not in {"native", "fast"}:
+        raise HTTPException(status_code=422, detail="Invalid video resolution tier")
+    if resolution == "fast":
+        from core.drivers import get_video_driver
+        driver = get_video_driver(model_id)
+        tiers = driver.get_info().resolution_tiers if driver else []
+        if "fast" not in tiers:
+            raise HTTPException(status_code=422, detail=f"Video model {model_id} does not support fast resolution")
+    return resolution
+
+
 def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional[str] = None) -> dict:
     if not isinstance(state, dict) or set(state) - _ALLOWED_FIELDS:
         raise HTTPException(status_code=422, detail="Queue state contains unsupported fields")
@@ -87,6 +99,11 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
     model_id = state.get("modelId")
     if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
         raise HTTPException(status_code=422, detail="Invalid queue model id")
+    resolution = state.get("resolution", "native")
+    if kind == "video":
+        resolution = _validate_video_resolution(model_id, resolution)
+    elif resolution != "native":
+        raise HTTPException(status_code=422, detail="Frame queues only accept the native tier")
 
     shot_ids = state.get("shotIds")
     completed_ids = state.get("completedShotIds")
@@ -142,6 +159,8 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 < duration <= 30:
             raise HTTPException(status_code=422, detail="Invalid queue duration")
         normalized["durationSeconds"] = duration
+    if kind == "video":
+        normalized["resolution"] = resolution
     return normalized
 
 
@@ -328,6 +347,7 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
         model_id=state["modelId"],
         mode="i2v",
         duration_seconds=state.get("durationSeconds", 5),
+        resolution=state.get("resolution", "native"),
         first_frame_path=shot.get("frame_image_path"),
         aspect_ratio="16:9",
         skip_continuity=False,
@@ -592,6 +612,7 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
     if settings:
         model_id = settings.get("modelId")
         duration = settings.get("durationSeconds")
+        resolution = settings.get("resolution")
         if model_id is not None:
             if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
                 raise HTTPException(status_code=422, detail="Invalid queue model id")
@@ -600,6 +621,14 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
             if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 < duration <= 300:
                 raise HTTPException(status_code=422, detail="Invalid queue duration")
             state["durationSeconds"] = duration
+        if resolution is not None:
+            if kind != "video":
+                raise HTTPException(status_code=422, detail="Frame queues do not accept a video resolution tier")
+            state["resolution"] = resolution
+    if kind == "video":
+        state["resolution"] = _validate_video_resolution(state["modelId"], state.get("resolution", "native"))
+    else:
+        state.pop("resolution", None)
     state["shotIds"] = failed_ids
     state["completedShotIds"] = []
     state["failedShots"] = []

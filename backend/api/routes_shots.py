@@ -1342,6 +1342,9 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
     driver = get_video_driver(req.model_id)
     if not driver:
         raise HTTPException(status_code=400, detail=f"Unknown video model: {req.model_id}")
+    available_tiers = driver.get_info().resolution_tiers or ["native"]
+    if req.resolution not in available_tiers:
+        raise HTTPException(status_code=422, detail=f"Video model {req.model_id} does not support resolution tier {req.resolution!r}")
 
     shot = _find_shot(req.project_id, req.shot_id)
     if not shot:
@@ -1498,6 +1501,7 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
         mode=mode,
         duration_seconds=req.duration_seconds,
         aspect_ratio=ar,
+        resolution="fast" if req.resolution == "fast" else "720p",
         seed=effective_seed,
         first_frame_path=effective_first_frame,
         last_frame_path=req.last_frame_path,
@@ -1581,6 +1585,7 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                             "model_id": req_data.get("model_id"),
                             "camera_movement": req_data.get("camera_movement"),
                             "mode": req_data.get("mode"),
+                            "resolution": req_data.get("resolution", "native"),
                             "created_at": datetime.utcnow().isoformat(),
                             "selected": len(takes) == 0,  # Auto-select first take
                         }

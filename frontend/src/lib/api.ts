@@ -82,7 +82,7 @@ export function retrySceneQueue(
   projectId: string,
   sceneId: string,
   kind: SceneQueueKind,
-  settings?: { modelId?: string; durationSeconds?: number },
+  settings?: { modelId?: string; durationSeconds?: number; resolution?: "native" | "fast" },
 ) {
   return postSceneQueueAction(projectId, sceneId, kind, "retry", settings);
 }
@@ -861,6 +861,7 @@ export interface ShotVideoRequest {
   model_id: string;
   mode: "t2v" | "i2v" | "r2v" | "ia2v";
   duration_seconds?: number;
+  resolution?: "native" | "fast";
   seed?: number;
   first_frame_path?: string;
   last_frame_path?: string;
@@ -894,6 +895,7 @@ export async function generateShotVideo(req: ShotVideoRequest): Promise<ShotVide
       model_id: req.model_id,
       mode: req.mode,
       duration_seconds: req.duration_seconds ?? 5.0,
+      resolution: req.resolution ?? "native",
       seed: req.seed,
       first_frame_path: req.first_frame_path,
       last_frame_path: req.last_frame_path,

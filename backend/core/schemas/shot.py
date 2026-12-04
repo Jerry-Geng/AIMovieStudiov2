@@ -167,6 +167,7 @@ class ShotVideoGenerateRequest(BaseModel):
     model_id: str = Field(default="fal_seedance_2_5")
     mode: str = Field(default="t2v", description="t2v | i2v | r2v | ia2v")
     duration_seconds: float = Field(default=5.0, ge=1.0, le=30.0)
+    resolution: str = Field(default="native", pattern="^(native|fast)$", description="Output tier: native or fast draft")
     seed: Optional[int] = None
     first_frame_path: Optional[str] = Field(None, description="Storyboard frame (start) — same-scene shot frame_image_path")
     last_frame_path: Optional[str] = Field(None, description="Storyboard frame (end) — same-scene shot frame_image_path")
