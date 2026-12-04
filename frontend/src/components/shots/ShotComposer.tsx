@@ -258,7 +258,14 @@ export function ShotComposer({ projectId }: { projectId: string }) {
             </button>
           </div>
 
-          <ProjectBatchQueues projectId={projectId} scenes={scenes} />
+          <ProjectBatchQueues
+            projectId={projectId}
+            scenes={scenes}
+            onSelectShot={(sceneId, shotId) => {
+              setSelectedSceneId(sceneId);
+              setSelectedShotId(shotId || null);
+            }}
+          />
 
           {selectedSceneId && (
             <SceneFrameQueue

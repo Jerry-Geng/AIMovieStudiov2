@@ -59,7 +59,15 @@ function queueStatusLabel(status: ProjectQueueState["status"] | ProjectQueueStat
           : "等待中";
 }
 
-export function ProjectBatchQueues({ projectId, scenes }: { projectId: string; scenes: SceneResponse[] }) {
+export function ProjectBatchQueues({
+  projectId,
+  scenes,
+  onSelectShot,
+}: {
+  projectId: string;
+  scenes: SceneResponse[];
+  onSelectShot: (sceneId: string, shotId?: string) => void;
+}) {
   const {
     imageDrivers, videoDrivers,
     selectedStoryboardDriver, selectedVideoDriver, setSelectedVideoDriver,
@@ -324,9 +332,35 @@ export function ProjectBatchQueues({ projectId, scenes }: { projectId: string; s
               </summary>
               <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto text-[10px] text-studio-muted">
                 {queue.scenes.map((item) => (
-                  <li key={item.sceneId} className="flex justify-between gap-2">
-                    <span className="truncate">{ordered.find((scene) => scene.id === item.sceneId)?.name || item.sceneId}</span>
-                    <span className={item.status === "failed" ? "text-studio-danger" : ""}>{queueStatusLabel(item.status)}</span>
+                  <li key={item.sceneId} className="space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectShot(item.sceneId)}
+                        className="truncate text-left hover:text-studio-accent"
+                        title="打开此场次"
+                      >
+                        {ordered.find((scene) => scene.id === item.sceneId)?.name || item.sceneId}
+                      </button>
+                      <span className={item.status === "failed" ? "text-studio-danger" : ""}>{queueStatusLabel(item.status)}</span>
+                    </div>
+                    {item.errorMessage && <p className="text-studio-danger">{item.errorMessage}</p>}
+                    {item.failedShots.length > 0 && (
+                      <ul className="ml-2 space-y-0.5 border-l border-studio-danger/30 pl-2">
+                        {item.failedShots.map((failure) => (
+                          <li key={failure.shotId}>
+                            <button
+                              type="button"
+                              onClick={() => onSelectShot(item.sceneId, failure.shotId)}
+                              className="block max-w-full truncate text-left text-studio-danger hover:underline"
+                              title={failure.name + ": " + failure.error}
+                            >
+                              {failure.name}: {failure.error}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </li>
                 ))}
               </ul>
