@@ -82,14 +82,16 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     }
   };
 
-  const handleCreateDraftShots = async (scene: SceneResponse) => {
+  const createDraftShotsForScene = async (
+    scene: SceneResponse,
+    onProgress?: (current: number, total: number) => void,
+  ): Promise<{ created: number; skipped: number; failures: string[] }> => {
     const breakdown = scene.script_breakdown ?? [];
-    if (breakdown.length === 0 || creatingDraftShotsSceneId) return;
-
-    setCreatingDraftShotsSceneId(scene.id);
     let created = 0;
     let skipped = 0;
     const failures: string[] = [];
+    if (breakdown.length === 0) return { created, skipped, failures };
+
     const shotTypeOptions = new Set([
       "wide", "medium", "close_up", "extreme_close_up", "over_the_shoulder",
       "establishing", "subsequent", "insert", "pov", "aerial", "two_shot",
@@ -97,45 +99,82 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     const draftKey = (name: string, description: string) =>
       JSON.stringify([name.trim(), description.trim()]);
 
+    let existingKeys: Set<string>;
     try {
       const existingShots = await fetchShots(projectId, scene.id);
-      const existingKeys = new Set(existingShots.map((shot) => draftKey(shot.name, shot.description)));
-
-      for (const [index, item] of breakdown.entries()) {
-        setDraftShotsProgress((index + 1) + "/" + breakdown.length);
-        const name = item.name?.trim() || "Shot " + (index + 1);
-        const action = item.action_lines?.length
-          ? item.action_lines.filter(Boolean).join("\n")
-          : item.action || "";
-        const dialogueBlocks = (item.dialogue_blocks ?? []).map((block) =>
-          block.parenthetical
-            ? block.character + "\n(" + block.parenthetical + ")\n" + block.text
-            : block.character + "\n" + block.text
-        );
-        const dialogue = dialogueBlocks.length > 0 ? dialogueBlocks.join("\n\n") : item.dialogue || "";
-        const description = [
-          action,
-          dialogue,
-          item.transition ? "Transition: " + item.transition : "",
-        ].filter(Boolean).join("\n\n").trim() || item.description || name;
-        const key = draftKey(name, description);
-
-        if (existingKeys.has(key)) {
-          skipped += 1;
-          continue;
-        }
-
-        const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
-        try {
-          await createShot(projectId, name, description, scene.id, shotType);
-          existingKeys.add(key);
-          created += 1;
-        } catch (err) {
-          failures.push(name + ": " + (err instanceof Error ? err.message : "Could not create shot"));
-        }
-      }
+      existingKeys = new Set(existingShots.map((shot) => draftKey(shot.name, shot.description)));
     } catch (err) {
       failures.push("Could not load existing shots: " + (err instanceof Error ? err.message : "Unknown error"));
+      return { created, skipped, failures };
+    }
+
+    for (const [index, item] of breakdown.entries()) {
+      onProgress?.(index + 1, breakdown.length);
+      const name = item.name?.trim() || "Shot " + (index + 1);
+      const action = item.action_lines?.length
+        ? item.action_lines.filter(Boolean).join("\n")
+        : item.action || "";
+      const dialogueBlocks = (item.dialogue_blocks ?? []).map((block) =>
+        block.parenthetical
+          ? block.character + "\n(" + block.parenthetical + ")\n" + block.text
+          : block.character + "\n" + block.text
+      );
+      const dialogue = dialogueBlocks.length > 0 ? dialogueBlocks.join("\n\n") : item.dialogue || "";
+      const description = [
+        action,
+        dialogue,
+        item.transition ? "Transition: " + item.transition : "",
+      ].filter(Boolean).join("\n\n").trim() || item.description || name;
+      const key = draftKey(name, description);
+      if (existingKeys.has(key)) {
+        skipped += 1;
+        continue;
+      }
+
+      const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
+      try {
+        await createShot(projectId, name, description, scene.id, shotType);
+        existingKeys.add(key);
+        created += 1;
+      } catch (err) {
+        failures.push(name + ": " + (err instanceof Error ? err.message : "Could not create shot"));
+      }
+    }
+    return { created, skipped, failures };
+  };
+
+  const handleCreateDraftShots = async (scene: SceneResponse) => {
+    if (!(scene.script_breakdown?.length) || creatingDraftShotsSceneId) return;
+    setCreatingDraftShotsSceneId(scene.id);
+    const result = await createDraftShotsForScene(scene, (current, total) =>
+      setDraftShotsProgress(current + "/" + total)
+    );
+    try {
+      setShots(await fetchShots(projectId));
+    } catch (err) {
+      result.failures.push("Could not refresh the storyboard: " + (err instanceof Error ? err.message : "Unknown error"));
+    }
+    setCreatingDraftShotsSceneId(null);
+    setDraftShotsProgress("");
+    const summary = "Created " + result.created + " draft shot(s); skipped " + result.skipped + " matching shot(s).";
+    alert(result.failures.length > 0 ? summary + "\n" + result.failures.slice(0, 5).join("\n") : summary);
+  };
+
+  const handleCreateAllDraftShots = async () => {
+    const screenplayScenes = scenes.filter((scene) => (scene.script_breakdown?.length ?? 0) > 0);
+    if (!screenplayScenes.length || creatingDraftShotsSceneId) return;
+    setCreatingDraftShotsSceneId("__all__");
+    let created = 0;
+    let skipped = 0;
+    const failures: string[] = [];
+
+    for (const [sceneIndex, scene] of screenplayScenes.entries()) {
+      const sceneProgress = (current: number, total: number) =>
+        setDraftShotsProgress((sceneIndex + 1) + "/" + screenplayScenes.length + " · " + current + "/" + total);
+      const result = await createDraftShotsForScene(scene, sceneProgress);
+      created += result.created;
+      skipped += result.skipped;
+      failures.push(...result.failures.map((failure) => scene.name + ": " + failure));
     }
 
     try {
@@ -143,11 +182,10 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     } catch (err) {
       failures.push("Could not refresh the storyboard: " + (err instanceof Error ? err.message : "Unknown error"));
     }
-
     setCreatingDraftShotsSceneId(null);
     setDraftShotsProgress("");
     const summary = "Created " + created + " draft shot(s); skipped " + skipped + " matching shot(s).";
-    alert(failures.length > 0 ? summary + "\n" + failures.slice(0, 5).join("\n") : summary);
+    alert(failures.length > 0 ? summary + "\n" + failures.slice(0, 8).join("\n") : summary);
   };
 
   const [syncingSceneId, setSyncingSceneId] = useState<string | null>(null);
@@ -267,7 +305,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
               {scenes.length > 0 && (
                 <button
                   onClick={() => { setBulkDeleteOpen(true); setBulkDeleteArmed(false); }}
-                  className="p-1.5 rounded-lg hover:bg-studio-danger/20 text-studio-muted hover:text-studio-danger transition-colors"
+                  disabled={creatingDraftShotsSceneId !== null}
+                  className="p-1.5 rounded-lg hover:bg-studio-danger/20 text-studio-muted hover:text-studio-danger transition-colors disabled:opacity-40"
                   title="Delete all scenes (discard entire screenplay)"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -353,6 +392,19 @@ export function ScenePanel({ projectId }: { projectId: string }) {
         </div>
       )}
 
+      {scenes.some((scene) => (scene.script_breakdown?.length ?? 0) > 0) && (
+        <button
+          type="button"
+          onClick={() => void handleCreateAllDraftShots()}
+          disabled={creatingDraftShotsSceneId !== null || bulkDeleteOpen || deleteConfirm !== null}
+          className="mb-2 w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-studio-accent/30 bg-studio-accent/10 text-studio-accent text-[10px] font-medium hover:bg-studio-accent/20 disabled:opacity-50 transition-colors"
+          title="Create draft storyboard shots from every imported scene; matching shots are skipped and no images are generated."
+        >
+          {creatingDraftShotsSceneId === "__all__" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clapperboard className="w-3 h-3" />}
+          {creatingDraftShotsSceneId === "__all__" ? "Creating draft shots " + draftShotsProgress : "Add draft shots from all screenplay scenes"}
+        </button>
+      )}
+
       <div className="space-y-2">
         {scenes.map((scene) => {
           const TimeIcon = TIME_OF_DAY_ICONS[scene.time_of_day] || Sun;
@@ -387,7 +439,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                   </div>
                   <button
                     onClick={(e) => { e.stopPropagation(); handleDeleteClick(scene.id); }}
-                    className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-studio-danger/20 text-studio-danger transition-all"
+                    disabled={creatingDraftShotsSceneId !== null}
+                    className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-studio-danger/20 text-studio-danger transition-all disabled:opacity-40"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

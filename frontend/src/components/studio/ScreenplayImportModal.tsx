@@ -83,7 +83,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
       const result = await importScreenplay(projectId, text);
       setSuccess(
         result.scenes_created > 0
-          ? `Created ${result.scenes_created} scenes. Each scene's recipe now has the script breakdown as a reference — copy shot text into new shots as you build the storyboard.`
+          ? `Created ${result.scenes_created} scenes. Use “Add draft shots from all screenplay scenes” or the per-scene “Add shots” button to create editable storyboard entries; no images are generated.`
           : "Import complete.",
       );
 
