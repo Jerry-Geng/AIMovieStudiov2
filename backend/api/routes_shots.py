@@ -324,6 +324,16 @@ async def create_shot(req: ShotCreateRequest):
 # Shot Frame Generation (must be before /{project_id}/{shot_id} routes)
 # =============================================================================
 
+def _asset_reference_image(asset_record: Optional[dict], fallback_image: Optional[str] = None) -> Optional[str]:
+    if not isinstance(asset_record, dict):
+        return fallback_image
+    if (asset_record.get("type") == "character"
+            and asset_record.get("use_character_sheet_for_generation")
+            and asset_record.get("character_sheet_path")):
+        return asset_record["character_sheet_path"]
+    return asset_record.get("primary_image") or fallback_image
+
+
 def _shot_reference_paths(
     shot_assets: List[dict], asset_map: dict, continuity_paths: List[str],
     establishing_frame: Optional[str], explicit_paths: Optional[List[str]], model_id: str,
@@ -331,7 +341,9 @@ def _shot_reference_paths(
 ) -> List[str]:
     required = [establishing_frame] if establishing_frame else []
     for asset in sorted(shot_assets, key=lambda a: a.get("role", a.get("asset_type")) != "location"):
-        image = asset_map.get(asset.get("asset_id"), {}).get("primary_image") or asset.get("image_path")
+        image = _asset_reference_image(
+            asset_map.get(asset.get("asset_id")), asset.get("image_path")
+        )
         if not image:
             raise HTTPException(status_code=400, detail=f"Recipe asset '{asset.get('asset_name') or asset.get('asset_id')}' has no reference image. Assign an image or remove it from the shot.")
         if image not in required:
@@ -1438,18 +1450,24 @@ def _extract_first_frame(video_path: str, output_path: Path) -> bool:
         return False
 
 
-def _append_bound_video_references(driver, shot: dict, reference_paths: list[str], mode: VideoGenerationMode) -> list[str]:
-    """Append shot-bound images only when the selected R2V workflow consumes image references."""
+def _append_bound_video_references(
+    driver, shot: dict, reference_paths: list[str], mode: VideoGenerationMode,
+    asset_map: Optional[dict] = None,
+) -> list[str]:
+    """Append current shot-bound images when the selected R2V workflow accepts image references."""
     info = driver.get_info()
     if mode != VideoGenerationMode.R2V or "reference_to_video" not in info.supported_features:
         return list(reference_paths)
     merged = list(reference_paths)
     seen = set(merged)
     limit = max(0, info.max_reference_images or 0)
+    asset_map = asset_map or {}
     for asset in shot.get("assets", []):
         if not isinstance(asset, dict):
             continue
-        image_path = asset.get("image_path")
+        image_path = _asset_reference_image(
+            asset_map.get(asset.get("asset_id")), asset.get("image_path")
+        )
         if not isinstance(image_path, str) or not image_path or image_path in seen or len(merged) >= limit:
             continue
         merged.append(image_path)
@@ -1555,7 +1573,10 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
             print(f"[routes_shots] video: I2V identity lock — adding establishing frame as ref: {est_frame}")
 
     # Append bound character/location/prop references after existing user and scene references.
-    effective_ref_images = _append_bound_video_references(driver, shot, effective_ref_images, mode)
+    video_asset_map = {a["id"]: a for a in _load_assets(req.project_id)}
+    effective_ref_images = _append_bound_video_references(
+        driver, shot, effective_ref_images, mode, video_asset_map
+    )
 
     # Build effective prompt (with override support)
     effective_prompt = req.prompt

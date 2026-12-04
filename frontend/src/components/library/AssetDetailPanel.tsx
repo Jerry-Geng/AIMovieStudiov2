@@ -100,6 +100,8 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
   const [promptMode, setPromptMode] = useState<"template" | "custom">("template");
   const [savingIndex, setSavingIndex] = useState<number | null>(null);
   const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set());
+  const [useCharacterSheet, setUseCharacterSheet] = useState(Boolean(asset.use_character_sheet_for_generation));
+  const [savingReferencePreference, setSavingReferencePreference] = useState(false);
   const [charDescription, setCharDescription] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
   const [drivers, setDrivers] = useState<DriverInfo[]>([]);
@@ -130,6 +132,10 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
     }
   }, [isTurnaroundPro]);
 
+  useEffect(() => {
+    setUseCharacterSheet(Boolean(asset.use_character_sheet_for_generation));
+  }, [asset.id, asset.use_character_sheet_for_generation]);
+
   const selectedDriverInfo = drivers.find((d) => d.driver_id === selectedDriver);
 
   const thumbUrl = getAssetThumbnailUrl(asset);
@@ -147,6 +153,35 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
       const fresh = await fetchAssets(projectId);
       setAssets(fresh);
     } catch {}
+  };
+
+  const persistSheetPath = async (path: string) => {
+    const updated = await updateAsset(projectId, asset.id, { character_sheet_path: path });
+    if (updated.id !== asset.id || updated.character_sheet_path !== path) {
+      throw new Error("Failed to persist the character sheet path");
+    }
+  };
+
+  const handleCharacterSheetReferenceChange = async (enabled: boolean) => {
+    const previous = useCharacterSheet;
+    setUseCharacterSheet(enabled);
+    setSavingReferencePreference(true);
+    setError(null);
+    try {
+      const updated = await updateAsset(projectId, asset.id, {
+        use_character_sheet_for_generation: enabled,
+      });
+      if (updated.id !== asset.id || Boolean(updated.use_character_sheet_for_generation) !== enabled) {
+        throw new Error("Failed to update the character reference preference");
+      }
+      setUseCharacterSheet(enabled);
+      await refreshAssets();
+    } catch (err) {
+      setUseCharacterSheet(previous);
+      setError(err instanceof Error ? err.message : "Failed to update reference preference");
+    } finally {
+      setSavingReferencePreference(false);
+    }
   };
 
   const handleAutoDescribe = async (): Promise<string> => {
@@ -270,7 +305,7 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
             if (images.length > 0) {
               setSavingIndex(0);
               try {
-                await saveGeneratedToAsset(
+                const savedSheet = await saveGeneratedToAsset(
                   projectId,
                   images[0],
                   `${asset.name} - ${sheetLabel}`,
@@ -278,11 +313,10 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
                   activePrompt || undefined,
                   charDescription || asset.description || undefined,
                 );
-                try {
-                  await updateAsset(projectId, asset.id, { character_sheet_path: images[0] });
-                } catch (e) {
-                  console.warn('[AssetDetailPanel] failed to store sheet path:', e);
+                if (!savedSheet.primary_image) {
+                  throw new Error("Saved character sheet did not return a persistent image path");
                 }
+                await persistSheetPath(savedSheet.primary_image);
                 setSavedIndices(new Set([0]));
                 await refreshAssets();
               } catch (err) {
@@ -330,7 +364,7 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
   const handleSaveOne = async (index: number, imageUrl: string) => {
     setSavingIndex(index);
     try {
-      await saveGeneratedToAsset(
+      const savedSheet = await saveGeneratedToAsset(
         projectId,
         imageUrl,
         `${asset.name} - ${sheetLabel}`,
@@ -338,13 +372,12 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
         activePrompt || undefined,
         charDescription || asset.description || undefined,
       );
-      // Also store the sheet image on the original asset for storyboard reference
+      // Keep a stable Vault path on the original asset for shot-reference selection.
       if (index === 0) {
-        try {
-          await updateAsset(projectId, asset.id, { character_sheet_path: imageUrl });
-        } catch (e) {
-          console.warn('[AssetDetailPanel] failed to store sheet path:', e);
+        if (!savedSheet.primary_image) {
+          throw new Error("Saved character sheet did not return a persistent image path");
         }
+        await persistSheetPath(savedSheet.primary_image);
       }
       setSavedIndices((prev) => new Set(prev).add(index));
       await refreshAssets();
@@ -414,6 +447,23 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
             <p className="text-xs text-studio-muted">
               Generate a multi-view design sheet from this {asset.type}.
             </p>
+            {asset.type === "character" && asset.character_sheet_path && (
+              <div className="rounded-lg border border-studio-border bg-studio-bg p-2.5 space-y-1.5">
+                <label className="flex items-start gap-2 text-xs text-studio-text cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useCharacterSheet}
+                    disabled={savingReferencePreference}
+                    onChange={(event) => handleCharacterSheetReferenceChange(event.target.checked)}
+                    className="mt-0.5 accent-studio-accent"
+                  />
+                  <span>Use character sheet for storyboard and supported R2V references</span>
+                </label>
+                <p className="pl-5 text-[10px] text-studio-muted">
+                  Replaces this character’s portrait in the same reference slot. Off by default.
+                </p>
+              </div>
+            )}
 
             {/* Driver / API selector */}
             <div>

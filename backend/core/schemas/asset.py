@@ -76,6 +76,8 @@ class Asset(BaseModel):
     version: int = Field(default=1)
     status: AssetStatus = AssetStatus.DRAFT
     primary_image: Optional[str] = None
+    character_sheet_path: Optional[str] = None
+    use_character_sheet_for_generation: bool = False
     thumbnail: Optional[str] = None
     folder_path: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
@@ -124,6 +126,8 @@ class AssetResponse(BaseModel):
     version: int
     status: AssetStatus
     primary_image: Optional[str] = None
+    character_sheet_path: Optional[str] = None
+    use_character_sheet_for_generation: bool = False
     thumbnail: Optional[str] = None
     folder_path: Optional[str] = None
     tags: List[str] = Field(default_factory=list)

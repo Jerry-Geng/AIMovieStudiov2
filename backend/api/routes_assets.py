@@ -68,6 +68,8 @@ def _asset_to_response(a: dict) -> dict:
         "version": a.get("version", 1),
         "status": a.get("status", "draft"),
         "primary_image": a.get("primary_image"),
+        "character_sheet_path": a.get("character_sheet_path"),
+        "use_character_sheet_for_generation": a.get("use_character_sheet_for_generation", False),
         "thumbnail": a.get("thumbnail"),
         "folder_path": a.get("folder_path"),
         "tags": a.get("tags", []),

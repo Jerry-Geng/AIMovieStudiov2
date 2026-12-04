@@ -222,6 +222,8 @@ export interface AssetResponse {
   version: number;
   status: string;
   primary_image: string | null;
+  character_sheet_path?: string | null;
+  use_character_sheet_for_generation?: boolean;
   thumbnail: string | null;
   folder_path: string | null;
   tags: string[];
