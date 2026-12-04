@@ -10,6 +10,7 @@ import { InspectorPanel } from "@/components/studio/InspectorPanel";
 import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
+import { LocaleSwitcher } from "@/components/LocaleProvider";
 import { Film, Image, Loader2, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
@@ -238,6 +239,7 @@ export default function ProjectWorkspacePage() {
             <Settings className="w-4 h-4" />
           </button>
 
+          <LocaleSwitcher />
           <UserMenu />
         </div>
       </header>

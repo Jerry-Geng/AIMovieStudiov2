@@ -7,6 +7,7 @@ import { Film, Plus, Trash2, ArrowRight, FolderOpen, Clock } from "lucide-react"
 import { listProjects, createProject, deleteProject, type ProjectResponse } from "@/lib/api";
 import { useAuth } from "@/lib/useAuth";
 import { UserMenu } from "@/components/UserMenu";
+import { LocaleSwitcher } from "@/components/LocaleProvider";
 
 // Backend returns `id` but we use `project_id` in the frontend for consistency
 interface ProjectItem {
@@ -96,6 +97,7 @@ export default function ProjectsPage() {
             </div>
           </div>
           <div className="flex items-center gap-3">
+            <LocaleSwitcher />
             <UserMenu />
             <button
               onClick={() => setShowCreate(!showCreate)}

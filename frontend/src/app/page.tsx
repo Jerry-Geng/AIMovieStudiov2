@@ -7,6 +7,7 @@ import { Film, ArrowRight, Image as ImageIcon, Camera, Video, Music, Clapperboar
 import { useAuth } from "@/lib/useAuth";
 import { AuthModal } from "@/components/AuthModal";
 import { UserMenu } from "@/components/UserMenu";
+import { LocaleSwitcher } from "@/components/LocaleProvider";
 
 const features = [
   { icon: ImageIcon, title: "Asset Generation", desc: "Characters, locations, props & vehicles with Qwen, Nano Banana, Krea & more" },
@@ -39,7 +40,8 @@ export default function HomePage() {
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[400px] bg-studio-accent/10 rounded-full blur-[120px] pointer-events-none" />
 
       {/* Top-right auth area */}
-      <div className="absolute top-6 right-8 z-20">
+      <div className="absolute top-6 right-8 z-20 flex items-center gap-2">
+        <LocaleSwitcher />
         {loading ? (
           <div className="w-8 h-8 rounded-full bg-studio-border animate-pulse" />
         ) : user ? (

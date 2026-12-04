@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { LocaleProvider } from "@/components/LocaleProvider";
 
 export const metadata: Metadata = {
   title: "AI Movie Studio 2",
@@ -12,8 +13,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <body className="bg-studio-bg text-studio-text antialiased">{children}</body>
+    <html lang="zh-CN">
+      <body className="bg-studio-bg text-studio-text antialiased"><LocaleProvider>{children}</LocaleProvider></body>
     </html>
   );
 }
