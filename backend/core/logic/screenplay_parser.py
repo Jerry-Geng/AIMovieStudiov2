@@ -617,6 +617,9 @@ def screenplay_to_import_data(
     scenes = []
     shots = []
 
+    characters = []
+    seen_characters = set()
+
     for idx, scene in enumerate(parsed.scenes):
         # Build scene description from first shot's action if available
         scene_desc = ""
@@ -672,6 +675,13 @@ def screenplay_to_import_data(
         })
 
         for shot_idx, shot in enumerate(scene.shots):
+            for dialogue in shot.dialogue:
+                character = " ".join(dialogue.character.split()).strip()
+                normalized_character = character.casefold()
+                if character and normalized_character != "unknown" and normalized_character not in seen_characters:
+                    seen_characters.add(normalized_character)
+                    characters.append(character)
+
             # Build shot name
             shot_name = shot.heading or f"Shot {shot_idx + 1}"
 
@@ -718,6 +728,7 @@ def screenplay_to_import_data(
     return {
         "title": parsed.title,
         "author": parsed.author,
+        "characters": characters,
         "scenes": scenes,
         "shots": shots,
     }

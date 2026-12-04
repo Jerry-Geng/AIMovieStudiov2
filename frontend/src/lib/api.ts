@@ -1688,6 +1688,7 @@ export interface ScreenplayPreviewShot {
 export interface ScreenplayPreview {
   title: string;
   author: string;
+  characters: string[];
   scene_count: number;
   shot_count: number;
   scenes: ScreenplayPreviewScene[];
@@ -1699,6 +1700,7 @@ export interface ScreenplayImportResult {
   project_id: string;
   scenes_created: number;
   shots_created: number;
+  character_assets_created: number;
   scene_ids: string[];
   shot_ids: string[];
   preview: ScreenplayPreview | null;
@@ -1717,11 +1719,11 @@ export async function previewScreenplay(projectId: string, text: string): Promis
   return resp.json();
 }
 
-export async function importScreenplay(projectId: string, text: string): Promise<ScreenplayImportResult> {
+export async function importScreenplay(projectId: string, text: string, createCharacterAssets = false): Promise<ScreenplayImportResult> {
   const resp = await fetch(`${API_BASE}/screenplay/import`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId, text, dry_run: false }),
+    body: JSON.stringify({ project_id: projectId, text, dry_run: false, create_character_assets: createCharacterAssets }),
   });
   if (!resp.ok) {
     const err = await resp.text().catch(() => "Unknown error");

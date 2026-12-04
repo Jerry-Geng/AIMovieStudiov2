@@ -58,6 +58,7 @@ class ScreenplayImportPreview(BaseModel):
     shot_count: int = 0
     scenes: List[Dict[str, Any]] = Field(default_factory=list)
     shots: List[Dict[str, Any]] = Field(default_factory=list)
+    characters: List[str] = Field(default_factory=list)
 
 
 class ScreenplayImportRequest(BaseModel):
@@ -66,6 +67,7 @@ class ScreenplayImportRequest(BaseModel):
     text: str = Field(..., description="Screenplay text (Fountain or Final Draft .fdx)")
     dry_run: bool = Field(default=False, description="If True, return preview without creating anything")
     filename: Optional[str] = Field(default=None, description="Original filename; used to detect .fdx format")
+    create_character_assets: bool = Field(default=False, description="Create missing draft character assets from dialogue cues")
 
 
 class ScreenplayImportResult(BaseModel):
@@ -73,6 +75,7 @@ class ScreenplayImportResult(BaseModel):
     project_id: str = "default"
     scenes_created: int = 0
     shots_created: int = 0
+    character_assets_created: int = 0
     scene_ids: List[str] = Field(default_factory=list)
     shot_ids: List[str] = Field(default_factory=list)
     preview: Optional[ScreenplayImportPreview] = None
@@ -83,6 +86,55 @@ def _safe_enum(value: str, valid: set, default: str) -> str:
     if value and value in valid:
         return value
     return default
+
+
+def _create_draft_character_assets(project_id: str, names: List[str]) -> int:
+    """Create missing character cards for screenplay dialogue cues."""
+    project_dir = VAULT_DIR / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+    index_path = project_dir / "assets.json"
+    if index_path.exists():
+        with open(index_path, "r") as f:
+            assets = json.load(f)
+    else:
+        assets = []
+
+    existing_names = {
+        " ".join(str(asset.get("name", "")).split()).casefold()
+        for asset in assets
+        if asset.get("type") == "character"
+    }
+    created = []
+    for name in names:
+        clean_name = " ".join(name.split()).strip()
+        normalized_name = clean_name.casefold()
+        if not clean_name or normalized_name in existing_names:
+            continue
+        now = datetime.utcnow().isoformat()
+        created.append({
+            "id": str(uuid.uuid4()),
+            "project_id": project_id,
+            "type": "character",
+            "name": clean_name,
+            "version": 1,
+            "status": "draft",
+            "primary_image": None,
+            "thumbnail": None,
+            "folder_path": None,
+            "tags": ["screenplay-import"],
+            "description": "Draft character card created from a screenplay dialogue cue. Add character traits and references before generation.",
+            "character_data": None,
+            "location_data": None,
+            "created_at": now,
+            "updated_at": now,
+        })
+        existing_names.add(normalized_name)
+
+    if created:
+        assets.extend(created)
+        with open(index_path, "w") as f:
+            json.dump(assets, f, indent=2, default=str)
+    return len(created)
 
 
 @router.post("/preview", response_model=ScreenplayImportPreview)
@@ -101,6 +153,7 @@ async def preview_screenplay(req: ScreenplayImportRequest):
         shot_count=len(data["shots"]),
         scenes=data["scenes"],
         shots=data["shots"],
+        characters=data["characters"],
     )
 
 
@@ -130,6 +183,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
             shot_count=len(data["shots"]),
             scenes=data["scenes"],
             shots=data["shots"],
+            characters=data["characters"],
         )
         return ScreenplayImportResult(
             status="preview",
@@ -184,11 +238,16 @@ async def import_screenplay(req: ScreenplayImportRequest):
 
     _save_scenes(req.project_id, scenes)
 
+    character_assets_created = 0
+    if req.create_character_assets:
+        character_assets_created = _create_draft_character_assets(req.project_id, data["characters"])
+
     return ScreenplayImportResult(
         status="ok",
         project_id=req.project_id,
         scenes_created=len(scene_ids),
         shots_created=0,
+        character_assets_created=character_assets_created,
         scene_ids=scene_ids,
         shot_ids=[],
     )
