@@ -331,6 +331,7 @@ export interface SceneScriptBreakdownShot {
   dialogue: string;
   dialogue_blocks?: { character: string; parenthetical: string | null; text: string }[];
   transition: string | null;
+  visual_direction?: string;
 }
 
 export interface SceneResponse {
@@ -1233,6 +1234,30 @@ export async function updateScene(projectId: string, sceneId: string, updates: a
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updates),
   });
+  return resp.json();
+}
+
+export interface SceneBreakdownUpdateResponse {
+  status: string;
+  scene: SceneResponse;
+  shots_synced: number;
+  shot_overrides_preserved: number;
+}
+
+export async function updateSceneScriptBreakdown(
+  projectId: string,
+  sceneId: string,
+  scriptBreakdown: SceneScriptBreakdownShot[],
+): Promise<SceneBreakdownUpdateResponse> {
+  const resp = await fetch(`${API_BASE}/scenes/${projectId}/${sceneId}/script-breakdown`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ script_breakdown: scriptBreakdown }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to update screenplay breakdown" }));
+    throw new Error(err.detail || "Failed to update screenplay breakdown");
+  }
   return resp.json();
 }
 

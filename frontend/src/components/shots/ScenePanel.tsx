@@ -5,7 +5,7 @@ import { useStudioStore } from "@/lib/store";
 import {
   fetchAssets, fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
   addSceneReferenceAsset, removeSceneReferenceAsset,
-  updateSceneReferenceRetention, syncSceneRecipeToShots,
+  updateSceneReferenceRetention, syncSceneRecipeToShots, updateSceneScriptBreakdown,
   fetchShots, createShot, updateShot,
   type AssetResponse, type SceneResponse, type SceneScriptBreakdownShot, type ShotAssetRef, type ShotResponse,
 } from "@/lib/api";
@@ -36,6 +36,20 @@ const LIGHTINGS = [
   { value: "blue_hour", label: "Blue Hour" },
   { value: "neon", label: "Neon" },
   { value: "moonlight", label: "Moonlight" },
+];
+
+const SCREENPLAY_SHOT_TYPES = [
+  { value: "establishing", label: "Establishing shot" },
+  { value: "wide", label: "Wide shot" },
+  { value: "medium", label: "Medium shot" },
+  { value: "close_up", label: "Close-up" },
+  { value: "extreme_close_up", label: "Extreme close-up" },
+  { value: "over_the_shoulder", label: "Over the shoulder" },
+  { value: "subsequent", label: "Subsequent shot" },
+  { value: "insert", label: "Insert shot" },
+  { value: "pov", label: "Point of view" },
+  { value: "aerial", label: "Aerial shot" },
+  { value: "two_shot", label: "Two shot" },
 ];
 
 const normalizeAssetName = (name: string) =>
@@ -142,6 +156,11 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [copiedShotKey, setCopiedShotKey] = useState<string | null>(null);
   const [enlargedBreakdown, setEnlargedBreakdown] = useState<string | null>(null);
+  const [editingBreakdownSceneId, setEditingBreakdownSceneId] = useState<string | null>(null);
+  const [breakdownDraft, setBreakdownDraft] = useState<SceneScriptBreakdownShot[]>([]);
+  const [savingBreakdown, setSavingBreakdown] = useState(false);
+  const [breakdownError, setBreakdownError] = useState<string | null>(null);
+  const [breakdownSaveResult, setBreakdownSaveResult] = useState<{ sceneId: string; shotsSynced: number; overridesPreserved: number } | null>(null);
   const [creatingDraftShotsSceneId, setCreatingDraftShotsSceneId] = useState<string | null>(null);
   const [draftShotsProgress, setDraftShotsProgress] = useState("");
 
@@ -162,11 +181,15 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (!enlargedBreakdown) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setEnlargedBreakdown(null);
+      if (e.key === "Escape" && !savingBreakdown) {
+        setEnlargedBreakdown(null);
+        setEditingBreakdownSceneId(null);
+        setBreakdownError(null);
+      }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [enlargedBreakdown]);
+  }, [enlargedBreakdown, savingBreakdown]);
 
   const handleCopyBreakdownShot = async (sceneId: string, shotIdx: number, text: string) => {
     const key = `${sceneId}:${shotIdx}`;
@@ -176,6 +199,51 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       setTimeout(() => setCopiedShotKey((k) => (k === key ? null : k)), 1500);
     } catch (err) {
       console.error("Failed to copy breakdown text:", err);
+    }
+  };
+
+  const handleEditBreakdown = (scene: SceneResponse) => {
+    setBreakdownDraft((scene.script_breakdown ?? []).map((item) => ({ ...item })));
+    setBreakdownError(null);
+    setBreakdownSaveResult(null);
+    setEditingBreakdownSceneId(scene.id);
+    setEnlargedBreakdown(scene.id);
+  };
+
+  const handleBreakdownFieldChange = (
+    index: number,
+    field: "name" | "shot_type" | "visual_direction",
+    value: string,
+  ) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, [field]: value } : item
+    ));
+  };
+
+  const handleCloseBreakdown = () => {
+    if (savingBreakdown) return;
+    setEnlargedBreakdown(null);
+    setEditingBreakdownSceneId(null);
+    setBreakdownError(null);
+  };
+
+  const handleSaveBreakdown = async (scene: SceneResponse) => {
+    setSavingBreakdown(true);
+    setBreakdownError(null);
+    try {
+      const result = await updateSceneScriptBreakdown(projectId, scene.id, breakdownDraft);
+      await refreshSceneAndShots();
+      setBreakdownSaveResult({
+        sceneId: scene.id,
+        shotsSynced: result.shots_synced,
+        overridesPreserved: result.shot_overrides_preserved,
+      });
+      setEditingBreakdownSceneId(null);
+      setEnlargedBreakdown(null);
+    } catch (err) {
+      setBreakdownError(err instanceof Error ? err.message : "Could not save the storyboard plan");
+    } finally {
+      setSavingBreakdown(false);
     }
   };
 
@@ -191,10 +259,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     const failures: string[] = [];
     if (breakdown.length === 0) return { created, skipped, linked, failures };
 
-    const shotTypeOptions = new Set([
-      "wide", "medium", "close_up", "extreme_close_up", "over_the_shoulder",
-      "establishing", "subsequent", "insert", "pov", "aerial", "two_shot",
-    ]);
+    const shotTypeOptions = new Set(SCREENPLAY_SHOT_TYPES.map((item) => item.value));
     const draftKey = (name: string, description: string) =>
       JSON.stringify([name.trim(), description.trim()]);
 
@@ -231,10 +296,12 @@ export function ScenePanel({ projectId }: { projectId: string }) {
           : block.character + "\n" + block.text
       );
       const dialogue = dialogueBlocks.length > 0 ? dialogueBlocks.join("\n\n") : item.dialogue || "";
+      const visualDirection = item.visual_direction?.trim() || "";
       const description = [
         action,
         dialogue,
         item.transition ? "Transition: " + item.transition : "",
+        visualDirection ? "Visual direction: " + visualDirection : "",
       ].filter(Boolean).join("\n\n").trim() || item.description || name;
       const key = draftKey(name, description);
       const roleAssets = screenplayAssetRefs(item, scene, assetIndexes);
@@ -810,6 +877,14 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                             )}
                           </button>
                           <button
+                            onClick={(e) => { e.stopPropagation(); handleEditBreakdown(scene); }}
+                            disabled={savingBreakdown}
+                            className="px-1.5 py-0.5 rounded hover:bg-studio-accent/15 text-[9px] text-studio-muted hover:text-studio-accent transition-colors disabled:opacity-50"
+                            title="Edit shot types, names, and visual directions before generation"
+                          >
+                            Edit plan
+                          </button>
+                          <button
                             onClick={() => setEnlargedBreakdown(scene.id)}
                             className="p-0.5 rounded hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors"
                             title="Enlarge breakdown for reading"
@@ -821,6 +896,12 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                       <p className="text-[9px] text-studio-muted/60 mb-2 leading-relaxed">
                         Use Add shots to create draft entries for the whole scene, or copy an individual entry. Character assets with images are matched by dialogue cue, and location assets by scene heading; rerunning can link images added later to existing drafts. Frames are generated separately.
                       </p>
+                      {breakdownSaveResult?.sceneId === scene.id && (
+                        <p className="text-[9px] text-green-400 mb-2">
+                          <span>Plan saved. Updated linked draft shots: </span>{breakdownSaveResult.shotsSynced}
+                          <span>; manual edits preserved on shots: </span>{breakdownSaveResult.overridesPreserved}
+                        </p>
+                      )}
                       <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                         {scene.script_breakdown!.map((bd, bdIdx) => {
                           const copyKey = `${scene.id}:${bdIdx}`;
@@ -833,6 +914,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                 ? `${b.character}\n(${b.parenthetical})\n${b.text}`
                                 : `${b.character}\n${b.text}`
                             ),
+                            bd.visual_direction ? "Visual direction: " + bd.visual_direction : "",
                             bd.transition,
                           ].filter(Boolean).join("\n\n") || bd.description || bd.name;
                           return (
@@ -880,6 +962,9 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                               {bd.transition && (
                                 <p className="text-[10px] font-bold text-studio-text uppercase tracking-wide text-right mt-1.5">{bd.transition}</p>
                               )}
+                              {bd.visual_direction && (
+                                <p className="text-[10px] text-studio-accent/90 leading-relaxed mt-1.5"><span>Visual direction:</span> {bd.visual_direction}</p>
+                              )}
                             </div>
                           );
                         })}
@@ -908,10 +993,11 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       {enlargedBreakdown && (() => {
         const scene = scenes.find((s) => s.id === enlargedBreakdown);
         if (!scene || !scene.script_breakdown?.length) return null;
+        const isEditingBreakdown = editingBreakdownSceneId === scene.id;
         return (
           <div
             className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
-            onClick={() => setEnlargedBreakdown(null)}
+            onClick={handleCloseBreakdown}
           >
             <div
               className="bg-studio-panel border border-studio-border rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl"
@@ -927,77 +1013,122 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                   </div>
                 </div>
                 <button
-                  onClick={() => setEnlargedBreakdown(null)}
-                  className="p-1.5 rounded-lg hover:bg-studio-panelHover text-studio-muted hover:text-studio-text transition-colors"
+                  onClick={handleCloseBreakdown}
+                  disabled={savingBreakdown}
+                  className="p-1.5 rounded-lg hover:bg-studio-panelHover text-studio-muted hover:text-studio-text transition-colors disabled:opacity-50"
                   title="Close (Esc)"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              {/* Body — larger screenplay-formatted text */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-4 font-mono">
-                {scene.script_breakdown.map((bd, bdIdx) => {
-                  const copyKey = `${scene.id}:${bdIdx}`;
-                  const isCopied = copiedShotKey === copyKey;
-                  const blocks = bd.dialogue_blocks ?? [];
-                  const copyText = [
-                    bd.action,
-                    ...blocks.map((b) =>
-                      b.parenthetical
-                        ? `${b.character}\n(${b.parenthetical})\n${b.text}`
-                        : `${b.character}\n${b.text}`
-                    ),
-                    bd.transition,
-                  ].filter(Boolean).join("\n\n") || bd.description || bd.name;
-                  return (
-                    <div key={bdIdx} className="group/bd rounded-xl bg-studio-bg border border-studio-border p-4">
-                      <div className="flex items-center gap-2 mb-2">
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-studio-accent/10 text-studio-accent uppercase tracking-wide shrink-0">
-                          {bd.shot_type.replace(/_/g, " ")}
-                        </span>
-                        <span className="text-sm font-bold text-studio-text uppercase tracking-wide truncate flex-1">{bd.name}</span>
-                        <button
-                          onClick={() => handleCopyBreakdownShot(scene.id, bdIdx, copyText)}
-                          className="p-1 rounded hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors shrink-0"
-                          title="Copy shot text to clipboard"
-                        >
-                          {isCopied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
-                        </button>
-                      </div>
-                      {/* Action */}
-                      {(bd.action_lines?.length ?? 0) > 0 ? (
-                        <div className="space-y-2 mb-2">
-                          {bd.action_lines!.map((line, li) => (
-                            <p key={li} className="text-sm text-studio-text/90 leading-relaxed">{line}</p>
-                          ))}
-                        </div>
-                      ) : bd.action && (
-                        <p className="text-sm text-studio-text/90 leading-relaxed mb-2">{bd.action}</p>
-                      )}
-                      {/* Dialogue */}
-                      {blocks.length > 0 ? (
-                        <div className="space-y-3">
-                          {blocks.map((b, bi) => (
-                            <div key={bi}>
-                              <p className="text-sm font-bold text-studio-text uppercase tracking-wide pl-16">{b.character}</p>
-                              {b.parenthetical && (
-                                <p className="text-xs text-studio-muted italic pl-12 -mt-0.5">({b.parenthetical})</p>
-                              )}
-                              <p className="text-sm text-studio-text/80 leading-relaxed pl-10 pr-4">{b.text}</p>
-                            </div>
-                          ))}
-                        </div>
-                      ) : bd.dialogue && (
-                        <p className="text-sm text-studio-text/80 leading-relaxed whitespace-pre-line">{bd.dialogue}</p>
-                      )}
-                      {/* Transition */}
-                      {bd.transition && (
-                        <p className="text-sm font-bold text-studio-text uppercase tracking-wide text-right mt-3">{bd.transition}</p>
-                      )}
+              {/* Body — screenplay plan editor or reading view */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                {isEditingBreakdown ? (
+                  <>
+                    <p className="text-xs text-studio-muted leading-relaxed">
+                      Preserve the original action and dialogue. Name, type, and visual direction changes sync to linked draft shots only where those fields have not been manually edited.
+                    </p>
+                    {breakdownError && <p role="alert" className="text-xs text-red-400">{breakdownError}</p>}
+                    <div className="space-y-4">
+                      {breakdownDraft.map((bd, bdIdx) => {
+                        const source = scene.script_breakdown![bdIdx];
+                        const blocks = source.dialogue_blocks ?? [];
+                        return (
+                          <div key={bdIdx} className="rounded-xl bg-studio-bg border border-studio-border p-4 space-y-3">
+                            <div className="text-xs font-semibold text-studio-muted">{bdIdx + 1}. {source.name}</div>
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Shot name</span>
+                              <input value={bd.name} onChange={(e) => handleBreakdownFieldChange(bdIdx, "name", e.target.value)} disabled={savingBreakdown}
+                                className="w-full rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent disabled:opacity-60" />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Shot type</span>
+                              <select value={bd.shot_type} onChange={(e) => handleBreakdownFieldChange(bdIdx, "shot_type", e.target.value)} disabled={savingBreakdown}
+                                className="w-full rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent disabled:opacity-60">
+                                {!SCREENPLAY_SHOT_TYPES.some((type) => type.value === bd.shot_type) && <option value={bd.shot_type}>{bd.shot_type.replace(/_/g, " ")}</option>}
+                                {SCREENPLAY_SHOT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
+                              </select>
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Visual direction</span>
+                              <textarea value={bd.visual_direction ?? ""} onChange={(e) => handleBreakdownFieldChange(bdIdx, "visual_direction", e.target.value)}
+                                placeholder="Describe framing, camera intent, or performance direction..." rows={3} disabled={savingBreakdown}
+                                className="w-full resize-y rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
+                            </label>
+                            {(source.action || blocks.length > 0 || source.dialogue) && (
+                              <details className="rounded-lg border border-studio-border/70 px-3 py-2">
+                                <summary className="cursor-pointer text-xs text-studio-muted">Original action and dialogue</summary>
+                                <div className="mt-2 space-y-2 text-xs text-studio-text/80">
+                                  {source.action_lines?.length
+                                    ? <p className="whitespace-pre-line">{source.action_lines.join("\n")}</p>
+                                    : source.action && <p className="whitespace-pre-line">{source.action}</p>}
+                                  {blocks.map((block, blockIndex) => (
+                                    <p key={blockIndex} className="whitespace-pre-line">
+                                      <strong>{block.character}</strong>{block.parenthetical ? " (" + block.parenthetical + ")" : ""}<br />{block.text}
+                                    </p>
+                                  ))}
+                                  {!blocks.length && source.dialogue && <p className="whitespace-pre-line">{source.dialogue}</p>}
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </>
+                ) : (
+                  <div className="space-y-4 font-mono">
+                    {scene.script_breakdown.map((bd, bdIdx) => {
+                      const copyKey = scene.id + ":" + bdIdx;
+                      const isCopied = copiedShotKey === copyKey;
+                      const blocks = bd.dialogue_blocks ?? [];
+                      const copyText = [
+                        bd.action,
+                        ...blocks.map((b) => b.parenthetical ? b.character + "\n(" + b.parenthetical + ")\n" + b.text : b.character + "\n" + b.text),
+                        bd.visual_direction ? "Visual direction: " + bd.visual_direction : "",
+                        bd.transition,
+                      ].filter(Boolean).join("\n\n") || bd.description || bd.name;
+                      return (
+                        <div key={bdIdx} className="group/bd rounded-xl bg-studio-bg border border-studio-border p-4">
+                          <div className="flex items-center gap-2 mb-2">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-studio-accent/10 text-studio-accent uppercase tracking-wide shrink-0">{bd.shot_type.replace(/_/g, " ")}</span>
+                            <span className="text-sm font-bold text-studio-text uppercase tracking-wide truncate flex-1">{bd.name}</span>
+                            <button onClick={() => handleCopyBreakdownShot(scene.id, bdIdx, copyText)}
+                              className="p-1 rounded hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors shrink-0" title="Copy shot text to clipboard">
+                              {isCopied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
+                            </button>
+                          </div>
+                          {(bd.action_lines?.length ?? 0) > 0 ? (
+                            <div className="space-y-2 mb-2">{bd.action_lines!.map((line, li) => <p key={li} className="text-sm text-studio-text/90 leading-relaxed">{line}</p>)}</div>
+                          ) : bd.action && <p className="text-sm text-studio-text/90 leading-relaxed mb-2">{bd.action}</p>}
+                          {blocks.length > 0 ? (
+                            <div className="space-y-3">{blocks.map((b, bi) => (
+                              <div key={bi}>
+                                <p className="text-sm font-bold text-studio-text uppercase tracking-wide pl-16">{b.character}</p>
+                                {b.parenthetical && <p className="text-xs text-studio-muted italic pl-12 -mt-0.5">({b.parenthetical})</p>}
+                                <p className="text-sm text-studio-text/80 leading-relaxed pl-10 pr-4">{b.text}</p>
+                              </div>
+                            ))}</div>
+                          ) : bd.dialogue && <p className="text-sm text-studio-text/80 leading-relaxed whitespace-pre-line">{bd.dialogue}</p>}
+                          {bd.transition && <p className="text-sm font-bold text-studio-text uppercase tracking-wide text-right mt-3">{bd.transition}</p>}
+                          {bd.visual_direction && <p className="text-sm text-studio-accent/90 leading-relaxed mt-3"><span>Visual direction:</span> {bd.visual_direction}</p>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
+              {isEditingBreakdown && (
+                <div className="flex items-center justify-end gap-2 p-4 border-t border-studio-border">
+                  <button onClick={handleCloseBreakdown} disabled={savingBreakdown}
+                    className="px-3 py-2 rounded-lg text-sm text-studio-muted hover:bg-studio-panelHover disabled:opacity-50">Cancel</button>
+                  <button onClick={() => void handleSaveBreakdown(scene)} disabled={savingBreakdown}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg bg-studio-accent text-white text-sm hover:opacity-90 disabled:opacity-50">
+                    {savingBreakdown ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                    {savingBreakdown ? "Saving..." : "Save plan"}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         );

@@ -5,18 +5,24 @@ Scene Routes - Scene management with defaults and shot lists.
 import json
 import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from core.schemas.scene import Scene, SceneCreateRequest, SceneAssetRef
+from core.schemas.shot import ShotType
 from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+
+
+class ScriptBreakdownUpdateRequest(BaseModel):
+    script_breakdown: List[Dict[str, Any]]
 
 
 def _project_dir(project_id: str) -> Path:
@@ -85,6 +91,36 @@ def _save_scenes(project_id: str, scenes: List[dict]):
 def _save_shots_file(project_id: str, shots: List[dict]):
     with open(_project_dir(project_id) / "shots.json", "w") as f:
         json.dump(shots, f, indent=2, default=str)
+
+
+def _script_breakdown_shot_fields(item: dict, index: int) -> dict:
+    name = str(item.get("name") or "").strip() or f"Shot {index + 1}"
+    action_lines = item.get("action_lines") or []
+    action = "\n".join(line for line in action_lines if line) if action_lines else (item.get("action") or "")
+    dialogue_blocks = item.get("dialogue_blocks") or []
+    if dialogue_blocks:
+        dialogue = "\n\n".join(
+            f"{block.get('character', '')}\n({block['parenthetical']})\n{block.get('text', '')}"
+            if block.get("parenthetical")
+            else f"{block.get('character', '')}\n{block.get('text', '')}"
+            for block in dialogue_blocks
+        )
+    else:
+        dialogue = item.get("dialogue") or ""
+
+    transition = item.get("transition")
+    visual_direction = str(item.get("visual_direction") or "").strip()
+    description = "\n\n".join(part for part in (
+        action,
+        dialogue,
+        f"Transition: {transition}" if transition else "",
+        f"Visual direction: {visual_direction}" if visual_direction else "",
+    ) if part).strip() or item.get("description") or name
+    shot_type = item.get("shot_type")
+    valid_shot_types = {value.value for value in ShotType}
+    if shot_type not in valid_shot_types:
+        shot_type = ShotType.MEDIUM.value
+    return {"name": name, "shot_type": shot_type, "description": description}
 
 
 def _load_assets(project_id: str) -> List[dict]:
@@ -170,6 +206,74 @@ async def get_scene(project_id: str, scene_id: str):
         if s["id"] == scene_id:
             return s
     raise HTTPException(status_code=404, detail="Scene not found")
+
+
+@router.put("/{project_id}/{scene_id}/script-breakdown")
+async def update_scene_script_breakdown(
+    project_id: str, scene_id: str, req: ScriptBreakdownUpdateRequest
+):
+    scenes = _load_scenes(project_id)
+    scene = next((item for item in scenes if item["id"] == scene_id), None)
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Scene not found")
+
+    old_breakdown = scene.get("script_breakdown")
+    if not isinstance(old_breakdown, list):
+        raise HTTPException(status_code=400, detail="Scene has no imported screenplay breakdown")
+    if len(req.script_breakdown) != len(old_breakdown):
+        raise HTTPException(
+            status_code=400,
+            detail="The shot count cannot change while editing this breakdown; edit existing shot entries only.",
+        )
+
+    new_breakdown = [dict(item) for item in req.script_breakdown]
+    shots_path = _project_dir(project_id) / "shots.json"
+    shots = []
+    shots_synced = 0
+    shot_overrides_preserved = 0
+    shots_changed = False
+    if shots_path.exists():
+        with open(shots_path, "r") as f:
+            shots = json.load(f)
+        for shot in shots:
+            if shot.get("scene_id") != scene_id:
+                continue
+            index = shot.get("script_breakdown_index")
+            if not isinstance(index, int) or index < 0 or index >= len(old_breakdown):
+                continue
+            old_fields = _script_breakdown_shot_fields(old_breakdown[index], index)
+            new_fields = _script_breakdown_shot_fields(new_breakdown[index], index)
+            shot_changed = False
+            preserved_override = False
+            for field in ("name", "shot_type", "description"):
+                if old_fields[field] == new_fields[field]:
+                    continue
+                if shot.get(field) == old_fields[field]:
+                    shot[field] = new_fields[field]
+                    shot_changed = True
+                else:
+                    preserved_override = True
+            if shot_changed:
+                shot["updated_at"] = datetime.utcnow().isoformat()
+                shots_synced += 1
+                shots_changed = True
+            if preserved_override:
+                shot_overrides_preserved += 1
+
+    scene_changed = new_breakdown != old_breakdown
+    if scene_changed:
+        scene["script_breakdown"] = new_breakdown
+        scene["updated_at"] = datetime.utcnow().isoformat()
+        _save_scenes(project_id, scenes)
+    if shots_changed:
+        _save_shots_file(project_id, shots)
+
+    return {
+        "status": "updated",
+        "scene": scene,
+        "shots_synced": shots_synced,
+        "shot_overrides_preserved": shot_overrides_preserved,
+    }
 
 
 @router.put("/{project_id}/{scene_id}")
