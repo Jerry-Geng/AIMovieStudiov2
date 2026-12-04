@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
+import { mergeScreenplayAssetRefs } from "@/lib/screenplayAssetRefs";
 import {
   fetchAssets, fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
   addSceneReferenceAsset, removeSceneReferenceAsset,
@@ -311,20 +312,19 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       if (existingShot) {
         skipped += 1;
         const currentAssets = existingShot.assets ?? [];
-        const currentIds = new Set(currentAssets.map((asset: ShotAssetRef) => asset.asset_id));
-        const additions = roleAssets.filter((asset) => !currentIds.has(asset.asset_id));
+        const assetMerge = mergeScreenplayAssetRefs(currentAssets, roleAssets);
         const updates: Record<string, any> = {};
         if (existingShot.script_breakdown_index !== index) {
           updates.script_breakdown_index = index;
         }
-        if (additions.length > 0) {
-          updates.assets = [...currentAssets, ...additions];
+        if (assetMerge.added > 0 || assetMerge.refreshed > 0) {
+          updates.assets = assetMerge.assets;
         }
         if (Object.keys(updates).length > 0) {
           try {
             const updatedShot = await updateShot(projectId, existingShot.id, updates);
             existingShotsByBreakdownIndex.set(index, updatedShot);
-            linked += additions.length;
+            linked += assetMerge.added + assetMerge.refreshed;
           } catch (err) {
             failures.push(name + ": could not update screenplay references: " + (err instanceof Error ? err.message : "Unknown error"));
           }
