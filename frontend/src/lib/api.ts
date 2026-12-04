@@ -470,6 +470,10 @@ export async function uploadAsset(projectId: string, name: string, type: string,
     method: "POST",
     body: formData,
   });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => null);
+    throw new Error(error?.detail || `Failed to upload asset: ${resp.statusText}`);
+  }
   return resp.json();
 }
 

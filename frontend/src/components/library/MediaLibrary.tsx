@@ -126,6 +126,7 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
   } = useStudioStore();
   const [filter, setFilter] = useState("all");
   const [universalUploading, setUniversalUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState("");
   const universalFileRef = useRef<HTMLInputElement>(null);
 
   // Pending image upload (shows Create Asset dialog)
@@ -270,31 +271,74 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
   const selectedAsset = assets.find((a) => a.id === selectedAssetId);
 
   const handleUniversalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUniversalUploading(true);
-    try {
-      const mimeType = file.type;
-      if (mimeType.startsWith("video/")) {
-        await uploadVideoAsset(file, projectId);
-        await loadVideoAssets();
-      } else if (mimeType.startsWith("audio/")) {
-        await uploadAudioFile(file, projectId);
-        await loadAudioFiles();
-      } else if (mimeType.startsWith("image/")) {
-        const name = file.name.replace(/\.[^.]+$/, "");
-        setPendingImage(file);
-        setPendingImageName(name);
-        setPendingImageType(filter === "all" ? "character" : filter);
-      } else {
-        console.error("Unsupported file type:", mimeType);
-      }
-    } catch (err) {
-      console.error("Upload failed:", err);
-      alert(err instanceof Error ? err.message : "Upload failed");
+    const input = e.currentTarget;
+    const files = Array.from(input.files ?? []);
+    if (files.length === 0) return;
+
+    // Keep the detailed naming/category dialog for the common single-image case.
+    if (files.length === 1 && files[0].type.startsWith("image/")) {
+      const file = files[0];
+      setPendingImage(file);
+      setPendingImageName(file.name.replace(/\.[^.]+$/, ""));
+      setPendingImageType(filter === "all" ? "character" : filter);
+      input.value = "";
+      return;
     }
-    setUniversalUploading(false);
-    if (universalFileRef.current) universalFileRef.current.value = "";
+
+    setUniversalUploading(true);
+    const uploaded = { assets: false, videos: false, audio: false };
+    const failures: string[] = [];
+    let refreshFailure = "";
+    try {
+      for (const [index, file] of files.entries()) {
+        setUploadProgress((index + 1) + "/" + files.length);
+        try {
+          if (file.type.startsWith("video/")) {
+            await uploadVideoAsset(file, projectId);
+            uploaded.videos = true;
+          } else if (file.type.startsWith("audio/")) {
+            await uploadAudioFile(file, projectId);
+            uploaded.audio = true;
+          } else if (file.type.startsWith("image/")) {
+            const name = file.name.replace(/\.[^.]+$/, "");
+            const assetType = filter === "all" ? "character" : filter;
+            await uploadAsset(projectId, name, assetType, file);
+            uploaded.assets = true;
+          } else {
+            failures.push(file.name + ": unsupported file type");
+          }
+        } catch (err) {
+          console.error("Upload failed:", file.name, err);
+          failures.push(file.name + ": " + (err instanceof Error ? err.message : "Upload failed"));
+        }
+      }
+
+      try {
+        if (uploaded.assets) {
+          await refresh();
+          await loadImageAssets();
+        }
+        if (uploaded.videos) await loadVideoAssets();
+        if (uploaded.audio) await loadAudioFiles();
+      } catch (err) {
+        refreshFailure = err instanceof Error ? err.message : "Could not refresh the library";
+      }
+
+      if (failures.length > 0 || refreshFailure) {
+        const succeeded = files.length - failures.length;
+        const summary = ["Imported " + succeeded + "/" + files.length + " files."];
+        if (failures.length > 0) {
+          summary.push(...failures.slice(0, 5));
+          if (failures.length > 5) summary.push("...and " + (failures.length - 5) + " more failures.");
+        }
+        if (refreshFailure) summary.push("Library refresh failed: " + refreshFailure);
+        alert(summary.join("\n"));
+      }
+    } finally {
+      setUniversalUploading(false);
+      setUploadProgress("");
+      input.value = "";
+    }
   };
 
   const handleConfirmCreateAsset = async () => {
@@ -639,12 +683,18 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
         <h2 className="text-xs font-semibold text-studio-muted uppercase tracking-wider">Library</h2>
         <button
           onClick={() => universalFileRef.current?.click()}
-          className="p-1.5 rounded-lg hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors"
-          title="Upload file (auto-categorizes by type)"
+          disabled={universalUploading}
+          className="p-1.5 rounded-lg hover:bg-studio-panelHover text-studio-muted hover:text-studio-accent transition-colors disabled:opacity-60"
+          title={universalUploading ? "Importing files..." : "Upload files (auto-categorizes by type)"}
         >
-          {universalUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+          {universalUploading ? (
+            <span className="flex items-center gap-1.5">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span className="text-[10px]">{uploadProgress}</span>
+            </span>
+          ) : <Upload className="w-4 h-4" />}
         </button>
-        <input ref={universalFileRef} type="file" accept="image/*,video/*,audio/*" onChange={handleUniversalUpload} className="hidden" />
+        <input ref={universalFileRef} type="file" accept="image/*,video/*,audio/*" multiple disabled={universalUploading} onChange={handleUniversalUpload} className="hidden" />
       </div>
       <div className="relative mb-4">
         <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-studio-muted/50" />
