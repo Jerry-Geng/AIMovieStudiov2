@@ -8,7 +8,7 @@ import {
 } from "@xyflow/react";
 import { StickyNote, Trash2 } from "lucide-react";
 import {
-  fetchCanvasState, saveCanvasState, type AssetResponse, type CanvasManualEdge,
+  fetchCanvasState, fetchShots, saveCanvasState, type AssetResponse, type CanvasManualEdge,
   type CanvasViewport, type ProjectCanvasState, type SceneResponse, type ShotResponse,
 } from "@/lib/api";
 
@@ -27,6 +27,7 @@ type NodeData = {
 type CanvasNode = Node<NodeData, "production">;
 type Props = {
   projectId: string;
+  active: boolean;
   assets: AssetResponse[];
   scenes: SceneResponse[];
   shots: ShotResponse[];
@@ -329,5 +330,24 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
 }
 
 export function ProductionCanvas(props: Props) {
-  return <ReactFlowProvider><CanvasInner {...props} /></ReactFlowProvider>;
+  const [projectShots, setProjectShots] = useState(props.shots);
+
+  useEffect(() => {
+    if (!props.active) return;
+    let current = true;
+    fetchShots(props.projectId)
+      .then((allShots) => {
+        if (current) setProjectShots(allShots);
+      })
+      .catch((error) => {
+        console.error("Could not load all project shots for the canvas:", error);
+      });
+    return () => { current = false; };
+  }, [props.active, props.projectId]);
+
+  return (
+    <ReactFlowProvider>
+      <CanvasInner {...props} shots={projectShots} />
+    </ReactFlowProvider>
+  );
 }

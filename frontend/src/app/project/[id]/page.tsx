@@ -478,6 +478,7 @@ export default function ProjectWorkspacePage() {
           <main className={`flex-1 overflow-hidden min-h-0 bg-studio-bg ${canvasMode ? "" : "hidden"}`}>
             <ProductionCanvas
               projectId={projectId}
+              active={canvasMode}
               assets={assets}
               scenes={scenes}
               shots={shots}
