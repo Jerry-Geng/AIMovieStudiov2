@@ -52,7 +52,7 @@ import {
 } from "lucide-react";
 import type { TransitionType, TimelineClip } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
-import { planStoryboardPreview, STORYBOARD_FRAME_DURATION_SECONDS } from "@/lib/storyboardPreview";
+import { planStoryboardPreview } from "@/lib/storyboardPreview";
 import { planShotTimelineImports, type ExistingShotTimelineClip } from "@/lib/shotTimelineImport";
 
 interface TimelineEditorProps {
@@ -593,25 +593,24 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           name: item.shot.name + " (Storyboard)",
         });
       }
-      for (const shot of plan.toAppend) {
-        const duration = STORYBOARD_FRAME_DURATION_SECONDS;
+      for (const { shot, durationSeconds } of plan.toAppend) {
         addTimelineClip("video", {
           sourceType: "asset_image",
           sourceId: "storyboard:" + shot.id,
           name: shot.name + " (Storyboard)",
           sourceUrl: shot.frame_image_path,
           trimInSeconds: 0,
-          trimOutSeconds: duration,
+          trimOutSeconds: durationSeconds,
           startTime: cursor,
-          mediaDurationSeconds: duration,
+          mediaDurationSeconds: durationSeconds,
         });
-        cursor += duration;
+        cursor += durationSeconds;
       }
 
       const skipped = plan.unchangedCount ? "，跳过 " + plan.unchangedCount + " 格未变化分镜" : "";
       const refreshed = plan.toRefresh.length ? "，更新 " + plan.toRefresh.length + " 格已有分镜" : "";
       setSceneImportMessage(
-        "已按场次和镜头顺序追加 " + plan.toAppend.length + " 格分镜预演（每格 " + STORYBOARD_FRAME_DURATION_SECONDS + " 秒）" + refreshed + skipped,
+        "已按场次和镜头顺序追加 " + plan.toAppend.length + " 格分镜预演" + refreshed + skipped,
       );
     } catch (error) {
       setSceneImportMessage(error instanceof Error ? error.message : "生成分镜预演失败");
@@ -3385,7 +3384,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                   className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-studio-border bg-studio-bg text-xs text-studio-muted hover:text-studio-text hover:border-studio-accent/40 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                   onClick={() => { void handleImportStoryboardPreview(); }}
                   disabled={!timelineReady || sceneImporting}
-                  title="按场次和镜头顺序追加已有分镜静帧；每格默认 5 秒，可在时间线上调整"
+                  title="按场次和镜头顺序追加分镜静帧，优先使用镜头计划时长，默认 5 秒。重新导入保留已有片段的剪辑时长。"
                 >
                   {sceneImporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
                   分镜预演

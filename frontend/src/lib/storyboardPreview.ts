@@ -12,6 +12,7 @@ export interface StoryboardShotFrame {
   sequence_order?: number | null;
   hidden?: boolean;
   frame_image_path?: string | null;
+  planned_video_duration_seconds?: number | null;
 }
 
 export interface ExistingStoryboardClip {
@@ -29,7 +30,7 @@ export type StoryboardFrameShot = StoryboardShotFrame & {
 
 export interface StoryboardPreviewPlan {
   orderedShots: StoryboardFrameShot[];
-  toAppend: StoryboardFrameShot[];
+  toAppend: Array<{ shot: StoryboardFrameShot; durationSeconds: number }>;
   toRefresh: Array<{ shot: StoryboardFrameShot; clip: ExistingStoryboardClip }>;
   unchangedCount: number;
 }
@@ -69,7 +70,7 @@ export function planStoryboardPreview(
       .filter((clip) => clip.sourceType === "asset_image" && clip.sourceId.startsWith("storyboard:"))
       .map((clip) => [clip.sourceId, clip]),
   );
-  const toAppend: StoryboardFrameShot[] = [];
+  const toAppend: StoryboardPreviewPlan["toAppend"] = [];
   const toRefresh: StoryboardPreviewPlan["toRefresh"] = [];
   let unchangedCount = 0;
 
@@ -77,7 +78,11 @@ export function planStoryboardPreview(
     const sourceId = "storyboard:" + shot.id;
     const existing = existingBySourceId.get(sourceId);
     if (!existing) {
-      toAppend.push(shot);
+      const planned = shot.planned_video_duration_seconds;
+      const durationSeconds = typeof planned === "number" && planned >= 1 && planned <= 30
+        ? planned
+        : STORYBOARD_FRAME_DURATION_SECONDS;
+      toAppend.push({ shot, durationSeconds });
       continue;
     }
 
