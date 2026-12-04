@@ -2007,8 +2007,70 @@ def _concat_videos(segment_paths: List[str], output_path: Path) -> bool:
         return False
 
 
-# Track long take jobs: job_id -> metadata
+# Long-take jobs contain the provider segment ID and the checkpoint needed
+# to continue the sequence. Store snapshots outside the public asset vault.
+LONG_TAKE_STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "long_take_jobs"
 _long_take_jobs: Dict[str, dict] = {}
+_long_take_status_locks: Dict[str, asyncio.Lock] = {}
+
+
+def _long_take_job_file(job_id: str) -> Path:
+    job_key = hashlib.sha256(job_id.encode("utf-8")).hexdigest()
+    return LONG_TAKE_STATE_DIR / f"{job_key}.json"
+
+
+def _read_persisted_long_take_job(job_id: str) -> Optional[dict]:
+    try:
+        with _long_take_job_file(job_id).open("r", encoding="utf-8") as file:
+            value = json.load(file)
+        if isinstance(value, dict) and value.get("version") == 1 and isinstance(value.get("job"), dict):
+            return value["job"]
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def _write_persisted_long_take_job(job_id: str, job: dict) -> None:
+    path = _long_take_job_file(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as file:
+            json.dump({"version": 1, "job": job}, file, indent=2, default=str)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+async def _persist_long_take_job(job_id: str, job: dict) -> None:
+    _long_take_jobs[job_id] = job
+    try:
+        await asyncio.to_thread(_write_persisted_long_take_job, job_id, job)
+    except Exception as exc:
+        print(f"[long-take] could not persist job state: {type(exc).__name__}")
+
+
+async def _load_long_take_job(job_id: str) -> Optional[dict]:
+    job = _long_take_jobs.get(job_id)
+    if job:
+        return job
+    job = await asyncio.to_thread(_read_persisted_long_take_job, job_id)
+    if job:
+        _long_take_jobs[job_id] = job
+    return job
+
+
+async def _remove_long_take_job(job_id: str) -> None:
+    try:
+        await asyncio.to_thread(_long_take_job_file(job_id).unlink, missing_ok=True)
+    except OSError as exc:
+        print(f"[long-take] could not remove persisted job state: {type(exc).__name__}")
+    _long_take_jobs.pop(job_id, None)
 
 
 @router.post("/long-take")
@@ -2118,7 +2180,7 @@ async def generate_long_take(req: LongTakeRequest):
     job_id = str(uuid.uuid4())[:12]
     take_id = str(uuid.uuid4())[:8]
 
-    _long_take_jobs[job_id] = {
+    job = {
         "shot_id": req.shot_id,
         "project_id": req.project_id,
         "model_id": req.model_id,
@@ -2148,6 +2210,7 @@ async def generate_long_take(req: LongTakeRequest):
         "t2i_aspect_ratio": req.aspect_ratio,
         "t2i_seed": base_seed,
     }
+    await _persist_long_take_job(job_id, job)
 
     # If no T2I needed, resolve paths and start first segment immediately
     if not t2i_needed:
@@ -2162,7 +2225,7 @@ async def generate_long_take(req: LongTakeRequest):
         "shot_id": req.shot_id,
         "total_segments": len(segments),
         "total_duration": total_duration,
-        "status": "generating",
+        "status": job["status"],
     }
 
 
@@ -2174,14 +2237,15 @@ async def _start_next_segment(long_take_job_id: str):
 
     seg_idx = job["current_segment"]
     segments = job["segments"]
-    if seg_idx >= len(segments):
-        return  # All segments started; caller handles stitching
+    if seg_idx >= len(segments) or seg_idx < len(job.get("segment_job_ids", [])):
+        return  # A segment is already active, or all segments have started.
 
     seg = segments[seg_idx]
     driver = get_video_driver(job["model_id"])
     if not driver:
         job["status"] = "failed"
         job["error"] = f"Driver {job['model_id']} not found"
+        await _persist_long_take_job(long_take_job_id, job)
         return
 
     # Vary the seed on retries so a failed attempt isn't deterministically
@@ -2209,19 +2273,21 @@ async def _start_next_segment(long_take_job_id: str):
     if response.status == GenerationStatus.FAILED:
         job["status"] = "failed"
         job["error"] = f"Segment {seg_idx + 1} failed: {response.error_message}"
+        await _persist_long_take_job(long_take_job_id, job)
         return
 
-    # Track the ComfyUI job ID for this segment
+    # Track the provider job ID so polling can resume after a backend restart.
     job["segment_job_ids"].append(response.job_id)
+    await _persist_long_take_job(long_take_job_id, job)
 
 
-async def _save_partial_long_take(job: dict, seg_idx: int) -> None:
-    """Stitch completed segments and store as a partial take on the shot.
-
-    Called when a segment fails permanently after retry and we have
-    at least one completed segment to save.
-    """
+async def _save_partial_long_take(job: dict, seg_idx: int) -> bool:
+    """Stitch completed segments and idempotently store a partial take."""
     completed = job["segment_video_urls"]
+    if not completed:
+        job["error"] = "No completed segments are available for partial recovery."
+        return False
+
     project_id = job["project_id"]
     shot_id = job["shot_id"]
     shot_folder = _shot_dir(project_id, shot_id)
@@ -2231,24 +2297,27 @@ async def _save_partial_long_take(job: dict, seg_idx: int) -> None:
     if len(completed) >= 2:
         stitch_ok = await asyncio.to_thread(_concat_videos, completed, final_path)
     else:
-        import shutil as _shutil
         single_local = _resolve_asset_path(completed[0])
         if single_local and Path(single_local).exists():
-            await asyncio.to_thread(_shutil.copy2, single_local, final_path)
+            await asyncio.to_thread(shutil.copy2, single_local, final_path)
             stitch_ok = True
         else:
             stitch_ok = False
 
-    if stitch_ok:
-        final_url = f"/assets/{project_id}/shots/{shot_id}/take_{take_id}_longtake.mp4"
-        job["final_video_url"] = final_url
-        print(f"[long-take] saved partial take: {len(completed)} segments → {final_url}")
+    if not stitch_ok:
+        job["error"] = f"Segment {seg_idx + 1} failed after retry and stitching partial result also failed."
+        return False
 
-        async with _vault_write_lock():
-            shots = _load_shots(project_id)
-            shot = next((s for s in shots if s["id"] == shot_id), None)
-            if shot:
-                takes = shot.get("video_takes", [])
+    final_url = f"/assets/{project_id}/shots/{shot_id}/take_{take_id}_longtake.mp4"
+    job["final_video_url"] = final_url
+    saved = False
+    async with _vault_write_lock():
+        shots = _load_shots(project_id)
+        shot = next((item for item in shots if item["id"] == shot_id), None)
+        if shot:
+            takes = shot.get("video_takes", [])
+            existing = next((take for take in takes if take.get("id") == take_id), None)
+            if existing is None:
                 new_take = {
                     "id": take_id,
                     "path": final_url,
@@ -2262,104 +2331,180 @@ async def _save_partial_long_take(job: dict, seg_idx: int) -> None:
                     "total_segments": len(job["segments"]),
                     "total_duration": len(completed) * job["segment_duration"],
                     "partial": True,
-                    "segment_prompts": [s["prompt"] for s in job["segments"][:len(completed)]],
-                    "keyframe_paths": [s["first_frame"] for s in job["segments"][:len(completed)]] + [job["segments"][len(completed) - 1]["last_frame"]],
+                    "segment_prompts": [segment["prompt"] for segment in job["segments"][:len(completed)]],
+                    "keyframe_paths": [segment["first_frame"] for segment in job["segments"][:len(completed)]] + [job["segments"][len(completed) - 1]["last_frame"]],
                     "created_at": datetime.utcnow().isoformat(),
                     "selected": len(takes) == 0,
                 }
                 takes.append(new_take)
-                shot["video_takes"] = takes
-                if len(takes) == 1:
-                    shot["video_clip_path"] = final_url
-                    shot["status"] = ShotStatus.VIDEO_GENERATED.value
-                last_frame_path = shot_folder / "last_frame.png"
-                if await asyncio.to_thread(_extract_last_frame, final_url, last_frame_path):
-                    shot["last_frame_path"] = f"/assets/{project_id}/shots/{shot_id}/last_frame.png"
-                shot["updated_at"] = datetime.utcnow().isoformat()
-                _save_shots(project_id, shots)
-    else:
+            shot["video_takes"] = takes
+            if len(takes) == 1:
+                shot["video_clip_path"] = final_url
+                shot["status"] = ShotStatus.VIDEO_GENERATED.value
+            last_frame_path = shot_folder / "last_frame.png"
+            if await asyncio.to_thread(_extract_last_frame, final_url, last_frame_path):
+                shot["last_frame_path"] = f"/assets/{project_id}/shots/{shot_id}/last_frame.png"
+            shot["updated_at"] = datetime.utcnow().isoformat()
+            _save_shots(project_id, shots)
+            saved = True
+
+    if not saved:
+        job["error"] = "The shot was not found while saving the partial take."
+    return saved
+
+
+async def _finalize_long_take(job: dict) -> bool:
+    """Finish stitching and persist the completed take idempotently."""
+    segment_urls = job.get("segment_video_urls", [])
+    if not segment_urls:
         job["status"] = "failed"
-        job["error"] = f"Segment {seg_idx + 1} failed after retry and stitching partial result also failed."
+        job["error"] = "No completed segments are available to stitch."
+        return False
+
+    project_id = job["project_id"]
+    shot_id = job["shot_id"]
+    shot_folder = _shot_dir(project_id, shot_id)
+    take_id = job["take_id"]
+    final_path = shot_folder / f"take_{take_id}_longtake.mp4"
+    stitch_ok = await asyncio.to_thread(_concat_videos, segment_urls, final_path)
+    if not stitch_ok:
+        job["status"] = "failed"
+        job["error"] = "ffmpeg stitching failed"
+        return False
+
+    final_url = f"/assets/{project_id}/shots/{shot_id}/take_{take_id}_longtake.mp4"
+    job["final_video_url"] = final_url
+    async with _vault_write_lock():
+        shots = _load_shots(project_id)
+        shot = next((item for item in shots if item["id"] == shot_id), None)
+        if not shot:
+            job["status"] = "failed"
+            job["error"] = "The shot was not found while saving the completed take."
+            return False
+
+        takes = shot.get("video_takes", [])
+        existing = next((take for take in takes if take.get("id") == take_id), None)
+        if existing is None:
+            new_take = {
+                "id": take_id,
+                "path": final_url,
+                "seed": job["base_seed"],
+                "prompt": job["prompt"],
+                "negative_prompt": job["negative_prompt"],
+                "model_id": job["model_id"],
+                "camera_movement": job["camera_movement"],
+                "mode": "long_take",
+                "segment_count": len(segment_urls),
+                "total_duration": job["total_duration"],
+                "segment_prompts": [segment["prompt"] for segment in job["segments"]],
+                "keyframe_paths": [segment["first_frame"] for segment in job["segments"]] + [job["segments"][-1]["last_frame"]],
+                "created_at": datetime.utcnow().isoformat(),
+                "selected": len(takes) == 0,
+            }
+            takes.append(new_take)
+        shot["video_takes"] = takes
+        if len(takes) == 1:
+            shot["video_clip_path"] = final_url
+            shot["status"] = ShotStatus.VIDEO_GENERATED.value
+        last_frame_path = shot_folder / "last_frame.png"
+        if await asyncio.to_thread(_extract_last_frame, final_url, last_frame_path):
+            shot["last_frame_path"] = f"/assets/{project_id}/shots/{shot_id}/last_frame.png"
+        shot["updated_at"] = datetime.utcnow().isoformat()
+        _save_shots(project_id, shots)
+
+    job["status"] = "completed"
+    job["error"] = None
+    return True
 
 
 @router.get("/long-take/status/{job_id}")
 async def check_long_take_status(job_id: str):
-    """Poll the status of a long take generation.
+    lock = _long_take_status_locks.setdefault(job_id, asyncio.Lock())
+    async with lock:
+        return await _check_long_take_status_locked(job_id)
 
-    Checks the current segment's ComfyUI job. When it completes, starts the next
-    segment. When all segments are done, stitches them with ffmpeg and stores
-    the result as a single take on the shot.
-    """
-    job = _long_take_jobs.get(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Long take job not found")
 
-    # Terminal statuses (completed / failed / partial_failure) are re-delivered
-    # once before cleanup — a grace re-delivery covers a lost response so the
-    # frontend doesn't see a 404 for a job that actually finished. Returning
-    # early also keeps a grace poll from re-running the segment/retry logic
-    # (which would duplicate partial-take saves).
-    if job["status"] in ("completed", "failed", "partial_failure"):
-        job["terminal_deliveries"] = job.get("terminal_deliveries", 0) + 1
-        if job["terminal_deliveries"] >= 2:
-            _long_take_jobs.pop(job_id, None)
-        if job["status"] == "failed":
-            return {"status": "failed", "error": job["error"], "progress": {"current": job["current_segment"], "total": len(job["segments"])}}
-        if job["status"] == "completed":
-            return {
-                "status": "completed",
-                "video_url": job.get("final_video_url"),
-                "take_id": job["take_id"],
-                "shot_id": job["shot_id"],
-                "progress": {"current": len(job["segments"]), "total": len(job["segments"])},
-            }
+async def _deliver_long_take_terminal(job_id: str, job: dict) -> dict:
+    job["terminal_deliveries"] = job.get("terminal_deliveries", 0) + 1
+    if job["terminal_deliveries"] >= 2:
+        await _remove_long_take_job(job_id)
+    else:
+        await _persist_long_take_job(job_id, job)
+
+    progress = {"current": job.get("current_segment", 0), "total": len(job.get("segments", []))}
+    if job["status"] == "failed":
+        return {"status": "failed", "error": job.get("error"), "progress": progress}
+    if job["status"] == "completed":
         return {
-            "status": "partial_failure",
-            "error": job.get("error"),
+            "status": "completed",
             "video_url": job.get("final_video_url"),
             "take_id": job["take_id"],
             "shot_id": job["shot_id"],
-            "progress": {"current": job["current_segment"], "total": len(job["segments"])},
+            "progress": {"current": len(job["segments"]), "total": len(job["segments"])},
         }
+    result = {
+        "status": "partial_failure",
+        "error": job.get("error"),
+        "video_url": job.get("final_video_url"),
+        "take_id": job["take_id"],
+        "shot_id": job["shot_id"],
+        "progress": progress,
+    }
+    return result
 
-    if job["status"] == "stitching":
-        return {"status": "stitching", "progress": {"current": len(job["segments"]), "total": len(job["segments"])}}
 
-    # Handle T2I preparation phase (prompt-only keyframes)
+async def _check_long_take_status_locked(job_id: str):
+    """Resume preparation, segment generation, retries, and stitching from disk."""
+    job = await _load_long_take_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Long take job not found")
+
+    # Recover idempotent finalization stages before delivering terminal results.
+    if job.get("status") == "stitching":
+        await _finalize_long_take(job)
+        await _persist_long_take_job(job_id, job)
+    elif job.get("status") == "partial_saving":
+        seg_idx = max(0, min(job.get("current_segment", 1) - 1, len(job.get("segments", [])) - 1))
+        saved = await _save_partial_long_take(job, seg_idx)
+        job["status"] = "partial_failure" if saved else "failed"
+        await _persist_long_take_job(job_id, job)
+
+    if job.get("status") in ("completed", "failed", "partial_failure"):
+        return await _deliver_long_take_terminal(job_id, job)
+
+    # Handle T2I preparation for prompt-only keyframes.
     if job["status"] == "preparing":
         t2i_needed = job.get("t2i_needed", [])
         t2i_idx = job.get("t2i_current_idx", 0)
 
         if t2i_idx >= len(t2i_needed):
-            # All T2I done — resolve segment paths and start video generation
             resolved = job.get("t2i_resolved_paths", {})
-            for i, seg in enumerate(job["segments"]):
-                seg["first_frame"] = resolved.get(str(i), "")
-                seg["last_frame"] = resolved.get(str(i + 1), "")
+            for index, segment in enumerate(job["segments"]):
+                segment["first_frame"] = resolved.get(str(index), segment.get("first_frame", ""))
+                segment["last_frame"] = resolved.get(str(index + 1), segment.get("last_frame", ""))
             job["status"] = "generating"
+            await _persist_long_take_job(job_id, job)
             await _start_next_segment(job_id)
-            return {"status": "generating", "progress": {"current": 0, "total": len(job["segments"])}}
+            return {"status": job["status"], "progress": {"current": 0, "total": len(job["segments"])}, "error": job.get("error")}
 
-        # Generate T2I for the current keyframe
-        kf_idx = t2i_needed[t2i_idx]
-        kf_prompts = job.get("t2i_kf_prompts", [])
-        kf_prompt = (kf_prompts[kf_idx] if kf_idx < len(kf_prompts) else "").strip()
+        keyframe_index = t2i_needed[t2i_idx]
+        keyframe_prompts = job.get("t2i_kf_prompts", [])
+        keyframe_prompt = (keyframe_prompts[keyframe_index] if keyframe_index < len(keyframe_prompts) else "").strip()
         global_prompt = job["prompt"].strip()
-
-        if kf_prompt and global_prompt:
-            gen_prompt = f"{global_prompt}. {kf_prompt}"
-        elif kf_prompt:
-            gen_prompt = kf_prompt
+        if keyframe_prompt and global_prompt:
+            image_prompt = f"{global_prompt}. {keyframe_prompt}"
+        elif keyframe_prompt:
+            image_prompt = keyframe_prompt
         else:
-            gen_prompt = global_prompt
+            image_prompt = global_prompt
 
-        print(f"[long-take] generating T2I image for keyframe {kf_idx}: {gen_prompt[:80]}...")
-
+        print(f"[long-take] generating T2I image for keyframe {keyframe_index}: {image_prompt[:80]}...")
         try:
             image_driver = get_image_driver("flux2") or get_image_driver("qwen_image")
             if not image_driver:
                 job["status"] = "failed"
-                job["error"] = "No image driver available for T2I keyframe generation"
+                job["error"] = "No image driver available to generate keyframe images for prompt-only keyframes"
+                await _persist_long_take_job(job_id, job)
                 return {"status": "failed", "error": job["error"], "progress": {"current": 0, "total": len(job["segments"])}}
 
             from core.drivers.base import ImageGenerationRequest as ImgReq
@@ -2368,177 +2513,142 @@ async def check_long_take_status(job_id: str):
                 "1:1": (768, 768), "4:3": (1024, 768),
                 "3:4": (768, 1024), "21:9": (1024, 440),
             }
-            w, h = ar_map.get(job.get("t2i_aspect_ratio", "16:9"), (1024, 576))
-            img_req = ImgReq(
-                prompt=gen_prompt,
+            width, height = ar_map.get(job.get("t2i_aspect_ratio", "16:9"), (1024, 576))
+            image_request = ImgReq(
+                prompt=image_prompt,
                 negative_prompt=job.get("negative_prompt"),
-                width=w, height=h,
-                seed=(job.get("t2i_seed") or int(time.time())) % (2**32) + kf_idx,
+                width=width,
+                height=height,
+                seed=(job.get("t2i_seed") or int(time.time())) % (2**32) + keyframe_index,
             )
-            img_resp = await image_driver.generate(img_req)
-            if img_resp.image_paths:
-                resolved = job.get("t2i_resolved_paths", {})
-                resolved[str(kf_idx)] = img_resp.image_paths[0]
-                job["t2i_resolved_paths"] = resolved
-                print(f"[long-take] T2I keyframe {kf_idx} generated: {img_resp.image_paths[0]}")
-            else:
+            image_response = await image_driver.generate(image_request)
+            if not image_response.image_paths:
                 job["status"] = "failed"
-                job["error"] = f"Failed to generate T2I image for keyframe {kf_idx}"
+                job["error"] = f"Failed to generate T2I image for keyframe {keyframe_index}"
+                await _persist_long_take_job(job_id, job)
                 return {"status": "failed", "error": job["error"], "progress": {"current": 0, "total": len(job["segments"])}}
-        except Exception as e:
+            resolved = job.get("t2i_resolved_paths", {})
+            resolved[str(keyframe_index)] = image_response.image_paths[0]
+            job["t2i_resolved_paths"] = resolved
+        except Exception as exc:
             job["status"] = "failed"
-            job["error"] = f"T2I generation error for keyframe {kf_idx}: {e}"
+            job["error"] = f"T2I generation error for keyframe {keyframe_index}: {exc}"
+            await _persist_long_take_job(job_id, job)
             return {"status": "failed", "error": job["error"], "progress": {"current": 0, "total": len(job["segments"])}}
 
-        # Move to next T2I keyframe
         job["t2i_current_idx"] = t2i_idx + 1
-        t2i_progress = t2i_idx + 1
+        await _persist_long_take_job(job_id, job)
         return {
             "status": "preparing",
             "progress": {"current": 0, "total": len(job["segments"])},
-            "t2i_progress": {"current": t2i_progress, "total": len(t2i_needed)},
+            "t2i_progress": {"current": t2i_idx + 1, "total": len(t2i_needed)},
         }
 
-    # Check current segment
-    seg_idx = job["current_segment"]
-    segment_job_ids = job["segment_job_ids"]
-    if seg_idx >= len(segment_job_ids):
-        return {"status": "generating", "progress": {"current": seg_idx, "total": len(job["segments"])}}
+    if job.get("status") != "generating":
+        return {
+            "status": job.get("status", "failed"),
+            "progress": {"current": job.get("current_segment", 0), "total": len(job.get("segments", []))},
+            "error": job.get("error"),
+        }
+
+    segment_index = job["current_segment"]
+    segments = job["segments"]
+    if segment_index >= len(segments):
+        job["status"] = "stitching"
+        await _persist_long_take_job(job_id, job)
+        await _finalize_long_take(job)
+        await _persist_long_take_job(job_id, job)
+        result = {"status": job["status"], "progress": {"current": len(segments), "total": len(segments)}, "error": job.get("error")}
+        if job["status"] == "completed":
+            result.update({"video_url": job.get("final_video_url"), "take_id": job["take_id"], "shot_id": job["shot_id"]})
+        return result
+
+    segment_job_ids = job.get("segment_job_ids", [])
+    if segment_index >= len(segment_job_ids):
+        # A restart can occur after the prior segment checkpoint and before the
+        # next provider submission. Re-submit only when this segment has no ID.
+        await _start_next_segment(job_id)
+        return {
+            "status": job.get("status", "generating"),
+            "progress": {"current": segment_index, "total": len(segments)},
+            "error": job.get("error"),
+        }
 
     driver = get_video_driver(job["model_id"])
     if not driver:
         job["status"] = "failed"
         job["error"] = f"Driver {job['model_id']} not found"
-        return {"status": "failed", "error": job["error"]}
+        await _persist_long_take_job(job_id, job)
+        return {"status": "failed", "error": job["error"], "progress": {"current": segment_index, "total": len(segments)}}
 
-    seg_job_id = segment_job_ids[seg_idx]
-    response = await driver.check_status(seg_job_id)
-
+    response = await driver.check_status(segment_job_ids[segment_index])
     if response.status == GenerationStatus.COMPLETED and response.video_url:
-        # Download this segment to vault
         project_id = job["project_id"]
         shot_id = job["shot_id"]
-        shot_folder = _shot_dir(project_id, shot_id)
-
         local_path = await _download_video_to_vault(
-            project_id, shot_id, response.video_url, f"lt_seg_{seg_idx}"
+            project_id, shot_id, response.video_url, f"lt_seg_{segment_index}"
         )
-        job["segment_video_urls"].append(local_path)
-        print(f"[long-take] segment {seg_idx + 1} complete: {local_path}")
+        segment_urls = job["segment_video_urls"]
+        if len(segment_urls) == segment_index:
+            segment_urls.append(local_path)
+        elif len(segment_urls) > segment_index:
+            segment_urls[segment_index] = local_path
+        else:
+            job["status"] = "failed"
+            job["error"] = "Long-take checkpoint is missing an earlier segment result."
+            await _persist_long_take_job(job_id, job)
+            return {"status": "failed", "error": job["error"], "progress": {"current": segment_index, "total": len(segments)}}
 
-        # Move to next segment
-        job["current_segment"] = seg_idx + 1
-        await _start_next_segment(job_id)
-
-        # If all segments done, stitch
-        if job["current_segment"] >= len(job["segments"]):
+        job["current_segment"] = segment_index + 1
+        await _persist_long_take_job(job_id, job)
+        if job["current_segment"] >= len(segments):
             job["status"] = "stitching"
-            print(f"[long-take] all segments done, stitching {len(job['segment_video_urls'])} segments")
-
-            take_id = job["take_id"]
-            final_path = shot_folder / f"take_{take_id}_longtake.mp4"
-            segment_urls = job["segment_video_urls"]
-
-            stitch_ok = await asyncio.to_thread(_concat_videos, segment_urls, final_path)
-            if stitch_ok:
-                final_url = f"/assets/{project_id}/shots/{shot_id}/take_{take_id}_longtake.mp4"
-                job["final_video_url"] = final_url
-                job["status"] = "completed"
-                print(f"[long-take] stitched final video: {final_url}")
-
-                # Store as a take on the shot
-                async with _vault_write_lock():
-                    shots = _load_shots(project_id)
-                    shot = next((s for s in shots if s["id"] == shot_id), None)
-                    if shot:
-                        takes = shot.get("video_takes", [])
-                        new_take = {
-                            "id": take_id,
-                            "path": final_url,
-                            "seed": job["base_seed"],
-                            "prompt": job["prompt"],
-                            "negative_prompt": job["negative_prompt"],
-                            "model_id": job["model_id"],
-                            "camera_movement": job["camera_movement"],
-                            "mode": "long_take",
-                            "segment_count": len(segment_urls),
-                            "total_duration": job["total_duration"],
-                            "segment_prompts": [s["prompt"] for s in job["segments"]],
-                            "keyframe_paths": [s["first_frame"] for s in job["segments"]] + [job["segments"][-1]["last_frame"]],
-                            "created_at": datetime.utcnow().isoformat(),
-                            "selected": len(takes) == 0,
-                        }
-                        takes.append(new_take)
-                        shot["video_takes"] = takes
-
-                        if len(takes) == 1:
-                            shot["video_clip_path"] = final_url
-                            shot["status"] = ShotStatus.VIDEO_GENERATED.value
-
-                        # Extract last frame for continuity chain
-                        last_frame_path = shot_folder / "last_frame.png"
-                        if await asyncio.to_thread(_extract_last_frame, final_url, last_frame_path):
-                            shot["last_frame_path"] = f"/assets/{project_id}/shots/{shot_id}/last_frame.png"
-
-                        shot["updated_at"] = datetime.utcnow().isoformat()
-                        _save_shots(project_id, shots)
-            else:
-                job["status"] = "failed"
-                job["error"] = "ffmpeg stitching failed"
+            await _persist_long_take_job(job_id, job)
+            await _finalize_long_take(job)
+            await _persist_long_take_job(job_id, job)
+        else:
+            await _start_next_segment(job_id)
 
     elif response.status == GenerationStatus.FAILED:
-        seg_idx = job["current_segment"]
         retries = job.get("segment_retries", {})
-        retry_count = retries.get(str(seg_idx), 0)
-
+        retry_count = retries.get(str(segment_index), 0)
         if retry_count < 1:
-            # Retry this segment once with a new seed
-            retries[str(seg_idx)] = retry_count + 1
+            retries[str(segment_index)] = retry_count + 1
             job["segment_retries"] = retries
-            print(f"[long-take] segment {seg_idx + 1} failed, retrying (attempt {retry_count + 1})...")
-            # Remove the failed job ID and restart this segment
-            if seg_idx < len(job["segment_job_ids"]):
+            if segment_index < len(job["segment_job_ids"]):
                 job["segment_job_ids"].pop()
+            await _persist_long_take_job(job_id, job)
             await _start_next_segment(job_id)
-            # If _start_next_segment failed synchronously, try partial recovery
             if job["status"] == "failed":
-                completed = job["segment_video_urls"]
-                if len(completed) >= 1:
-                    retry_err = job.get("error", "unknown error")
-                    job["status"] = "partial_failure"
-                    job["error"] = f"Segment {seg_idx + 1} failed after retry: {retry_err}. {len(completed)} of {len(job['segments'])} segments completed."
-                    print(f"[long-take] segment {seg_idx + 1} failed permanently. Saving {len(completed)} partial segments.")
-                    await _save_partial_long_take(job, seg_idx)
-                # else: no completed segments, keep "failed" status
+                if job["segment_video_urls"]:
+                    job["status"] = "partial_saving"
+                    job["error"] = f"Segment {segment_index + 1} failed after retry: {job.get('error', 'unknown error')}. {len(job['segment_video_urls'])} of {len(segments)} segments completed."
+                    await _persist_long_take_job(job_id, job)
+                    saved = await _save_partial_long_take(job, segment_index)
+                    job["status"] = "partial_failure" if saved else "failed"
+                else:
+                    job["error"] = job.get("error") or f"Segment {segment_index + 1} generation failed after retry."
+                await _persist_long_take_job(job_id, job)
+        elif job["segment_video_urls"]:
+            job["status"] = "partial_saving"
+            job["error"] = f"Segment {segment_index + 1} failed after retry. {len(job['segment_video_urls'])} of {len(segments)} segments completed."
+            await _persist_long_take_job(job_id, job)
+            saved = await _save_partial_long_take(job, segment_index)
+            job["status"] = "partial_failure" if saved else "failed"
+            await _persist_long_take_job(job_id, job)
         else:
-            # Already retried — check if we have any completed segments to save as partial
-            completed = job["segment_video_urls"]
-            if len(completed) >= 1:
-                job["status"] = "partial_failure"
-                job["error"] = f"Segment {seg_idx + 1} failed after retry. {len(completed)} of {len(job['segments'])} segments completed."
-                print(f"[long-take] segment {seg_idx + 1} failed permanently. Saving {len(completed)} partial segments.")
-                await _save_partial_long_take(job, seg_idx)
-            else:
-                job["status"] = "failed"
-                job["error"] = f"Segment {seg_idx + 1} generation failed: {response.error_message}"
+            job["status"] = "failed"
+            job["error"] = f"Segment {segment_index + 1} generation failed: {response.error_message}"
+            await _persist_long_take_job(job_id, job)
 
     result = {
         "status": job["status"],
         "progress": {
-            "current": min(job["current_segment"] + 1, len(job["segments"])),
-            "total": len(job["segments"]),
+            "current": min(job["current_segment"] + 1, len(segments)),
+            "total": len(segments),
         },
         "error": job.get("error"),
     }
-
-    # Include video_url for partial_failure so frontend can show the result
     if job["status"] == "partial_failure" and job.get("final_video_url"):
-        result["video_url"] = job["final_video_url"]
-        result["take_id"] = job["take_id"]
-        result["shot_id"] = job["shot_id"]
-
-    # NOTE: terminal cleanup is handled by the early-return at the top of
-    # this endpoint (with grace re-delivery) — the job stays in memory for
-    # one more poll so a lost response doesn't surface as a 404.
-
+        result.update({"video_url": job["final_video_url"], "take_id": job["take_id"], "shot_id": job["shot_id"]})
     return result
