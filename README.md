@@ -366,7 +366,7 @@ Once the app is running in your browser:
 1. **Create a project** - Click "New Project" or select an existing one.
 2. **Build scenes** - In the left sidebar, create scenes and add reference assets (characters, locations, props). These form the "recipe" the AI uses to keep your film consistent.
    - **Import a screenplay** *(optional)* - Click the **Screenplay** button in the header to import a Fountain (`.fountain`, `.txt`, `.spmd`) or Final Draft (`.fdx`) file. The parser creates scenes with time-of-day, mood, and lighting inferred from the script. Each scene's recipe shows the screenplay breakdown. Use Add shots to create draft shots for a scene in one action, then review them before generating frames. Use **Delete all** in the Scenes header to remove an entire imported screenplay at once.
-   - **Character roster** - During screenplay import, preview unique dialogue cue names and optionally create missing draft character cards. Existing same-name character assets are skipped. Cards start without inferred traits or generated images.
+   - **Character roster** - During screenplay import, preview unique dialogue cue names and optionally create missing draft character cards. Existing same-name character assets are skipped. Cards start without inferred traits or generated images. When adding screenplay draft shots, matching character assets with a primary image are linked automatically; rerunning the batch can add images completed later to existing draft shots.
 3. **Create shots** - Click "New Shot" within a scene. The first shot is auto-established (wide shot). Subsequent shots open the **3D camera widget** where you can:
    - Drag the camera around the subject in 3D space
    - Use sliders for precise horizontal/vertical angle and zoom

@@ -3,10 +3,11 @@
 import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
-  fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
+  fetchAssets, fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
   addSceneReferenceAsset, removeSceneReferenceAsset,
   updateSceneReferenceRetention, syncSceneRecipeToShots,
-  fetchShots, createShot, type SceneResponse,
+  fetchShots, createShot, updateShot,
+  type AssetResponse, type SceneResponse, type SceneScriptBreakdownShot, type ShotAssetRef, type ShotResponse,
 } from "@/lib/api";
 import { Plus, Trash2, Film, Sun, Moon, Sunrise, Sunset, Building2, X, Layers, PanelLeftClose, PanelLeftOpen, Clapperboard, Copy, Check, Maximize2, RefreshCw, Loader2 } from "lucide-react";
 
@@ -36,6 +37,40 @@ const LIGHTINGS = [
   { value: "neon", label: "Neon" },
   { value: "moonlight", label: "Moonlight" },
 ];
+
+const normalizeAssetName = (name: string) =>
+  name.trim().split(" ").filter(Boolean).join(" ").toLowerCase();
+
+const indexCharacterAssets = (assets: AssetResponse[]) => {
+  const byName = new Map<string, AssetResponse>();
+  for (const asset of assets) {
+    if (asset.type !== "character" || !asset.primary_image) continue;
+    const key = normalizeAssetName(asset.name);
+    if (key && !byName.has(key)) byName.set(key, asset);
+  }
+  return byName;
+};
+
+const screenplayCharacterRefs = (
+  item: SceneScriptBreakdownShot,
+  characterAssets: Map<string, AssetResponse>,
+): ShotAssetRef[] => {
+  const refs: ShotAssetRef[] = [];
+  const seen = new Set<string>();
+  for (const block of item.dialogue_blocks ?? []) {
+    const asset = characterAssets.get(normalizeAssetName(block.character));
+    if (!asset || seen.has(asset.id)) continue;
+    seen.add(asset.id);
+    refs.push({
+      asset_id: asset.id,
+      asset_type: "character",
+      asset_name: asset.name,
+      image_path: asset.primary_image,
+      retention: "fully_preserved",
+    });
+  }
+  return refs;
+};
 
 export function ScenePanel({ projectId }: { projectId: string }) {
   const { scenes, setScenes, selectedSceneId, setSelectedSceneId, setShots } = useStudioStore();
@@ -84,13 +119,15 @@ export function ScenePanel({ projectId }: { projectId: string }) {
 
   const createDraftShotsForScene = async (
     scene: SceneResponse,
+    characterAssets: Map<string, AssetResponse>,
     onProgress?: (current: number, total: number) => void,
-  ): Promise<{ created: number; skipped: number; failures: string[] }> => {
+  ): Promise<{ created: number; skipped: number; linked: number; failures: string[] }> => {
     const breakdown = scene.script_breakdown ?? [];
     let created = 0;
     let skipped = 0;
+    let linked = 0;
     const failures: string[] = [];
-    if (breakdown.length === 0) return { created, skipped, failures };
+    if (breakdown.length === 0) return { created, skipped, linked, failures };
 
     const shotTypeOptions = new Set([
       "wide", "medium", "close_up", "extreme_close_up", "over_the_shoulder",
@@ -99,13 +136,13 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     const draftKey = (name: string, description: string) =>
       JSON.stringify([name.trim(), description.trim()]);
 
-    let existingKeys: Set<string>;
+    let existingShotsByKey: Map<string, ShotResponse>;
     try {
       const existingShots = await fetchShots(projectId, scene.id);
-      existingKeys = new Set(existingShots.map((shot) => draftKey(shot.name, shot.description)));
+      existingShotsByKey = new Map(existingShots.map((shot) => [draftKey(shot.name, shot.description), shot]));
     } catch (err) {
       failures.push("Could not load existing shots: " + (err instanceof Error ? err.message : "Unknown error"));
-      return { created, skipped, failures };
+      return { created, skipped, linked, failures };
     }
 
     for (const [index, item] of breakdown.entries()) {
@@ -126,29 +163,55 @@ export function ScenePanel({ projectId }: { projectId: string }) {
         item.transition ? "Transition: " + item.transition : "",
       ].filter(Boolean).join("\n\n").trim() || item.description || name;
       const key = draftKey(name, description);
-      if (existingKeys.has(key)) {
+      const roleAssets = screenplayCharacterRefs(item, characterAssets);
+      const existingShot = existingShotsByKey.get(key);
+      if (existingShot) {
         skipped += 1;
+        const currentAssets = existingShot.assets ?? [];
+        const currentIds = new Set(currentAssets.map((asset: ShotAssetRef) => asset.asset_id));
+        const additions = roleAssets.filter((asset) => !currentIds.has(asset.asset_id));
+        if (additions.length > 0) {
+          try {
+            const updatedShot = await updateShot(projectId, existingShot.id, {
+              assets: [...currentAssets, ...additions],
+            });
+            existingShotsByKey.set(key, updatedShot);
+            linked += additions.length;
+          } catch (err) {
+            failures.push(name + ": could not link character references: " + (err instanceof Error ? err.message : "Unknown error"));
+          }
+        }
         continue;
       }
 
       const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
       try {
-        await createShot(projectId, name, description, scene.id, shotType);
-        existingKeys.add(key);
+        const newShot = await createShot(projectId, name, description, scene.id, shotType, false, roleAssets);
+        existingShotsByKey.set(key, newShot);
         created += 1;
+        linked += roleAssets.length;
       } catch (err) {
         failures.push(name + ": " + (err instanceof Error ? err.message : "Could not create shot"));
       }
     }
-    return { created, skipped, failures };
+    return { created, skipped, linked, failures };
   };
 
   const handleCreateDraftShots = async (scene: SceneResponse) => {
     if (!(scene.script_breakdown?.length) || creatingDraftShotsSceneId) return;
     setCreatingDraftShotsSceneId(scene.id);
-    const result = await createDraftShotsForScene(scene, (current, total) =>
+    let characterAssets = new Map<string, AssetResponse>();
+    let assetLoadFailure = "";
+    try {
+      characterAssets = indexCharacterAssets(await fetchAssets(projectId));
+    } catch (err) {
+      assetLoadFailure = "Could not load project assets; automatic character linking was skipped: " +
+        (err instanceof Error ? err.message : "Unknown error");
+    }
+    const result = await createDraftShotsForScene(scene, characterAssets, (current, total) =>
       setDraftShotsProgress(current + "/" + total)
     );
+    if (assetLoadFailure) result.failures.unshift(assetLoadFailure);
     try {
       setShots(await fetchShots(projectId));
     } catch (err) {
@@ -156,7 +219,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     }
     setCreatingDraftShotsSceneId(null);
     setDraftShotsProgress("");
-    const summary = "Created " + result.created + " draft shot(s); skipped " + result.skipped + " matching shot(s).";
+    const summary = "Created " + result.created + " draft shot(s); skipped " + result.skipped +
+      " matching shot(s); linked " + result.linked + " character reference(s).";
     alert(result.failures.length > 0 ? summary + "\n" + result.failures.slice(0, 5).join("\n") : summary);
   };
 
@@ -166,14 +230,23 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     setCreatingDraftShotsSceneId("__all__");
     let created = 0;
     let skipped = 0;
+    let linked = 0;
     const failures: string[] = [];
+    let characterAssets = new Map<string, AssetResponse>();
+    try {
+      characterAssets = indexCharacterAssets(await fetchAssets(projectId));
+    } catch (err) {
+      failures.push("Could not load project assets; automatic character linking was skipped: " +
+        (err instanceof Error ? err.message : "Unknown error"));
+    }
 
     for (const [sceneIndex, scene] of screenplayScenes.entries()) {
       const sceneProgress = (current: number, total: number) =>
         setDraftShotsProgress((sceneIndex + 1) + "/" + screenplayScenes.length + " · " + current + "/" + total);
-      const result = await createDraftShotsForScene(scene, sceneProgress);
+      const result = await createDraftShotsForScene(scene, characterAssets, sceneProgress);
       created += result.created;
       skipped += result.skipped;
+      linked += result.linked;
       failures.push(...result.failures.map((failure) => scene.name + ": " + failure));
     }
 
@@ -184,7 +257,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     }
     setCreatingDraftShotsSceneId(null);
     setDraftShotsProgress("");
-    const summary = "Created " + created + " draft shot(s); skipped " + skipped + " matching shot(s).";
+    const summary = "Created " + created + " draft shot(s); skipped " + skipped +
+      " matching shot(s); linked " + linked + " character reference(s).";
     alert(failures.length > 0 ? summary + "\n" + failures.slice(0, 8).join("\n") : summary);
   };
 
@@ -639,7 +713,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                             onClick={(e) => { e.stopPropagation(); void handleCreateDraftShots(scene); }}
                             disabled={creatingDraftShotsSceneId !== null}
                             className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-studio-accent/15 text-studio-muted hover:text-studio-accent transition-colors disabled:opacity-60"
-                            title="Create draft shots from this breakdown. Matching shots are skipped; no images are generated."
+                            title="Create draft shots from this breakdown. Matching shots are reused, and newly available character references are linked; no images are generated."
                             aria-label="Create draft shots from screenplay breakdown"
                           >
                             {creatingDraftShotsSceneId === scene.id ? (
@@ -664,7 +738,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                         </div>
                       </div>
                       <p className="text-[9px] text-studio-muted/60 mb-2 leading-relaxed">
-                        Use Add shots to create draft entries for the whole scene, or copy an individual entry. Frames are generated separately.
+                        Use Add shots to create draft entries for the whole scene, or copy an individual entry. Character assets with images are matched by dialogue cue; rerunning can link images added later to existing drafts. Frames are generated separately.
                       </p>
                       <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                         {scene.script_breakdown!.map((bd, bdIdx) => {

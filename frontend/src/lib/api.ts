@@ -705,11 +705,11 @@ export async function fetchShots(projectId: string, sceneId?: string): Promise<S
   return resp.json();
 }
 
-export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean): Promise<ShotResponse> {
+export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[]): Promise<ShotResponse> {
   const resp = await fetch(`${API_BASE}/shots/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId, name, description, scene_id: sceneId, shot_type: shotType || "medium", hidden: hidden || false }),
+    body: JSON.stringify({ project_id: projectId, name, description, scene_id: sceneId, shot_type: shotType || "medium", hidden: hidden || false, assets: assets ?? [] }),
   });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "Failed to create shot" }));
@@ -731,11 +731,15 @@ export async function reorderShots(projectId: string, shotIds: string[]): Promis
 }
 
 export async function updateShot(projectId: string, shotId: string, updates: any): Promise<ShotResponse> {
-  const resp = await fetch(`${API_BASE}/shots/${projectId}/${shotId}`, {
+  const resp = await fetch(API_BASE + "/shots/" + projectId + "/" + shotId, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updates),
   });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to update shot" }));
+    throw new Error(err.detail || "Failed to update shot");
+  }
   return resp.json();
 }
 

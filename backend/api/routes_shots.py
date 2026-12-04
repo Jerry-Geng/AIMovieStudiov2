@@ -255,38 +255,53 @@ async def create_shot(req: ShotCreateRequest):
     shot_id = str(uuid.uuid4())
     now = datetime.utcnow().isoformat()
 
-    # Auto-bind scene defaults if scene_id is provided and no assets explicitly set
-    auto_assets = [a.model_dump() for a in req.assets]
-    if req.scene_id and not auto_assets:
+    auto_assets: List[dict] = []
+    asset_positions: dict = {}
+
+    def merge_asset(asset: dict, replace_existing: bool = False):
+        asset_id = asset.get("asset_id")
+        if not asset_id:
+            return
+        if asset_id in asset_positions:
+            if replace_existing:
+                auto_assets[asset_positions[asset_id]] = asset
+            return
+        asset_positions[asset_id] = len(auto_assets)
+        auto_assets.append(asset)
+
+    if req.scene_id:
         scenes = _load_scenes(req.project_id)
         scene = next((s for s in scenes if s["id"] == req.scene_id), None)
         if scene:
-            # First, bind scene reference_assets (the recipe)
+            # Preserve the scene recipe on every shot, even when screenplay dialogue
+            # adds explicit character references.
             for ref in scene.get("reference_assets", []):
-                auto_assets.append({
+                merge_asset({
                     "asset_id": ref["asset_id"],
                     "asset_name": ref.get("asset_name", ""),
                     "image_path": ref.get("image_path"),
                     "role": ref.get("asset_type", "character"),
                     "retention": ref.get("retention", "fully_preserved"),
                 })
-            # Then, bind scene defaults (hero cast, location, prop) if not already in ref_assets
-            ref_ids = {a["asset_id"] for a in auto_assets}
+
             defaults = scene.get("defaults", {})
             assets_list = _load_assets(req.project_id)
             for default_key, default_val in defaults.items():
                 if default_val and default_key in ("hero_cast_id", "location_id", "prop_id"):
-                    if default_val in ref_ids:
-                        continue
                     asset = next((a for a in assets_list if a["id"] == default_val), None)
                     if asset:
                         role = "character" if "cast" in default_key else ("location" if "location" in default_key else "prop")
-                        auto_assets.append({
+                        merge_asset({
                             "asset_id": asset["id"],
                             "asset_name": asset.get("name", ""),
                             "image_path": asset.get("primary_image"),
                             "role": role,
                         })
+
+    # Explicit shot-level references override matching scene snapshots and append
+    # new references without dropping the rest of the scene recipe.
+    for asset in req.assets:
+        merge_asset(asset.model_dump(), replace_existing=True)
 
     shot = {
         "id": shot_id,
