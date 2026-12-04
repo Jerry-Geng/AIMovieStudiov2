@@ -310,6 +310,7 @@ async def create_shot(req: ShotCreateRequest):
         "last_frame_path": None,
         "camera_params": None,
         "camera_movement": req.camera_movement.model_dump(mode="json") if req.camera_movement else None,
+        "planned_video_duration_seconds": req.planned_video_duration_seconds,
         "generation_recipe": None,
         "created_at": now,
         "updated_at": now,

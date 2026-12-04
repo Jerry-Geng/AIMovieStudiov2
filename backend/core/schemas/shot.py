@@ -97,6 +97,10 @@ class Shot(BaseModel):
     # Camera direction
     camera_params: Optional[CameraParams] = None
     camera_movement: Optional[CameraMovement] = None
+    planned_video_duration_seconds: Optional[float] = Field(
+        default=None, ge=1.0, le=30.0,
+        description="Optional per-shot override for queued video generation",
+    )
     
     # Generation recipe
     generation_recipe: Optional[GenerationRecipe] = None
@@ -114,6 +118,10 @@ class ShotCreateRequest(BaseModel):
     notes: Optional[str] = None
     script_breakdown_index: Optional[int] = Field(default=None, ge=0, description="Scene-local source index for an imported screenplay shot")
     camera_movement: Optional[CameraMovement] = None
+    planned_video_duration_seconds: Optional[float] = Field(
+        default=None, ge=1.0, le=30.0,
+        description="Optional per-shot override for queued video generation",
+    )
     assets: List[ShotAssetRef] = Field(default_factory=list)
     hidden: bool = Field(default=False, description="Hidden from storyboard (scratch/freestyle shots)")
 

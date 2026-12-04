@@ -189,6 +189,14 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     ));
   };
 
+  const handleBreakdownDurationChange = (index: number, value: string) => {
+    const duration = value.trim() === "" ? null : Number(value);
+    if (duration !== null && (!Number.isFinite(duration) || duration < 1 || duration > 30)) return;
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, duration_seconds: duration } : item
+    ));
+  };
+
   const handleBreakdownFieldChange = (
     index: number,
     field: "name" | "shot_type" | "visual_direction",
@@ -335,7 +343,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       try {
         const newShot = await createShot(
           projectId, name, description, scene.id, shotType, false, roleAssets, index,
-          item.camera_movement ?? undefined
+          item.camera_movement ?? undefined, item.duration_seconds ?? undefined
         );
         existingShotsByBreakdownIndex.set(index, newShot);
         created += 1;
@@ -915,6 +923,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                 : `${b.character}\n${b.text}`
                             ),
                             bd.camera_movement ? "Camera movement: " + screenplayCameraMovementLabel(bd.camera_movement.preset) + " (" + bd.camera_movement.intensity.toFixed(1) + "x)" : "",
+                            bd.duration_seconds != null ? "Shot duration: " + bd.duration_seconds + "s" : "",
                             bd.visual_direction ? "Visual direction: " + bd.visual_direction : "",
                             bd.transition,
                           ].filter(Boolean).join("\n\n") || bd.description || bd.name;
@@ -962,6 +971,11 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                               {/* Transition — uppercase, right-aligned */}
                               {bd.transition && (
                                 <p className="text-[10px] font-bold text-studio-text uppercase tracking-wide text-right mt-1.5">{bd.transition}</p>
+                              )}
+                              {bd.duration_seconds != null && (
+                                <p className="text-[10px] text-studio-accent/90 leading-relaxed mt-1.5">
+                                  <span>Shot duration:</span> {bd.duration_seconds}s
+                                </p>
                               )}
                               {bd.camera_movement && (
                                 <p className="text-[10px] text-studio-accent/90 leading-relaxed mt-1.5">
@@ -1084,6 +1098,15 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                   className="w-full accent-studio-accent disabled:opacity-60" />
                               </label>
                             )}
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Shot video duration (seconds)</span>
+                              <input type="number" min="1" max="30" step="0.5"
+                                value={bd.duration_seconds ?? ""}
+                                onChange={(e) => handleBreakdownDurationChange(bdIdx, e.target.value)}
+                                placeholder="Use queue default" disabled={savingBreakdown}
+                                className="w-full rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
+                              <span className="block text-[10px] text-studio-muted/70">Leave blank to use the duration chosen for the scene queue.</span>
+                            </label>
                             <div className="space-y-1.5">
                               <span className="text-xs text-studio-muted">Character references</span>
                               {loadingBreakdownAssets ? (
@@ -1159,6 +1182,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                         bd.action,
                         ...blocks.map((b) => b.parenthetical ? b.character + "\n(" + b.parenthetical + ")\n" + b.text : b.character + "\n" + b.text),
                         bd.camera_movement ? "Camera movement: " + screenplayCameraMovementLabel(bd.camera_movement.preset) + " (" + bd.camera_movement.intensity.toFixed(1) + "x)" : "",
+                        bd.duration_seconds != null ? "Shot duration: " + bd.duration_seconds + "s" : "",
                         bd.visual_direction ? "Visual direction: " + bd.visual_direction : "",
                         bd.transition,
                       ].filter(Boolean).join("\n\n") || bd.description || bd.name;
@@ -1185,6 +1209,11 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                             ))}</div>
                           ) : bd.dialogue && <p className="text-sm text-studio-text/80 leading-relaxed whitespace-pre-line">{bd.dialogue}</p>}
                           {bd.transition && <p className="text-sm font-bold text-studio-text uppercase tracking-wide text-right mt-3">{bd.transition}</p>}
+                          {bd.duration_seconds != null && (
+                            <p className="text-sm text-studio-accent/90 leading-relaxed mt-3">
+                              <span>Shot duration:</span> {bd.duration_seconds}s
+                            </p>
+                          )}
                           {bd.camera_movement && (
                             <p className="text-sm text-studio-accent/90 leading-relaxed mt-3">
                               <span>Camera movement:</span> {screenplayCameraMovementLabel(bd.camera_movement.preset)}

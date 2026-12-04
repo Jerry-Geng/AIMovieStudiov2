@@ -290,6 +290,7 @@ export interface ShotResponse {
   last_frame_path: string | null;
   camera_params: any;
   camera_movement: any;
+  planned_video_duration_seconds?: number | null;
   generation_recipe: any;
   created_at: string;
   updated_at: string;
@@ -333,6 +334,7 @@ export interface SceneScriptBreakdownShot {
   transition: string | null;
   visual_direction?: string;
   camera_movement?: { preset: string; intensity: number } | null;
+  duration_seconds?: number | null;
   character_asset_ids?: string[];
 }
 
@@ -807,7 +809,7 @@ export async function fetchShots(projectId: string, sceneId?: string): Promise<S
   return resp.json();
 }
 
-export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[], scriptBreakdownIndex?: number, cameraMovement?: { preset: string; intensity?: number } | null): Promise<ShotResponse> {
+export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[], scriptBreakdownIndex?: number, cameraMovement?: { preset: string; intensity?: number } | null, plannedVideoDurationSeconds?: number | null): Promise<ShotResponse> {
   const resp = await fetch(`${API_BASE}/shots/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -821,6 +823,7 @@ export async function createShot(projectId: string, name: string, description: s
       assets: assets ?? [],
       ...(scriptBreakdownIndex !== undefined ? { script_breakdown_index: scriptBreakdownIndex } : {}),
       ...(cameraMovement !== undefined ? { camera_movement: cameraMovement } : {}),
+      ...(plannedVideoDurationSeconds !== undefined ? { planned_video_duration_seconds: plannedVideoDurationSeconds } : {}),
     }),
   });
   if (!resp.ok) {

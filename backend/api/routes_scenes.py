@@ -127,11 +127,21 @@ def _script_breakdown_shot_fields(item: dict, index: int) -> dict:
             camera_movement = CameraMovement.model_validate(item["camera_movement"]).model_dump(mode="json")
         except Exception:
             camera_movement = None
+    duration_seconds = item.get("duration_seconds")
+    if (
+        isinstance(duration_seconds, bool)
+        or not isinstance(duration_seconds, (int, float))
+        or not 1.0 <= duration_seconds <= 30.0
+    ):
+        duration_seconds = None
+    else:
+        duration_seconds = float(duration_seconds)
     return {
         "name": name,
         "shot_type": shot_type,
         "description": description,
         "camera_movement": camera_movement,
+        "planned_video_duration_seconds": duration_seconds,
     }
 
 
@@ -257,7 +267,7 @@ async def update_scene_script_breakdown(
             new_fields = _script_breakdown_shot_fields(new_breakdown[index], index)
             shot_changed = False
             preserved_override = False
-            for field in ("name", "shot_type", "description", "camera_movement"):
+            for field in ("name", "shot_type", "description", "camera_movement", "planned_video_duration_seconds"):
                 if old_fields[field] == new_fields[field]:
                     continue
                 if shot.get(field) == old_fields[field]:
