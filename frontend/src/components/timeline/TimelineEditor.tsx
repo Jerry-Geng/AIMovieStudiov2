@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
-  getTimeline, saveTimeline,
+  getTimeline, saveTimeline, fetchShots,
   startTimelineRender, getTimelineRenderStatus,
   uploadVideoAsset, getVideoAssetUrl,
   uploadAudioReference, getAudioUrl,
@@ -68,6 +68,7 @@ const TIMELINE_FORMATS = [
 export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const {
     timeline,
+    selectedSceneId,
     setTimelineFormat,
     activeAudioTrackId,
     setActiveAudioTrackId,
@@ -162,6 +163,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
   // Auto-save indicator
   const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [timelineReady, setTimelineReady] = useState(false);
+  const [sceneImporting, setSceneImporting] = useState(false);
+  const [sceneImportMessage, setSceneImportMessage] = useState("");
 
   // Render state
   const [renderStatus, setRenderStatus] = useState<"idle" | "pending" | "processing" | "completed" | "failed">("idle");
@@ -211,6 +215,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const timelineCanvasRef = useRef<HTMLDivElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const hasLoadedTimelineRef = useRef(false);
+  const sceneImportLockRef = useRef(false);
   const skipNextSaveRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const imagePlaybackTimerRef = useRef<number | null>(null);
@@ -245,6 +250,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   useEffect(() => {
     let cancelled = false;
     hasLoadedTimelineRef.current = false;
+    setTimelineReady(false);
     const run = async () => {
       try {
         const loaded = await getTimeline(projectId);
@@ -252,9 +258,11 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         skipNextSaveRef.current = true;
         hydrateTimeline(loaded as any);
         hasLoadedTimelineRef.current = true;
+        setTimelineReady(true);
       } catch (e) {
         console.error(e);
         hasLoadedTimelineRef.current = true;
+        setTimelineReady(false);
       }
     };
 
@@ -263,6 +271,125 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       cancelled = true;
     };
   }, [hydrateTimeline, projectId]);
+
+  const handleImportSceneVideos = useCallback(async () => {
+    if (!selectedSceneId || !timelineReady || sceneImporting || sceneImportLockRef.current) return;
+    sceneImportLockRef.current = true;
+    setSceneImporting(true);
+    setSceneImportMessage("");
+    try {
+      const sceneShots = await fetchShots(projectId, selectedSceneId);
+      const readyShots = sceneShots
+        .filter((shot) => !shot.hidden)
+        .sort((a, b) => (a.sequence_order ?? 0) - (b.sequence_order ?? 0))
+        .map((shot) => {
+          const take = shot.video_takes?.find((item) => item.selected) || shot.video_takes?.[0];
+          const path = shot.video_clip_path || take?.path;
+          return path ? { shot, take, path, sourceId: take ? `${shot.id}_${take.id}` : shot.id } : null;
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      if (readyShots.length === 0) {
+        setSceneImportMessage("当前场景没有已生成视频");
+        return;
+      }
+
+      const currentTimeline = useStudioStore.getState().timeline;
+      if (currentTimeline.projectId !== projectId) {
+        throw new Error("时间线项目尚未加载完成，请稍后重试");
+      }
+      const existingSourceIds = new Set(
+        currentTimeline.videoTracks.flatMap((track) => track.clips.map((clip) => clip.sourceId)),
+      );
+      const candidates = readyShots.filter(({ shot, sourceId }) =>
+        !existingSourceIds.has(shot.id) && !existingSourceIds.has(sourceId),
+      );
+      const skippedCount = readyShots.length - candidates.length;
+      if (candidates.length === 0) {
+        setSceneImportMessage(`当前场景的 ${skippedCount} 段视频都已在时间线上`);
+        return;
+      }
+
+      const clipsWithDuration: Array<(typeof candidates)[number] & { duration: number | null }> = [];
+      for (let index = 0; index < candidates.length; index += 4) {
+        const batch = await Promise.all(candidates.slice(index, index + 4).map(async (item) => ({
+          ...item,
+          duration: await readVideoDuration(item.path),
+        })));
+        clipsWithDuration.push(...batch);
+      }
+
+      const latestTimeline = useStudioStore.getState().timeline;
+      if (latestTimeline.projectId !== projectId) {
+        throw new Error("当前项目已切换，未修改时间线");
+      }
+      let cursor = (latestTimeline.videoTracks[0]?.clips ?? []).reduce((max, clip) => {
+        const trimIn = clip.trimInSeconds ?? 0;
+        const duration = typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > trimIn
+          ? clip.trimOutSeconds - trimIn
+          : typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
+            ? clip.mediaDurationSeconds
+            : 5;
+        return Math.max(max, clip.startTime + duration);
+      }, 0);
+
+      setTimelineProjectId(projectId);
+      pushUndoSnapshot();
+      let audioTrackId = latestTimeline.audioTracks.find((track) => track.clips.length === 0)?.id;
+      if (!audioTrackId) {
+        addAudioTrack();
+        audioTrackId = useStudioStore.getState().activeAudioTrackId || undefined;
+      }
+
+      for (const item of clipsWithDuration) {
+        const duration = item.duration && item.duration > 0 ? item.duration : null;
+        const groupId = `scene_${selectedSceneId}_${item.shot.id}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+        const name = item.take ? `${item.shot.name} (Take ${item.take.id})` : item.shot.name;
+        addTimelineClip("video", {
+          sourceType: "shot",
+          sourceId: item.sourceId,
+          name,
+          sourceUrl: item.path,
+          trimInSeconds: 0,
+          trimOutSeconds: duration,
+          startTime: cursor,
+          mediaDurationSeconds: duration,
+          groupId,
+        });
+        addTimelineClip("audio", {
+          sourceType: "shot",
+          sourceId: item.sourceId,
+          name: `${name} (Audio)`,
+          sourceUrl: item.path,
+          trimInSeconds: 0,
+          trimOutSeconds: duration,
+          startTime: cursor,
+          mediaDurationSeconds: duration,
+          groupId,
+        }, audioTrackId);
+        cursor += duration ?? 5;
+      }
+
+      const unknownDurationCount = clipsWithDuration.filter((item) => !item.duration || item.duration <= 0).length;
+      const skipped = skippedCount ? `，跳过 ${skippedCount} 段已导入视频` : "";
+      const durationNote = unknownDurationCount ? `，${unknownDurationCount} 段时长暂按 5 秒排布` : "";
+      setSceneImportMessage(`已按镜头顺序追加 ${candidates.length} 段视频${skipped}${durationNote}`);
+    } catch (error) {
+      setSceneImportMessage(error instanceof Error ? error.message : "导入场景视频失败");
+    } finally {
+      sceneImportLockRef.current = false;
+      setSceneImporting(false);
+    }
+  }, [
+    addAudioTrack,
+    addTimelineClip,
+    projectId,
+    pushUndoSnapshot,
+    sceneImporting,
+    selectedSceneId,
+    setTimelineProjectId,
+    timelineReady,
+  ]);
 
   useEffect(() => {
     if (!hasLoadedTimelineRef.current) return;
@@ -3007,6 +3134,21 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                 {/* Divider */}
                 <div className="w-px h-5 bg-studio-border/60 mx-1.5" />
 
+                <button
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-studio-accent/30 bg-studio-accent/10 text-xs text-studio-accent hover:bg-studio-accent/20 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => { void handleImportSceneVideos(); }}
+                  disabled={!timelineReady || !selectedSceneId || sceneImporting}
+                  title={selectedSceneId ? "按镜头顺序导入当前场景中尚未导入的生成视频" : "请先在分镜页选择场景"}
+                >
+                  {sceneImporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  导入当前场景
+                </button>
+                {sceneImportMessage && (
+                  <span className="max-w-[220px] truncate text-[10px] text-studio-muted" title={sceneImportMessage}>
+                    {sceneImportMessage}
+                  </span>
+                )}
+
                 {/* Export preset */}
                 <select
                   className="h-7 px-2 rounded-md bg-studio-bg border border-studio-border text-xs text-studio-muted hover:border-studio-accent/50 hover:text-studio-text transition-colors cursor-pointer"
@@ -4961,4 +5103,30 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
     </div>
   );
+}
+
+
+function readVideoDuration(url: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    let settled = false;
+    const finish = (duration: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      video.removeEventListener("loadedmetadata", onLoaded);
+      video.removeEventListener("error", onError);
+      video.src = "";
+      resolve(duration);
+    };
+    const onLoaded = () => finish(Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null);
+    const onError = () => finish(null);
+    const timeoutId = window.setTimeout(() => finish(null), 5000);
+    video.preload = "metadata";
+    video.muted = true;
+    video.addEventListener("loadedmetadata", onLoaded, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    video.src = url;
+    video.load();
+  });
 }
