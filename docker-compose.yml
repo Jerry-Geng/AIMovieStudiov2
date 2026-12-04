@@ -12,6 +12,7 @@ services:
     volumes:
       # Projects, renders and settings.json persist on the host, never in the image.
       - ./backend/assets:/app/assets
+      - ./backend/.state/timeline_renders:/app/.state/timeline_renders
       # Custom ComfyUI workflows uploaded through the UI survive a rebuild.
       - ./backend/core/workflows:/app/core/workflows
     extra_hosts:

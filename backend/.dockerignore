@@ -1,6 +1,7 @@
 # Generated projects, uploaded media and settings.json (which holds API keys).
 # Keeping this out of the build context means no key ever lands in an image layer.
 assets/
+.state/
 
 .env
 .env.*

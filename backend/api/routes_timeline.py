@@ -5,26 +5,29 @@ The timeline is the final assembly point where video clips, audio,
 and images are arranged into a sequence.
 """
 
+import asyncio
 import json
+import logging
 import math
 import os
+import re
 import subprocess
 import tempfile
-import asyncio
+import uuid
 from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Optional, List
 from dataclasses import dataclass
-from datetime import datetime
-from urllib.parse import unquote
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
-
-# In-memory render job tracking
-_render_jobs: Dict[str, dict] = {}
+RENDER_STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "timeline_renders"
+_ACTIVE_RENDER_STATUSES = {"pending", "processing"}
+_RENDER_PRESETS = {"source", "720p", "1080p", "4k"}
+_render_tasks: dict[str, asyncio.Task] = {}
+logger = logging.getLogger(__name__)
 
 
 def _timeline_path(project_id: str) -> Path:
@@ -424,129 +427,263 @@ def _build_ffmpeg_command(
     return cmd
 
 
-async def _run_render_job(job_id: str, project_id: str, timeline: dict, preset: str = "source"):
-    """Background task to render timeline to MP4."""
-    job = _render_jobs[job_id]
+def _render_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _check_render_project_id(project_id: str):
+    if (
+        not project_id or project_id in {".", ".."} or len(project_id) > 128
+        or any(char in project_id for char in ("/", "\\", "\0"))
+    ):
+        raise HTTPException(status_code=400, detail="Invalid project id")
+
+
+def _render_job_path(project_id: str, job_id: str) -> Path:
+    return RENDER_STATE_DIR / project_id / f"{job_id}.json"
+
+
+def _read_render_job(path: Path) -> Optional[dict]:
     try:
-        job["status"] = "processing"
-        job["updated_at"] = datetime.utcnow().isoformat()
+        job = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(job, dict)
+            or job.get("project_id") != path.parent.name
+            or job.get("job_id") != path.stem
+            or not re.fullmatch(r"render_[0-9a-f]{12}", path.stem)
+            or not isinstance(job.get("created_at"), str)
+            or job.get("status") not in ("pending", "processing", "completed", "failed")
+        ):
+            raise ValueError("Invalid render checkpoint")
+        return job
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError):
+        logger.warning("Unable to read timeline render checkpoint %s", path, exc_info=True)
+        return None
 
-        # Keep track order as the priority when picture clips overlap.
-        video_clips = []
-        for track in timeline.get("videoTracks", []):
-            for clip in track.get("clips", []):
-                video_clips.append(clip)
 
-        # Collect audio clips from all audio tracks
-        audio_clips = []
-        for track in timeline.get("audioTracks", []):
-            for clip in track.get("clips", []):
-                audio_clips.append({**clip, "_track_volume": track.get("volume")})
+def _save_render_job(job: dict):
+    path = _render_job_path(job["project_id"], job["job_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False,
+        ) as f:
+            temp_path = Path(f.name)
+            json.dump(job, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        temp_path.replace(path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
-        fmt = timeline.get("format", {})
-        width = fmt.get("width", 1920)
-        height = fmt.get("height", 1080)
-        fps = timeline.get("fps", 24)
 
-        # Apply preset resolution overrides
-        if preset == "720p":
-            width, height = 1280, 720
-        elif preset == "1080p":
-            width, height = 1920, 1080
-        elif preset == "4k":
-            width, height = 3840, 2160
+def _public_render_job(job: dict) -> dict:
+    return {key: value for key, value in job.items() if key != "timeline"}
 
-        output_dir = VAULT_DIR / project_id / "renders"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"render_{job_id}.mp4"
 
-        cmd = await asyncio.to_thread(
-            _build_ffmpeg_command, video_clips, audio_clips, str(output_path), width, height, fps,
+def _latest_render_job(project_id: str) -> Optional[dict]:
+    jobs = (
+        _read_render_job(path)
+        for path in (RENDER_STATE_DIR / project_id).glob("render_*.json")
+    )
+    return max(
+        (job for job in jobs if job is not None),
+        key=lambda job: (job["status"] in _ACTIVE_RENDER_STATUSES, job["created_at"]),
+        default=None,
+    )
+
+
+async def _encode_mp4(cmd: list[str]):
+    process = await asyncio.create_subprocess_exec(
+        *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
+    output = asyncio.create_task(process.communicate())
+    try:
+        _, stderr = await asyncio.wait_for(asyncio.shield(output), timeout=600)
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await output
+    if process.returncode:
+        message = stderr.decode(errors="replace").strip()[-2000:]
+        raise RuntimeError(message or f"FFmpeg exited with code {process.returncode}")
+
+
+async def _run_render_job(job: dict):
+    job_id = job["job_id"]
+    project_id = job["project_id"]
+    preset = job.get("preset", "source")
+    output_dir = VAULT_DIR / project_id / "renders"
+    output_path = output_dir / f"render_{job_id}.mp4"
+    partial_path = None
+    job.update(status="processing", updated_at=_render_timestamp())
+    _save_render_job(job)
+
+    try:
+        project_dir = output_dir.parent
+        if project_dir.resolve().parent != VAULT_DIR.resolve() or not project_dir.is_dir():
+            raise ValueError("Project no longer exists")
+
+        # Publication is atomic. If the process stopped after publishing the file,
+        # finish its checkpoint without rendering again.
+        if not output_path.is_file():
+            timeline = job["timeline"]
+            video_clips = [clip for track in timeline.get("videoTracks", []) for clip in track.get("clips", [])]
+            audio_clips = [
+                {**clip, "_track_volume": track.get("volume")}
+                for track in timeline.get("audioTracks", [])
+                for clip in track.get("clips", [])
+            ]
+            fmt = timeline.get("format", {})
+            width, height = {
+                "720p": (1280, 720),
+                "1080p": (1920, 1080),
+                "4k": (3840, 2160),
+            }.get(preset, (fmt.get("width", 1920), fmt.get("height", 1080)))
+            fps = timeline.get("fps", 24)
+
+            output_dir.mkdir(exist_ok=True)
+            for stale in output_dir.glob(f".{job_id}-*.partial"):
+                stale.unlink(missing_ok=True)
+            with tempfile.NamedTemporaryFile(
+                dir=output_dir, prefix=f".{job_id}-", suffix=".partial", delete=False,
+            ) as f:
+                partial_path = Path(f.name)
+
+            cmd = await asyncio.to_thread(
+                _build_ffmpeg_command, video_clips, audio_clips, str(partial_path), width, height, fps,
+            )
+            if not cmd:
+                raise ValueError("No valid video or audio clips found in timeline. Check that clip sourceUrl paths resolve to local files.")
+            cmd[1:1] = ["-nostdin", "-loglevel", "error"]
+            cmd[-1:-1] = ["-f", "mp4"]
+            await _encode_mp4(cmd)
+            if not partial_path.stat().st_size:
+                raise RuntimeError("FFmpeg produced an empty file")
+            partial_path.replace(output_path)
+
+        job.update(
+            status="completed",
+            video_url=f"/assets/{project_id}/renders/{output_path.name}",
+            file_size=output_path.stat().st_size,
         )
+    except Exception as exc:
+        logger.exception("Timeline render %s failed", job_id)
+        message = "FFmpeg timed out after 10 minutes" if isinstance(exc, asyncio.TimeoutError) else str(exc)
+        job.update(status="failed", error_message=message)
+    finally:
+        if partial_path is not None:
+            partial_path.unlink(missing_ok=True)
 
-        if not cmd:
-            job["status"] = "failed"
-            job["error_message"] = "No valid video or audio clips found in timeline. Check that clip sourceUrl paths resolve to local files."
-            job["updated_at"] = datetime.utcnow().isoformat()
-            return
+    job.pop("timeline", None)
+    job["updated_at"] = _render_timestamp()
+    _save_render_job(job)
 
-        job["command"] = " ".join(cmd)
-        print(f"[render] starting ffmpeg for job {job_id}: {len(video_clips)} video clips, {len(audio_clips)} audio clips, {width}x{height}")
-        print(f"[render] command: {' '.join(cmd[:10])}...")
 
-        import subprocess as _subprocess
-        def _run_ffmpeg():
-            return _subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+def _schedule_render_job(job: dict):
+    job_id = job["job_id"]
+    if job_id in _render_tasks:
+        return
+    task = asyncio.create_task(_run_render_job(job))
+    _render_tasks[job_id] = task
 
-        result = await asyncio.to_thread(_run_ffmpeg)
+    def finished(task: asyncio.Task):
+        _render_tasks.pop(job_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Could not process timeline render %s", job_id, exc_info=task.exception())
 
-        if result.returncode == 0:
-            job["status"] = "completed"
-            job["video_url"] = f"/assets/{project_id}/renders/render_{job_id}.mp4"
-            job["file_size"] = output_path.stat().st_size
-            print(f"[render] job {job_id} completed: {output_path}")
-        else:
-            error_text = result.stderr[-2000:] if result.stderr else "Unknown ffmpeg error"
-            job["status"] = "failed"
-            job["error_message"] = error_text
-            print(f"[render] job {job_id} FAILED (exit {result.returncode}): {error_text[-500:]}")
+    task.add_done_callback(finished)
 
-        job["updated_at"] = datetime.utcnow().isoformat()
 
-    except Exception as e:
-        import traceback
-        job["status"] = "failed"
-        job["error_message"] = f"{type(e).__name__}: {e}"
-        job["updated_at"] = datetime.utcnow().isoformat()
-        print(f"[render] job {job_id} exception: {type(e).__name__}: {e}")
-        traceback.print_exc()
+async def resume_saved_timeline_renders():
+    for path in RENDER_STATE_DIR.glob("*/render_*.json"):
+        job = _read_render_job(path)
+        if job and job["status"] in _ACTIVE_RENDER_STATUSES:
+            _schedule_render_job(job)
+
+
+async def shutdown_timeline_renders():
+    tasks = list(_render_tasks.values())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @router.post("/{project_id}/render")
-async def render_timeline(project_id: str, background_tasks: BackgroundTasks, preset: str = "source"):
-    """Start a background render job to export the timeline as MP4."""
-    tl_path = _timeline_path(project_id)
-    if not tl_path.exists():
-        raise HTTPException(status_code=404, detail="No timeline found. Save the timeline first.")
+async def render_timeline(project_id: str, preset: str = "source", timeline: Optional[dict] = None):
+    """Save the submitted timeline snapshot and start a background render."""
+    _check_render_project_id(project_id)
+    if preset not in _RENDER_PRESETS:
+        raise HTTPException(status_code=422, detail="Unknown render preset")
 
-    with open(tl_path, "r") as f:
-        timeline = json.load(f)
+    project_dir = VAULT_DIR / project_id
+    if project_dir.resolve().parent != VAULT_DIR.resolve() or not project_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Project not found")
+    current = _latest_render_job(project_id)
+    if current and current["status"] in _ACTIVE_RENDER_STATUSES:
+        _schedule_render_job(current)
+        return _public_render_job(current)
 
-    video_clip_count = sum(len(t.get("clips", [])) for t in timeline.get("videoTracks", []))
-    if video_clip_count == 0:
+    # Legacy clients still export the most recently saved timeline.
+    if timeline is None:
+        tl_path = _timeline_path(project_id)
+        if not tl_path.exists():
+            raise HTTPException(status_code=404, detail="No timeline found. Save the timeline first.")
+        timeline = json.loads(tl_path.read_text(encoding="utf-8"))
+    video_tracks = timeline.get("videoTracks", [])
+    if not isinstance(video_tracks, list) or any(not isinstance(track, dict) for track in video_tracks):
+        raise HTTPException(status_code=422, detail="Invalid timeline video tracks")
+    if not any(track.get("clips") for track in video_tracks):
         raise HTTPException(status_code=400, detail="Timeline has no video clips to render")
 
-    import uuid
-    job_id = f"render_{uuid.uuid4().hex[:12]}"
-    now = datetime.utcnow().isoformat()
-
-    _render_jobs[job_id] = {
-        "job_id": job_id,
+    now = _render_timestamp()
+    job = {
+        "job_id": f"render_{uuid.uuid4().hex[:12]}",
         "project_id": project_id,
         "status": "pending",
         "video_url": None,
         "error_message": None,
         "created_at": now,
         "updated_at": now,
+        "preset": preset,
+        "timeline": timeline,
     }
+    _save_render_job(job)
+    _schedule_render_job(job)
+    return _public_render_job(job)
 
-    background_tasks.add_task(_run_render_job, job_id, project_id, timeline, preset)
 
-    return _render_jobs[job_id]
+@router.get("/{project_id}/render")
+async def get_latest_render(project_id: str):
+    """Return the active or most recent render so editors can reconnect."""
+    _check_render_project_id(project_id)
+    job = _latest_render_job(project_id)
+    return _public_render_job(job) if job else None
 
 
 @router.get("/{project_id}/render/{job_id}")
 async def get_render_status(project_id: str, job_id: str):
     """Check the status of a timeline render job."""
-    job = _render_jobs.get(job_id)
+    _check_render_project_id(project_id)
+    if not re.fullmatch(r"render_[0-9a-f]{12}", job_id):
+        raise HTTPException(status_code=404, detail="Render job not found")
+    job = _read_render_job(_render_job_path(project_id, job_id))
     if not job:
         raise HTTPException(status_code=404, detail="Render job not found")
-    return job
+    return _public_render_job(job)
 
 
 @router.get("/{project_id}/renders")
 async def list_renders(project_id: str):
     """List all completed renders for a project."""
+    _check_render_project_id(project_id)
     render_dir = VAULT_DIR / project_id / "renders"
     if not render_dir.exists():
         return {"project_id": project_id, "renders": []}

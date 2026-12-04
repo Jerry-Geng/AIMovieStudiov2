@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
   getTimeline, saveTimeline, fetchScenes, fetchShots,
-  startTimelineRender, getTimelineRenderStatus,
+  startTimelineRender, getLatestTimelineRender, getTimelineRenderStatus,
   uploadVideoAsset, getVideoAssetUrl,
   uploadAudioReference, getAudioUrl,
 } from "@/lib/api";
@@ -50,7 +50,7 @@ import {
   MoveHorizontal,
   Sparkles,
 } from "lucide-react";
-import type { TransitionType, TimelineClip } from "@/lib/api";
+import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { planStoryboardPreview } from "@/lib/storyboardPreview";
 import { planShotTimelineImports, type ExistingShotTimelineClip } from "@/lib/shotTimelineImport";
@@ -170,7 +170,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const [sceneImportMessage, setSceneImportMessage] = useState("");
 
   // Render state
-  const [renderStatus, setRenderStatus] = useState<"idle" | "pending" | "processing" | "completed" | "failed">("idle");
+  const [renderStatus, setRenderStatus] = useState<TimelineRenderJob["status"] | "idle" | "checking">("checking");
   const [renderResultUrl, setRenderResultUrl] = useState<string | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const renderPollRef = useRef<number | null>(null);
@@ -662,73 +662,81 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
   // --- Render to MP4 ---
 
+  const watchRender = useCallback((generation: number, initialJob?: TimelineRenderJob) => {
+    const isCurrent = () => renderGenerationRef.current === generation;
+    let jobId = initialJob?.job_id;
+    const showJob = (job: TimelineRenderJob | null) => {
+      setRenderStatus(job?.status ?? "idle");
+      setRenderResultUrl(job?.video_url ?? null);
+      setRenderError(job?.status === "failed" ? job.error_message || "Render failed" : null);
+      jobId = job?.job_id;
+      return job?.status === "pending" || job?.status === "processing";
+    };
+    const poll = async () => {
+      renderPollRef.current = null;
+      if (!isCurrent()) return;
+      try {
+        const job = jobId
+          ? await getTimelineRenderStatus(projectId, jobId)
+          : await getLatestTimelineRender(projectId);
+        if (isCurrent() && showJob(job)) {
+          renderPollRef.current = window.setTimeout(poll, 2000);
+        }
+      } catch {
+        if (!isCurrent()) return;
+        setRenderError("Reconnecting to render status...");
+        renderPollRef.current = window.setTimeout(poll, 5000);
+      }
+    };
+    if (initialJob) {
+      if (showJob(initialJob)) renderPollRef.current = window.setTimeout(poll, 2000);
+    } else {
+      void poll();
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    setRenderStatus("checking");
+    setRenderResultUrl(null);
+    setRenderError(null);
+    watchRender(++renderGenerationRef.current);
+    return () => {
+      renderGenerationRef.current++;
+      if (renderPollRef.current !== null) window.clearTimeout(renderPollRef.current);
+      renderPollRef.current = null;
+    };
+  }, [watchRender]);
+
+  const renderBusy = renderStatus === "checking" || renderStatus === "pending" || renderStatus === "processing";
+
   const handleRender = useCallback(async () => {
-    const hasVideoClips = (timeline.videoTracks[0]?.clips.length ?? 0) > 0;
-    const hasAudioClips = timeline.audioTracks.some((t) => t.clips.length > 0);
-    if (!hasVideoClips && !hasAudioClips) {
-      setRenderError("Timeline is empty. Add clips before rendering.");
+    if (!timelineReady || timeline.projectId !== projectId || renderBusy) return;
+    if (!timeline.videoTracks.some((track) => track.clips.length > 0)) {
+      setRenderError("Add a picture clip before rendering.");
       return;
     }
     const generation = ++renderGenerationRef.current;
-    const isCurrent = () => renderGenerationRef.current === generation;
-    if (renderPollRef.current !== null) window.clearTimeout(renderPollRef.current);
-    renderPollRef.current = null;
     setRenderStatus("pending");
     setRenderError(null);
     setRenderResultUrl(null);
     try {
-      // Save timeline first
-      await saveTimeline(projectId, timeline as any);
-      if (!isCurrent()) return;
-      const job = await startTimelineRender(projectId, exportPreset);
-      if (!isCurrent()) return;
-      setRenderStatus(job.status as any);
-
-      // Poll for status
-      if (renderPollRef.current) window.clearTimeout(renderPollRef.current);
-      let renderPollErrors = 0;
-      const pollOnce = async () => {
-        if (!isCurrent()) return;
-        try {
-          const status = await getTimelineRenderStatus(projectId, job.job_id);
-          if (!isCurrent()) return;
-          renderPollErrors = 0;
-          setRenderStatus(status.status as any);
-          if (status.status === "completed") {
-            renderPollRef.current = null;
-            setRenderResultUrl(status.video_url);
-          } else if (status.status === "failed") {
-            renderPollRef.current = null;
-            setRenderError(status.error_message || "Render failed");
-          }
-        } catch (pollErr) {
-          if (!isCurrent()) return;
-          renderPollErrors++;
-          if (renderPollErrors >= 5) {
-            renderPollRef.current = null;
-            setRenderStatus("failed");
-            setRenderError("Lost connection to backend while polling render status.");
-          }
-        }
-        if (isCurrent() && renderPollRef.current !== null) {
-          renderPollRef.current = window.setTimeout(pollOnce, 2000);
-        }
-      };
-      renderPollRef.current = window.setTimeout(pollOnce, 2000);
+      const job = await startTimelineRender(projectId, exportPreset, timeline);
+      if (renderGenerationRef.current === generation) watchRender(generation, job);
     } catch (err) {
-      if (!isCurrent()) return;
+      if (renderGenerationRef.current !== generation) return;
+      if (err instanceof TypeError) {
+        setRenderStatus("checking");
+        setRenderError("Reconnecting to render status...");
+        watchRender(generation);
+        return;
+      }
       setRenderStatus("failed");
       setRenderError(err instanceof Error ? err.message : "Failed to start render");
     }
-  }, [projectId, timeline, exportPreset]);
+  }, [projectId, timeline, timelineReady, renderBusy, exportPreset, watchRender]);
 
   useEffect(() => {
     return () => {
-      renderGenerationRef.current++;
-      if (renderPollRef.current) {
-        window.clearTimeout(renderPollRef.current);
-        renderPollRef.current = null;
-      }
       // Clean up playback and scrub RAF loops on unmount
       if (imagePlaybackTimerRef.current) {
         cancelAnimationFrame(imagePlaybackTimerRef.current);
@@ -3421,10 +3429,12 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                 <button
                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-green-600/15 border border-green-600/30 text-green-400 hover:bg-green-600/25 hover:border-green-600/40 transition-colors text-xs font-medium disabled:opacity-40"
                   onClick={handleRender}
-                  disabled={renderStatus === "processing" || renderStatus === "pending"}
+                  disabled={!timelineReady || renderBusy}
                   title="Render timeline to MP4"
                 >
-                  {renderStatus === "processing" || renderStatus === "pending" ? (
+                  {renderStatus === "checking" ? (
+                    <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking render...</>
+                  ) : renderBusy ? (
                     <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Rendering...</>
                   ) : (
                     <><Clapperboard className="w-3.5 h-3.5" /> Render</>

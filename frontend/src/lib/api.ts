@@ -1466,9 +1466,17 @@ export interface TimelineRenderItem {
   modified_at: string;
 }
 
-export async function startTimelineRender(projectId: string, preset?: string): Promise<TimelineRenderJob> {
+export async function startTimelineRender(
+  projectId: string,
+  preset: string,
+  timeline: TimelineState,
+): Promise<TimelineRenderJob> {
   const qs = preset && preset !== "source" ? `?preset=${encodeURIComponent(preset)}` : "";
-  const resp = await fetch(`${API_BASE}/timeline/${projectId}/render${qs}`, { method: "POST" });
+  const resp = await fetch(`${API_BASE}/timeline/${encodeURIComponent(projectId)}/render${qs}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(timeline),
+  });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: resp.statusText }));
     throw new Error(err.detail || "Failed to start render");
@@ -1477,7 +1485,15 @@ export async function startTimelineRender(projectId: string, preset?: string): P
 }
 
 export async function getTimelineRenderStatus(projectId: string, jobId: string): Promise<TimelineRenderJob> {
-  const resp = await fetch(`${API_BASE}/timeline/${projectId}/render/${jobId}`);
+  const resp = await fetch(`${API_BASE}/timeline/${encodeURIComponent(projectId)}/render/${encodeURIComponent(jobId)}`, {
+    cache: "no-store",
+  });
+  if (!resp.ok) throw new Error("Failed to get render status");
+  return resp.json();
+}
+
+export async function getLatestTimelineRender(projectId: string): Promise<TimelineRenderJob | null> {
+  const resp = await fetch(`${API_BASE}/timeline/${encodeURIComponent(projectId)}/render`, { cache: "no-store" });
   if (!resp.ok) throw new Error("Failed to get render status");
   return resp.json();
 }
