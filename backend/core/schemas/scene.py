@@ -72,6 +72,7 @@ class Scene(BaseModel):
     project_id: str = Field(default="default")
     name: str
     description: Optional[str] = None
+    screenplay_location: Optional[str] = None
     sequence_order: int = Field(default=0)
     time_of_day: SceneTimeOfDay = SceneTimeOfDay.DAY
     mood: SceneMood = SceneMood.NEUTRAL
@@ -100,6 +101,7 @@ class SceneResponse(BaseModel):
     project_id: str
     name: str
     description: Optional[str] = None
+    screenplay_location: Optional[str] = None
     sequence_order: int
     time_of_day: SceneTimeOfDay
     mood: SceneMood

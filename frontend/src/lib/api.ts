@@ -240,6 +240,7 @@ export interface SceneResponse {
   project_id: string;
   name: string;
   description: string | null;
+  screenplay_location?: string | null;
   sequence_order: number;
   time_of_day: string;
   mood: string;
@@ -1693,6 +1694,7 @@ export interface ScreenplayPreview {
   title: string;
   author: string;
   characters: string[];
+  locations: string[];
   scene_count: number;
   shot_count: number;
   scenes: ScreenplayPreviewScene[];
@@ -1705,6 +1707,7 @@ export interface ScreenplayImportResult {
   scenes_created: number;
   shots_created: number;
   character_assets_created: number;
+  location_assets_created: number;
   scene_ids: string[];
   shot_ids: string[];
   preview: ScreenplayPreview | null;
@@ -1723,11 +1726,11 @@ export async function previewScreenplay(projectId: string, text: string): Promis
   return resp.json();
 }
 
-export async function importScreenplay(projectId: string, text: string, createCharacterAssets = false): Promise<ScreenplayImportResult> {
+export async function importScreenplay(projectId: string, text: string, createCharacterAssets = false, createLocationAssets = false): Promise<ScreenplayImportResult> {
   const resp = await fetch(`${API_BASE}/screenplay/import`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId, text, dry_run: false, create_character_assets: createCharacterAssets }),
+    body: JSON.stringify({ project_id: projectId, text, dry_run: false, create_character_assets: createCharacterAssets, create_location_assets: createLocationAssets }),
   });
   if (!resp.ok) {
     const err = await resp.text().catch(() => "Unknown error");

@@ -2,7 +2,7 @@
 
 import { useState, useRef } from "react";
 import {
-  Upload, FileText, X, Loader2, Film, Clapperboard,
+  Upload, FileText, X, Loader2, Film, Clapperboard, MapPin,
   ChevronDown, ChevronRight, CheckCircle2, AlertCircle, Users,
 } from "lucide-react";
 import {
@@ -25,7 +25,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [expandedScenes, setExpandedScenes] = useState<Set<number>>(new Set());
-  const [createCharacterAssets, setCreateCharacterAssets] = useState(false);
+  const [createScriptAssets, setCreateScriptAssets] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const { setAssets, setShots, setScenes } = useStudioStore();
@@ -81,14 +81,14 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
     setSuccess(null);
     setImporting(true);
     try {
-      const result = await importScreenplay(projectId, text, createCharacterAssets);
-      const characterSummary = createCharacterAssets
-        ? " Created " + result.character_assets_created + " draft character cards; existing same-name characters were skipped."
+      const result = await importScreenplay(projectId, text, createScriptAssets, createScriptAssets);
+      const assetSummary = createScriptAssets
+        ? " Created " + result.character_assets_created + " character card(s) and " + result.location_assets_created + " location card(s); existing same-type assets were skipped."
         : "";
       setSuccess(
         result.scenes_created > 0
-          ? "Created " + result.scenes_created + " scenes." + characterSummary + " Use “Add draft shots from all screenplay scenes” or the per-scene “Add shots” button to create editable storyboard entries; no images are generated."
-          : "Import complete." + characterSummary,
+          ? "Created " + result.scenes_created + " scenes." + assetSummary + " Use “Add draft shots from all screenplay scenes” or the per-scene “Add shots” button to create editable storyboard entries; no images are generated."
+          : "Import complete." + assetSummary,
       );
 
       // Refresh project assets and scenes after the screenplay import.
@@ -242,15 +242,17 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
                 </span>
               </div>
 
-              {/* Character roster */}
+              {/* Screenplay asset roster */}
               <div className="px-3 py-2 rounded-lg bg-studio-bg border border-studio-border space-y-2">
                 <div className="flex items-center gap-1.5 text-xs text-studio-text font-medium">
                   <Users className="w-3.5 h-3.5 text-studio-accent" />
-                  Dialogue characters
-                  <span className="text-[10px] text-studio-muted">({preview.characters.length})</span>
+                  Screenplay assets
                 </div>
-                {preview.characters.length > 0 ? (
-                  <>
+                <div className="space-y-1.5">
+                  <p className="flex items-center gap-1 text-[10px] text-studio-muted">
+                    Dialogue characters <span>({preview.characters.length})</span>
+                  </p>
+                  {preview.characters.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
                       {preview.characters.map((character) => (
                         <span key={character} className="text-[10px] px-2 py-1 rounded bg-studio-panel text-studio-muted">
@@ -258,21 +260,40 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
                         </span>
                       ))}
                     </div>
-                    <label className="flex items-start gap-2 text-[10px] text-studio-muted cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={createCharacterAssets}
-                        onChange={(event) => setCreateCharacterAssets(event.target.checked)}
-                        className="mt-0.5 accent-studio-accent"
-                      />
-                      <span>
-                        Create draft character cards during import. Existing same-name character assets are skipped.
-                        Names come from dialogue cues; no traits or images are generated.
-                      </span>
-                    </label>
-                  </>
-                ) : (
-                  <p className="text-[10px] text-studio-muted">No dialogue character cues were detected.</p>
+                  ) : (
+                    <p className="text-[10px] text-studio-muted">No dialogue character cues were detected.</p>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <p className="flex items-center gap-1 text-[10px] text-studio-muted">
+                    <MapPin className="w-3 h-3" />
+                    Scene locations <span>({preview.locations.length})</span>
+                  </p>
+                  {preview.locations.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {preview.locations.map((location) => (
+                        <span key={location} className="text-[10px] px-2 py-1 rounded bg-studio-panel text-studio-muted">
+                          {location}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-studio-muted">No scene locations were detected.</p>
+                  )}
+                </div>
+                {(preview.characters.length > 0 || preview.locations.length > 0) && (
+                  <label className="flex items-start gap-2 text-[10px] text-studio-muted cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={createScriptAssets}
+                      onChange={(event) => setCreateScriptAssets(event.target.checked)}
+                      className="mt-0.5 accent-studio-accent"
+                    />
+                    <span>
+                      Create missing draft character and location cards during import. Existing same-type names are skipped.
+                      No character traits, location details, or images are generated.
+                    </span>
+                  </label>
                 )}
               </div>
 

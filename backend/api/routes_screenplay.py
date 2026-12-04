@@ -59,6 +59,7 @@ class ScreenplayImportPreview(BaseModel):
     scenes: List[Dict[str, Any]] = Field(default_factory=list)
     shots: List[Dict[str, Any]] = Field(default_factory=list)
     characters: List[str] = Field(default_factory=list)
+    locations: List[str] = Field(default_factory=list)
 
 
 class ScreenplayImportRequest(BaseModel):
@@ -68,6 +69,7 @@ class ScreenplayImportRequest(BaseModel):
     dry_run: bool = Field(default=False, description="If True, return preview without creating anything")
     filename: Optional[str] = Field(default=None, description="Original filename; used to detect .fdx format")
     create_character_assets: bool = Field(default=False, description="Create missing draft character assets from dialogue cues")
+    create_location_assets: bool = Field(default=False, description="Create missing draft location assets from scene headings")
 
 
 class ScreenplayImportResult(BaseModel):
@@ -76,6 +78,7 @@ class ScreenplayImportResult(BaseModel):
     scenes_created: int = 0
     shots_created: int = 0
     character_assets_created: int = 0
+    location_assets_created: int = 0
     scene_ids: List[str] = Field(default_factory=list)
     shot_ids: List[str] = Field(default_factory=list)
     preview: Optional[ScreenplayImportPreview] = None
@@ -88,8 +91,8 @@ def _safe_enum(value: str, valid: set, default: str) -> str:
     return default
 
 
-def _create_draft_character_assets(project_id: str, names: List[str]) -> int:
-    """Create missing character cards for screenplay dialogue cues."""
+def _create_draft_assets(project_id: str, asset_type: str, names: List[str]) -> int:
+    """Create missing draft character or location cards from a screenplay."""
     project_dir = VAULT_DIR / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
     index_path = project_dir / "assets.json"
@@ -102,7 +105,7 @@ def _create_draft_character_assets(project_id: str, names: List[str]) -> int:
     existing_names = {
         " ".join(str(asset.get("name", "")).split()).casefold()
         for asset in assets
-        if asset.get("type") == "character"
+        if asset.get("type") == asset_type
     }
     created = []
     for name in names:
@@ -111,10 +114,15 @@ def _create_draft_character_assets(project_id: str, names: List[str]) -> int:
         if not clean_name or normalized_name in existing_names:
             continue
         now = datetime.utcnow().isoformat()
+        description = (
+            "Draft character card created from a screenplay dialogue cue. Add character traits and references before generation."
+            if asset_type == "character"
+            else "Draft location card created from a screenplay scene heading. Add location details and a reference image before generation."
+        )
         created.append({
             "id": str(uuid.uuid4()),
             "project_id": project_id,
-            "type": "character",
+            "type": asset_type,
             "name": clean_name,
             "version": 1,
             "status": "draft",
@@ -122,7 +130,7 @@ def _create_draft_character_assets(project_id: str, names: List[str]) -> int:
             "thumbnail": None,
             "folder_path": None,
             "tags": ["screenplay-import"],
-            "description": "Draft character card created from a screenplay dialogue cue. Add character traits and references before generation.",
+            "description": description,
             "character_data": None,
             "location_data": None,
             "created_at": now,
@@ -154,6 +162,7 @@ async def preview_screenplay(req: ScreenplayImportRequest):
         scenes=data["scenes"],
         shots=data["shots"],
         characters=data["characters"],
+        locations=data["locations"],
     )
 
 
@@ -184,6 +193,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
             scenes=data["scenes"],
             shots=data["shots"],
             characters=data["characters"],
+            locations=data["locations"],
         )
         return ScreenplayImportResult(
             status="preview",
@@ -213,6 +223,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
             "project_id": req.project_id,
             "name": scene_data["name"],
             "description": scene_data.get("description", ""),
+            "screenplay_location": scene_data.get("location", ""),
             "sequence_order": base_scene_order + s_idx,
             "time_of_day": tod,
             "mood": mood,
@@ -240,7 +251,11 @@ async def import_screenplay(req: ScreenplayImportRequest):
 
     character_assets_created = 0
     if req.create_character_assets:
-        character_assets_created = _create_draft_character_assets(req.project_id, data["characters"])
+        character_assets_created = _create_draft_assets(req.project_id, "character", data["characters"])
+
+    location_assets_created = 0
+    if req.create_location_assets:
+        location_assets_created = _create_draft_assets(req.project_id, "location", data["locations"])
 
     return ScreenplayImportResult(
         status="ok",
@@ -248,6 +263,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
         scenes_created=len(scene_ids),
         shots_created=0,
         character_assets_created=character_assets_created,
+        location_assets_created=location_assets_created,
         scene_ids=scene_ids,
         shot_ids=[],
     )

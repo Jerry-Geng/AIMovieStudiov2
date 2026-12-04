@@ -619,12 +619,20 @@ def screenplay_to_import_data(
 
     characters = []
     seen_characters = set()
+    locations = []
+    seen_locations = set()
 
     for idx, scene in enumerate(parsed.scenes):
         # Build scene description from first shot's action if available
         scene_desc = ""
         if scene.shots and scene.shots[0].action:
             scene_desc = scene.shots[0].action[:200]
+
+        location_name = " ".join(scene.location.split()).strip()
+        normalized_location = location_name.casefold()
+        if location_name and normalized_location != "unknown" and normalized_location not in seen_locations:
+            seen_locations.add(normalized_location)
+            locations.append(location_name)
 
         # Normalize time of day
         tod = _normalize_time_of_day(scene.time_of_day) if scene.time_of_day else "day"
@@ -671,7 +679,7 @@ def screenplay_to_import_data(
             "mood": mood,
             "lighting": lighting,
             "int_ext": scene.int_ext,
-            "location": scene.location,
+            "location": location_name,
         })
 
         for shot_idx, shot in enumerate(scene.shots):
@@ -729,6 +737,7 @@ def screenplay_to_import_data(
         "title": parsed.title,
         "author": parsed.author,
         "characters": characters,
+        "locations": locations,
         "scenes": scenes,
         "shots": shots,
     }
