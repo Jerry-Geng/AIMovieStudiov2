@@ -45,6 +45,48 @@ export async function saveSceneQueue(
   return payload.state;
 }
 
+async function postSceneQueueAction(
+  projectId: string,
+  sceneId: string,
+  kind: SceneQueueKind,
+  action: "start" | "pause" | "resume" | "retry",
+  body?: Record<string, any>,
+): Promise<Record<string, any>> {
+  const url = `${API_BASE}/queues/${encodeURIComponent(projectId)}/${encodeURIComponent(sceneId)}/${kind}/${action}`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.detail || `Scene queue ${action} failed (HTTP ${response.status})`);
+  }
+  const payload = await response.json();
+  return payload.state;
+}
+
+export function startSceneQueue(projectId: string, sceneId: string, kind: SceneQueueKind, state: Record<string, any>) {
+  return postSceneQueueAction(projectId, sceneId, kind, "start", state);
+}
+
+export function pauseSceneQueue(projectId: string, sceneId: string, kind: SceneQueueKind) {
+  return postSceneQueueAction(projectId, sceneId, kind, "pause");
+}
+
+export function resumeSceneQueue(projectId: string, sceneId: string, kind: SceneQueueKind) {
+  return postSceneQueueAction(projectId, sceneId, kind, "resume");
+}
+
+export function retrySceneQueue(
+  projectId: string,
+  sceneId: string,
+  kind: SceneQueueKind,
+  settings?: { modelId?: string; durationSeconds?: number },
+) {
+  return postSceneQueueAction(projectId, sceneId, kind, "retry", settings);
+}
+
 export async function fetchRecoverableSceneQueue(projectId: string): Promise<RecoverableSceneQueue | null> {
   const response = await fetch(`${API_BASE}/queues/projects/${encodeURIComponent(projectId)}/recoverable`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Could not find a recoverable scene queue (HTTP ${response.status})`);

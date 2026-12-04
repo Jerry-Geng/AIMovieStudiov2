@@ -32,11 +32,16 @@ async def lifespan(app: FastAPI):
     print("[*] AI Movie Studio 2 - Starting up...")
     print(f"    Time: {datetime.utcnow().isoformat()}")
     print(f"    Vault: {VAULT_DIR}")
-    yield
-    print("[*] AI Movie Studio 2 - Shutting down...")
-    # Close shared driver HTTP sessions so pooled connections don't leak warnings
-    from core.drivers import close_cached_drivers
-    await close_cached_drivers()
+    from api.routes_queues import resume_saved_scene_queues, shutdown_scene_queue_workers
+    try:
+        await resume_saved_scene_queues()
+        yield
+    finally:
+        print("[*] AI Movie Studio 2 - Shutting down...")
+        await shutdown_scene_queue_workers()
+        # Close shared driver HTTP sessions so pooled connections don't leak warnings
+        from core.drivers import close_cached_drivers
+        await close_cached_drivers()
 
 
 app = FastAPI(
