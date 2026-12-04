@@ -5,6 +5,7 @@ Parses a Fountain screenplay and creates scenes in the project, storing the
 parsed shot breakdown on each scene as a reference for manually building shots.
 """
 
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -39,6 +40,14 @@ def _load_scenes(project_id: str) -> List[dict]:
     return []
 
 
+def _load_scenes_readonly(project_id: str) -> List[dict]:
+    index_path = VAULT_DIR / project_id / "scenes.json"
+    if index_path.exists():
+        with open(index_path, "r") as f:
+            return json.load(f)
+    return []
+
+
 def _save_scenes(project_id: str, scenes: List[dict]):
     with open(_scenes_index(project_id), "w") as f:
         json.dump(scenes, f, indent=2, default=str)
@@ -60,6 +69,8 @@ class ScreenplayImportPreview(BaseModel):
     shots: List[Dict[str, Any]] = Field(default_factory=list)
     characters: List[str] = Field(default_factory=list)
     locations: List[str] = Field(default_factory=list)
+    already_imported: bool = False
+    existing_scene_count: int = 0
 
 
 class ScreenplayImportRequest(BaseModel):
@@ -67,6 +78,7 @@ class ScreenplayImportRequest(BaseModel):
     project_id: str = Field(default="default")
     text: str = Field(..., description="Screenplay text (Fountain or Final Draft .fdx)")
     dry_run: bool = Field(default=False, description="If True, return preview without creating anything")
+    allow_duplicate: bool = Field(default=False, description="Allow importing an exact screenplay copy already in this project")
     filename: Optional[str] = Field(default=None, description="Original filename; used to detect .fdx format")
     create_character_assets: bool = Field(default=False, description="Create missing draft character assets from dialogue cues")
     create_location_assets: bool = Field(default=False, description="Create missing draft location assets from scene headings")
@@ -79,9 +91,64 @@ class ScreenplayImportResult(BaseModel):
     shots_created: int = 0
     character_assets_created: int = 0
     location_assets_created: int = 0
+    existing_scene_count: int = 0
     scene_ids: List[str] = Field(default_factory=list)
     shot_ids: List[str] = Field(default_factory=list)
     preview: Optional[ScreenplayImportPreview] = None
+
+
+def _screenplay_source_hash(text: str) -> str:
+    normalized = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = "\n".join(line.rstrip() for line in normalized.split("\n")).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _find_existing_screenplay_scenes(scenes: List[dict], data: dict, source_hash: str) -> List[dict]:
+    tagged = [scene for scene in scenes if scene.get("screenplay_source_hash") == source_hash]
+    if tagged:
+        return tagged
+
+    incoming_scenes = data.get("scenes", [])
+    if not incoming_scenes:
+        return []
+    incoming_breakdowns = [[] for _ in incoming_scenes]
+    for shot in data.get("shots", []):
+        scene_index = shot.get("scene_index")
+        if isinstance(scene_index, int) and 0 <= scene_index < len(incoming_breakdowns):
+            incoming_breakdowns[scene_index].append(shot)
+
+    def normalize_label(value: Any) -> str:
+        return " ".join(str(value or "").split()).casefold()
+
+    scene_count = len(incoming_scenes)
+    for start in range(len(scenes) - scene_count + 1):
+        candidate_scenes = scenes[start:start + scene_count]
+        matches = True
+        for index, (candidate, incoming) in enumerate(zip(candidate_scenes, incoming_scenes)):
+            if (candidate.get("screenplay_source_hash") is not None
+                    or normalize_label(candidate.get("name")) != normalize_label(incoming.get("name"))
+                    or normalize_label(candidate.get("screenplay_location")) != normalize_label(incoming.get("location"))
+                    or candidate.get("script_breakdown", []) != incoming_breakdowns[index]):
+                matches = False
+                break
+        if matches:
+            return candidate_scenes
+    return []
+
+
+def _screenplay_preview(data: dict, matching_scenes: List[dict]) -> "ScreenplayImportPreview":
+    return ScreenplayImportPreview(
+        title=data["title"],
+        author=data["author"],
+        scene_count=len(data["scenes"]),
+        shot_count=len(data["shots"]),
+        scenes=data["scenes"],
+        shots=data["shots"],
+        characters=data["characters"],
+        locations=data["locations"],
+        already_imported=bool(matching_scenes),
+        existing_scene_count=len(matching_scenes),
+    )
 
 
 def _safe_enum(value: str, valid: set, default: str) -> str:
@@ -153,17 +220,11 @@ async def preview_screenplay(req: ScreenplayImportRequest):
 
     parsed = parse_screenplay(req.text, req.filename)
     data = screenplay_to_import_data(parsed)
-
-    return ScreenplayImportPreview(
-        title=data["title"],
-        author=data["author"],
-        scene_count=len(data["scenes"]),
-        shot_count=len(data["shots"]),
-        scenes=data["scenes"],
-        shots=data["shots"],
-        characters=data["characters"],
-        locations=data["locations"],
+    source_hash = _screenplay_source_hash(req.text)
+    matching_scenes = _find_existing_screenplay_scenes(
+        _load_scenes_readonly(req.project_id), data, source_hash
     )
+    return _screenplay_preview(data, matching_scenes)
 
 
 @router.post("/import", response_model=ScreenplayImportResult)
@@ -184,25 +245,26 @@ async def import_screenplay(req: ScreenplayImportRequest):
     if not data["scenes"]:
         raise HTTPException(status_code=400, detail="No scenes found in screenplay")
 
+    source_hash = _screenplay_source_hash(req.text)
+    scenes = _load_scenes_readonly(req.project_id)
+    matching_scenes = _find_existing_screenplay_scenes(scenes, data, source_hash)
+
     if req.dry_run:
-        preview = ScreenplayImportPreview(
-            title=data["title"],
-            author=data["author"],
-            scene_count=len(data["scenes"]),
-            shot_count=len(data["shots"]),
-            scenes=data["scenes"],
-            shots=data["shots"],
-            characters=data["characters"],
-            locations=data["locations"],
-        )
         return ScreenplayImportResult(
             status="preview",
             project_id=req.project_id,
-            preview=preview,
+            preview=_screenplay_preview(data, matching_scenes),
         )
 
-    # Load existing scenes (shots are NOT created during import)
-    scenes = _load_scenes(req.project_id)
+    if matching_scenes and not req.allow_duplicate:
+        return ScreenplayImportResult(
+            status="already_imported",
+            project_id=req.project_id,
+            existing_scene_count=len(matching_scenes),
+            scene_ids=[scene["id"] for scene in matching_scenes],
+        )
+
+    # New scenes are appended; existing project scenes remain intact.
     scene_ids: List[str] = []
 
     base_scene_order = len(scenes)
@@ -224,6 +286,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
             "name": scene_data["name"],
             "description": scene_data.get("description", ""),
             "screenplay_location": scene_data.get("location", ""),
+            "screenplay_source_hash": source_hash,
             "sequence_order": base_scene_order + s_idx,
             "time_of_day": tod,
             "mood": mood,
@@ -273,6 +336,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
 async def upload_screenplay(
     project_id: str = Form("default"),
     dry_run: bool = Form(False),
+    allow_duplicate: bool = Form(False),
     file: UploadFile = File(...),
 ):
     """Upload a screenplay file (.fountain, .txt, .spmd, or .fdx) and import it."""
@@ -289,5 +353,6 @@ async def upload_screenplay(
         project_id=project_id,
         text=text,
         dry_run=dry_run,
+        allow_duplicate=allow_duplicate,
         filename=file.filename,
     ))

@@ -26,6 +26,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
   const [success, setSuccess] = useState<string | null>(null);
   const [expandedScenes, setExpandedScenes] = useState<Set<number>>(new Set());
   const [createScriptAssets, setCreateScriptAssets] = useState(false);
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const { setAssets, setShots, setScenes } = useStudioStore();
@@ -33,6 +34,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
   const handleFileUpload = async (file: File) => {
     setError(null);
     setSuccess(null);
+    setAllowDuplicate(false);
     if (!file.name.match(/\.(fountain|txt|spmd|fdx)$/i)) {
       setError("File must be .fountain, .txt, .spmd, or .fdx format");
       return;
@@ -64,6 +66,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
       return;
     }
     setError(null);
+    setAllowDuplicate(false);
     setLoading(true);
     try {
       const p = await previewScreenplay(projectId, text);
@@ -81,14 +84,16 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
     setSuccess(null);
     setImporting(true);
     try {
-      const result = await importScreenplay(projectId, text, createScriptAssets, createScriptAssets);
+      const result = await importScreenplay(projectId, text, createScriptAssets, createScriptAssets, allowDuplicate);
       const assetSummary = createScriptAssets
         ? " Created " + result.character_assets_created + " character card(s) and " + result.location_assets_created + " location card(s); existing same-type assets were skipped."
         : "";
       setSuccess(
-        result.scenes_created > 0
-          ? "Created " + result.scenes_created + " scenes." + assetSummary + " Use “Add draft shots from all screenplay scenes” or the per-scene “Add shots” button to create editable storyboard entries; no images are generated."
-          : "Import complete." + assetSummary,
+        result.status === "already_imported"
+          ? "This exact screenplay was already imported. No duplicate scenes or assets were created."
+          : result.scenes_created > 0
+            ? "Created " + result.scenes_created + " scenes." + assetSummary + " Use “Add draft shots from all screenplay scenes” or the per-scene “Add shots” button to create editable storyboard entries; no images are generated."
+            : "Import complete." + assetSummary,
       );
 
       // Refresh project assets and scenes after the screenplay import.
@@ -180,6 +185,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
               onChange={(e) => {
                 setText(e.target.value);
                 setPreview(null);
+                setAllowDuplicate(false);
                 setError(null);
               }}
               placeholder={`INT. COFFEE SHOP - DAY\n\nA barista wipes the counter.\n\nBARISTA\nWhat can I get you?\n\nCUSTOMER\nA large coffee, please.\n\nCLOSE-UP: The coffee cup on the counter.`}
@@ -227,6 +233,26 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
                   {preview.author && (
                     <p className="text-[10px] text-studio-muted">by {preview.author}</p>
                   )}
+                </div>
+              )}
+
+              {preview.already_imported && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 space-y-2">
+                  <p className="text-xs text-amber-300">
+                    This screenplay matches content already in this project.
+                  </p>
+                  <p className="text-[10px] text-studio-muted">
+                    Matching existing scenes: {preview.existing_scene_count ?? 0}
+                  </p>
+                  <label className="flex items-center gap-2 text-xs text-studio-text cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowDuplicate}
+                      onChange={(event) => setAllowDuplicate(event.target.checked)}
+                      className="accent-studio-accent"
+                    />
+                    Create another copy anyway
+                  </label>
                 </div>
               )}
 
@@ -393,7 +419,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
             </button>
             <button
               onClick={handleImport}
-              disabled={!text.trim() || importing || !preview}
+              disabled={!text.trim() || importing || !preview || (preview.already_imported && !allowDuplicate)}
               className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-studio-accent text-white hover:bg-studio-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}

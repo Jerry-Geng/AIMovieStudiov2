@@ -1806,6 +1806,8 @@ export interface ScreenplayPreview {
   shot_count: number;
   scenes: ScreenplayPreviewScene[];
   shots: ScreenplayPreviewShot[];
+  already_imported?: boolean;
+  existing_scene_count?: number;
 }
 
 export interface ScreenplayImportResult {
@@ -1815,6 +1817,7 @@ export interface ScreenplayImportResult {
   shots_created: number;
   character_assets_created: number;
   location_assets_created: number;
+  existing_scene_count?: number;
   scene_ids: string[];
   shot_ids: string[];
   preview: ScreenplayPreview | null;
@@ -1833,11 +1836,11 @@ export async function previewScreenplay(projectId: string, text: string): Promis
   return resp.json();
 }
 
-export async function importScreenplay(projectId: string, text: string, createCharacterAssets = false, createLocationAssets = false): Promise<ScreenplayImportResult> {
+export async function importScreenplay(projectId: string, text: string, createCharacterAssets = false, createLocationAssets = false, allowDuplicate = false): Promise<ScreenplayImportResult> {
   const resp = await fetch(`${API_BASE}/screenplay/import`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId, text, dry_run: false, create_character_assets: createCharacterAssets, create_location_assets: createLocationAssets }),
+    body: JSON.stringify({ project_id: projectId, text, dry_run: false, create_character_assets: createCharacterAssets, create_location_assets: createLocationAssets, allow_duplicate: allowDuplicate }),
   });
   if (!resp.ok) {
     const err = await resp.text().catch(() => "Unknown error");
@@ -1846,10 +1849,11 @@ export async function importScreenplay(projectId: string, text: string, createCh
   return resp.json();
 }
 
-export async function uploadScreenplay(projectId: string, file: File): Promise<ScreenplayImportResult> {
+export async function uploadScreenplay(projectId: string, file: File, allowDuplicate = false): Promise<ScreenplayImportResult> {
   const formData = new FormData();
   formData.append("project_id", projectId);
   formData.append("dry_run", "false");
+  formData.append("allow_duplicate", String(allowDuplicate));
   formData.append("file", file);
   const resp = await fetch(`${API_BASE}/screenplay/upload`, {
     method: "POST",
