@@ -38,6 +38,7 @@ from core.drivers import get_image_driver, get_video_driver
 from core.drivers.base import VideoGenerationRequest, VideoGenerationMode, AspectRatio, GenerationStatus
 from core.logic.prompt_builder import build_prompt, parse_dialogue_tags, build_qwen_reference_prompt, character_name_matches
 from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
+from core.logic.video_take_recipe import restore_draft_request
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -1495,6 +1496,11 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
     if not shot:
         raise HTTPException(status_code=404, detail="Shot not found")
 
+    try:
+        req = restore_draft_request(req, shot)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     # Auto-pass previous shot's last frame as first_frame for continuity
     # (only if user didn't explicitly provide one and didn't opt out)
     effective_first_frame = req.first_frame_path
@@ -1574,10 +1580,16 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
             print(f"[routes_shots] video: I2V identity lock — adding establishing frame as ref: {est_frame}")
 
     # Append bound character/location/prop references after existing user and scene references.
-    video_asset_map = {a["id"]: a for a in _load_assets(req.project_id)}
-    effective_ref_images = _append_bound_video_references(
-        driver, shot, effective_ref_images, mode, video_asset_map
+    source_draft = next(
+        (take for take in shot.get("video_takes", []) if take.get("id") == req.source_draft_take_id),
+        None,
     )
+    replaying_snapshot = bool(source_draft and isinstance(source_draft.get("generation_request"), dict))
+    if not replaying_snapshot:
+        video_asset_map = {a["id"]: a for a in _load_assets(req.project_id)}
+        effective_ref_images = _append_bound_video_references(
+            driver, shot, effective_ref_images, mode, video_asset_map
+        )
 
     # Build effective prompt (with override support)
     effective_prompt = req.prompt
@@ -1646,6 +1658,9 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
             effective_prompt = f"{prefix}. {effective_prompt}"
             print(f"[routes_shots] video: prompt prefix continuity — added {len(context_parts)} context elements")
 
+    if effective_seed is None:
+        effective_seed = random.randrange(2**32)
+
     gen_req = VideoGenerationRequest(
         prompt=effective_prompt,
         negative_prompt=req.negative_prompt,
@@ -1675,7 +1690,20 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
         "project_id": req.project_id,
         "model_id": req.model_id,
         "take_id": take_id,
-        "request": {**req.model_dump(), "seed": effective_seed, "resolved_reference_image_paths": effective_ref_images},
+        "request": {
+            **req.model_dump(),
+            "seed": effective_seed,
+            "resolved_reference_image_paths": effective_ref_images,
+            "generation_request": {
+                **req.model_dump(mode="json"),
+                "prompt": effective_prompt,
+                "mode": mode.value,
+                "aspect_ratio": ar.value,
+                "seed": effective_seed,
+                "first_frame_path": effective_first_frame,
+                "reference_image_paths": effective_ref_images,
+            },
+        },
     })
 
     return {
@@ -1750,6 +1778,8 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                             "mode": req_data.get("mode"),
                             "resolution": req_data.get("resolution", "native"),
                             "reference_image_paths": req_data.get("resolved_reference_image_paths", req_data.get("reference_image_paths", [])),
+                            "generation_request": req_data.get("generation_request"),
+                            "source_draft_take_id": req_data.get("source_draft_take_id"),
                             "created_at": datetime.utcnow().isoformat(),
                             "selected": select_new_take,
                         }

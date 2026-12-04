@@ -580,7 +580,25 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
             **camera_movement,
             "duration_seconds": duration_seconds,
         }
+    approved_drafts = [
+        take for take in shot.get("video_takes", [])
+        if take.get("resolution") == "fast" and take.get("approved_for_final")
+        and take.get("model_id") == state["modelId"]
+    ]
+    source_draft = next(
+        (take for take in approved_drafts if take.get("selected")),
+        approved_drafts[-1] if approved_drafts else None,
+    )
+    if (
+        state.get("resolution", "native") == "native"
+        and any(take.get("resolution") == "fast" for take in shot.get("video_takes", []))
+        and source_draft is None
+    ):
+        raise RuntimeError("Select the approved draft's model before rendering at native resolution")
     request = ShotVideoGenerateRequest(
+        source_draft_take_id=(
+            source_draft["id"] if source_draft and state.get("resolution", "native") == "native" else None
+        ),
         project_id=state["projectId"],
         shot_id=shot["id"],
         prompt=shot.get("description") or shot.get("name", ""),

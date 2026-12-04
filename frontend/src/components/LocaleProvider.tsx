@@ -11,6 +11,7 @@ const LocaleContext = createContext<LocaleContextValue>({
 });
 
 const EN_TO_ZH: Record<string, string> = {
+  "Approved source draft": "审核草稿来源",
   "(animated)": "（动画）",
   "(not supported by this model)": "（此模型不支持）",
   "(optional override)": "（可选覆盖项）",

@@ -2746,6 +2746,11 @@ function TakeCard({
               {take.model_id} · {take.resolution === "fast" ? "快速草稿" : "原生"}
             </span>
           </div>
+          {take.source_draft_take_id && (
+            <p className="text-[10px] text-studio-muted">
+              <span>Approved source draft</span>{" · "}{take.source_draft_take_id.slice(0, 8)}
+            </p>
+          )}
           {take.resolution === "fast" && (
             <button
               type="button"
