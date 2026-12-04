@@ -182,6 +182,7 @@ export interface ShotResponse {
   status: string;
   description: string;
   notes: string | null;
+  script_breakdown_index?: number | null;
   sequence_order: number;
   assets: any[];
   frame_image_path: string | null;
@@ -706,11 +707,20 @@ export async function fetchShots(projectId: string, sceneId?: string): Promise<S
   return resp.json();
 }
 
-export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[]): Promise<ShotResponse> {
+export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[], scriptBreakdownIndex?: number): Promise<ShotResponse> {
   const resp = await fetch(`${API_BASE}/shots/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId, name, description, scene_id: sceneId, shot_type: shotType || "medium", hidden: hidden || false, assets: assets ?? [] }),
+    body: JSON.stringify({
+      project_id: projectId,
+      name,
+      description,
+      scene_id: sceneId,
+      shot_type: shotType || "medium",
+      hidden: hidden || false,
+      assets: assets ?? [],
+      ...(scriptBreakdownIndex !== undefined ? { script_breakdown_index: scriptBreakdownIndex } : {}),
+    }),
   });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "Failed to create shot" }));

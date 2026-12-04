@@ -77,6 +77,7 @@ class Shot(BaseModel):
     status: ShotStatus = ShotStatus.DRAFT
     description: str = ""
     notes: Optional[str] = None
+    script_breakdown_index: Optional[int] = Field(default=None, ge=0)
     sequence_order: int = Field(default=0)
     
     # Asset bindings
@@ -108,6 +109,7 @@ class ShotCreateRequest(BaseModel):
     shot_type: ShotType = ShotType.MEDIUM
     description: str = ""
     notes: Optional[str] = None
+    script_breakdown_index: Optional[int] = Field(default=None, ge=0, description="Scene-local source index for an imported screenplay shot")
     assets: List[ShotAssetRef] = Field(default_factory=list)
     hidden: bool = Field(default=False, description="Hidden from storyboard (scratch/freestyle shots)")
 

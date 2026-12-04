@@ -192,10 +192,22 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     const draftKey = (name: string, description: string) =>
       JSON.stringify([name.trim(), description.trim()]);
 
-    let existingShotsByKey: Map<string, ShotResponse>;
+    let existingShotsByBreakdownIndex: Map<number, ShotResponse>;
+    let legacyShotsByKey: Map<string, ShotResponse[]>;
     try {
       const existingShots = await fetchShots(projectId, scene.id);
-      existingShotsByKey = new Map(existingShots.map((shot) => [draftKey(shot.name, shot.description), shot]));
+      existingShotsByBreakdownIndex = new Map();
+      legacyShotsByKey = new Map();
+      for (const shot of existingShots) {
+        if (typeof shot.script_breakdown_index === "number") {
+          existingShotsByBreakdownIndex.set(shot.script_breakdown_index, shot);
+          continue;
+        }
+        const key = draftKey(shot.name, shot.description);
+        const matchingShots = legacyShotsByKey.get(key) ?? [];
+        matchingShots.push(shot);
+        legacyShotsByKey.set(key, matchingShots);
+      }
     } catch (err) {
       failures.push("Could not load existing shots: " + (err instanceof Error ? err.message : "Unknown error"));
       return { created, skipped, linked, failures };
@@ -220,21 +232,28 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       ].filter(Boolean).join("\n\n").trim() || item.description || name;
       const key = draftKey(name, description);
       const roleAssets = screenplayAssetRefs(item, scene, assetIndexes);
-      const existingShot = existingShotsByKey.get(key);
+      const existingShot =
+        existingShotsByBreakdownIndex.get(index) ??
+        legacyShotsByKey.get(key)?.shift();
       if (existingShot) {
         skipped += 1;
         const currentAssets = existingShot.assets ?? [];
         const currentIds = new Set(currentAssets.map((asset: ShotAssetRef) => asset.asset_id));
         const additions = roleAssets.filter((asset) => !currentIds.has(asset.asset_id));
+        const updates: Record<string, any> = {};
+        if (existingShot.script_breakdown_index !== index) {
+          updates.script_breakdown_index = index;
+        }
         if (additions.length > 0) {
+          updates.assets = [...currentAssets, ...additions];
+        }
+        if (Object.keys(updates).length > 0) {
           try {
-            const updatedShot = await updateShot(projectId, existingShot.id, {
-              assets: [...currentAssets, ...additions],
-            });
-            existingShotsByKey.set(key, updatedShot);
+            const updatedShot = await updateShot(projectId, existingShot.id, updates);
+            existingShotsByBreakdownIndex.set(index, updatedShot);
             linked += additions.length;
           } catch (err) {
-            failures.push(name + ": could not link character references: " + (err instanceof Error ? err.message : "Unknown error"));
+            failures.push(name + ": could not update screenplay references: " + (err instanceof Error ? err.message : "Unknown error"));
           }
         }
         continue;
@@ -242,8 +261,10 @@ export function ScenePanel({ projectId }: { projectId: string }) {
 
       const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
       try {
-        const newShot = await createShot(projectId, name, description, scene.id, shotType, false, roleAssets);
-        existingShotsByKey.set(key, newShot);
+        const newShot = await createShot(
+          projectId, name, description, scene.id, shotType, false, roleAssets, index
+        );
+        existingShotsByBreakdownIndex.set(index, newShot);
         created += 1;
         linked += roleAssets.length;
       } catch (err) {
