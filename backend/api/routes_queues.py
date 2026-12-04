@@ -621,9 +621,34 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
     state = await _load_checkpoint(path)
     if not state:
         raise HTTPException(status_code=404, detail="Scene queue not found")
-    failed_ids = [item.get("shotId") for item in state.get("failedShots", []) if item.get("shotId")]
+    failed_entries = [
+        item for item in state.get("failedShots", [])
+        if isinstance(item, dict) and isinstance(item.get("shotId"), str) and item.get("shotId")
+    ]
+    failed_ids = [item["shotId"] for item in failed_entries]
     if not failed_ids or state.get("status") in {"running", "paused"}:
         raise HTTPException(status_code=409, detail="There are no retryable failed shots")
+
+    requested_ids = settings.get("shotIds") if settings is not None else None
+    if requested_ids is None:
+        remaining_failures = []
+    else:
+        if (
+            not isinstance(requested_ids, list)
+            or not requested_ids
+            or len(requested_ids) > 5000
+            or any(not isinstance(shot_id, str) or not shot_id or len(shot_id) > 256 for shot_id in requested_ids)
+        ):
+            raise HTTPException(status_code=422, detail="Invalid retry shot list")
+        if len(set(requested_ids)) != len(requested_ids):
+            raise HTTPException(status_code=422, detail="Retry shot ids must be unique")
+        requested_set = set(requested_ids)
+        if not requested_set.issubset(set(failed_ids)):
+            raise HTTPException(status_code=409, detail="Requested shot is not in the failed shot list")
+        remaining_failures = [
+            item for item in failed_entries if item["shotId"] not in requested_set
+        ]
+
     if settings:
         model_id = settings.get("modelId")
         duration = settings.get("durationSeconds")
@@ -646,7 +671,7 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
         state.pop("resolution", None)
     state["shotIds"] = failed_ids
     state["completedShotIds"] = []
-    state["failedShots"] = []
+    state["failedShots"] = remaining_failures
     state.pop("activeShotId", None)
     state.pop("activeJobId", None)
     state.pop("activeTakeId", None)

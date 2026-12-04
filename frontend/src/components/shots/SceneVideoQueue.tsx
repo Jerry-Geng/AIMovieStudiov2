@@ -213,6 +213,20 @@ export function SceneVideoQueue({
       resolution: activeResolutionTier,
     }));
   };
+  const retryFailedShot = (shotId: string) => {
+    if (
+      !queue
+      || queueBusy
+      || controlBusy
+      || !queue.failedShots.some((item) => item.shotId === shotId)
+    ) return;
+    withControl(() => retrySceneQueue(projectId, sceneId, "video", {
+      modelId: selectedDriver?.driver_id || queue.modelId,
+      durationSeconds,
+      resolution: activeResolutionTier,
+      shotIds: [shotId],
+    }));
+  };
 
   const statusText = queue?.status === "running"
     ? "视频队列运行中"
@@ -315,11 +329,21 @@ export function SceneVideoQueue({
             <div className="h-full rounded-full bg-studio-accent transition-all" style={{ width: progress + "%" }} />
           </div>
           {failedCount > 0 && (
-            <ul className="mt-2 space-y-1 text-[10px] text-studio-danger">
-              {queue.failedShots.slice(0, 3).map((item) => (
-                <li key={item.shotId}>{item.name}：{item.error}</li>
+            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-[10px] text-studio-danger">
+              {queue.failedShots.map((item) => (
+                <li key={item.shotId} className="flex items-start gap-2">
+                  <span className="min-w-0 flex-1 break-words">{item.name}：{item.error}</span>
+                  <button
+                    type="button"
+                    onClick={() => retryFailedShot(item.shotId)}
+                    disabled={controlBusy || queue.status === "running" || queue.status === "paused"}
+                    aria-label={`只重试 ${item.name}`}
+                    className="shrink-0 rounded border border-studio-danger/40 px-2 py-1 text-[10px] text-studio-danger hover:bg-studio-danger/10 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    只重试
+                  </button>
+                </li>
               ))}
-              {failedCount > 3 && <li>另有 {failedCount - 3} 个失败镜头</li>}
             </ul>
           )}
         </div>

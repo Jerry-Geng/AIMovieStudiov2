@@ -82,7 +82,7 @@ export function retrySceneQueue(
   projectId: string,
   sceneId: string,
   kind: SceneQueueKind,
-  settings?: { modelId?: string; durationSeconds?: number; resolution?: "native" | "fast" },
+  settings?: { modelId?: string; durationSeconds?: number; resolution?: "native" | "fast"; shotIds?: string[] },
 ) {
   return postSceneQueueAction(projectId, sceneId, kind, "retry", settings);
 }
