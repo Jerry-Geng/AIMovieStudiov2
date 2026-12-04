@@ -277,6 +277,9 @@ export interface ShotResponse {
   script_breakdown_index?: number | null;
   sequence_order: number;
   assets: any[];
+  scene_asset_ids?: string[];
+  shot_asset_ids?: string[];
+  excluded_scene_asset_ids?: string[];
   frame_image_path: string | null;
   angle_images: Record<string, string>;
   video_clip_path: string | null;

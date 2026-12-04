@@ -11,6 +11,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException
 
 from core.schemas.scene import Scene, SceneCreateRequest, SceneAssetRef
+from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -94,6 +95,39 @@ def _load_assets(project_id: str) -> List[dict]:
     return []
 
 
+def _sync_scene_recipe_to_shots(project_id: str, scene: dict) -> int:
+    """Apply the current scene recipe while retaining shot-level bindings."""
+    shots_path = _project_dir(project_id) / "shots.json"
+    if not shots_path.exists():
+        return 0
+    with open(shots_path, "r") as f:
+        shots = json.load(f)
+
+    recipe_assets = build_scene_recipe_assets(scene, _load_assets(project_id))
+    updated_count = 0
+    for shot in shots:
+        if shot.get("scene_id") != scene.get("id"):
+            continue
+        before = json.dumps(
+            {key: shot.get(key) for key in ("assets", "scene_asset_ids", "shot_asset_ids", "excluded_scene_asset_ids")},
+            sort_keys=True,
+            default=str,
+        )
+        sync_scene_recipe_into_shot(shot, recipe_assets)
+        after = json.dumps(
+            {key: shot.get(key) for key in ("assets", "scene_asset_ids", "shot_asset_ids", "excluded_scene_asset_ids")},
+            sort_keys=True,
+            default=str,
+        )
+        if before != after:
+            shot["updated_at"] = datetime.utcnow().isoformat()
+            updated_count += 1
+
+    if updated_count:
+        _save_shots_file(project_id, shots)
+    return updated_count
+
+
 @router.get("/{project_id}")
 async def list_scenes(project_id: str):
     return _load_scenes(project_id)
@@ -146,6 +180,8 @@ async def update_scene(project_id: str, scene_id: str, updates: dict):
             s.update(updates)
             s["updated_at"] = datetime.utcnow().isoformat()
             _save_scenes(project_id, scenes)
+            if "reference_assets" in updates or "defaults" in updates:
+                _sync_scene_recipe_to_shots(project_id, s)
             return s
     raise HTTPException(status_code=404, detail="Scene not found")
 
@@ -245,6 +281,7 @@ async def add_reference_asset(project_id: str, scene_id: str, asset: SceneAssetR
                 s["reference_assets"] = ref_assets
                 s["updated_at"] = datetime.utcnow().isoformat()
                 _save_scenes(project_id, scenes)
+            _sync_scene_recipe_to_shots(project_id, s)
             return s
     raise HTTPException(status_code=404, detail="Scene not found")
 
@@ -258,6 +295,7 @@ async def remove_reference_asset(project_id: str, scene_id: str, asset_id: str):
             s["reference_assets"] = [a for a in s.get("reference_assets", []) if a["asset_id"] != asset_id]
             s["updated_at"] = datetime.utcnow().isoformat()
             _save_scenes(project_id, scenes)
+            _sync_scene_recipe_to_shots(project_id, s)
             return s
     raise HTTPException(status_code=404, detail="Scene not found")
 
@@ -277,6 +315,7 @@ async def update_reference_asset_retention(project_id: str, scene_id: str, asset
                     a["retention"] = retention
                     s["updated_at"] = datetime.utcnow().isoformat()
                     _save_scenes(project_id, scenes)
+                    _sync_scene_recipe_to_shots(project_id, s)
                     return s
             raise HTTPException(status_code=404, detail="Asset not found in recipe")
     raise HTTPException(status_code=404, detail="Scene not found")
@@ -284,65 +323,14 @@ async def update_reference_asset_retention(project_id: str, scene_id: str, asset
 
 @router.post("/{project_id}/{scene_id}/sync-recipe")
 async def sync_recipe_to_shots(project_id: str, scene_id: str):
-    """Re-bind the scene's recipe assets to all existing shots in the scene.
-
-    For each shot belonging to this scene, replaces its assets with the
-    current recipe assets (preserving retention levels set on the recipe).
-    Shots that have no scene_id or a different scene_id are untouched.
-    """
+    """Reapply scene references without dropping shot-specific references."""
     scenes = _load_scenes(project_id)
     scene = next((s for s in scenes if s["id"] == scene_id), None)
     if scene is None:
         raise HTTPException(status_code=404, detail="Scene not found")
 
-    recipe = scene.get("reference_assets", [])
-    # Build the asset list that shots will receive — same logic as create_shot:
-    # first bind reference_assets (the recipe), then merge scene defaults
-    # (hero_cast_id, location_id, prop_id) if not already included.
-    recipe_assets = [
-        {
-            "asset_id": ref["asset_id"],
-            "asset_name": ref.get("asset_name", ""),
-            "image_path": ref.get("image_path"),
-            "role": ref.get("asset_type", "character"),
-            "retention": ref.get("retention", "fully_preserved"),
-        }
-        for ref in recipe
-    ]
-    ref_ids = {a["asset_id"] for a in recipe_assets}
-    defaults = scene.get("defaults", {})
-    assets_list = _load_assets(project_id)
-    for default_key, default_val in defaults.items():
-        if default_val and default_key in ("hero_cast_id", "location_id", "prop_id"):
-            if default_val in ref_ids:
-                continue
-            asset = next((a for a in assets_list if a["id"] == default_val), None)
-            if asset:
-                role = "character" if "cast" in default_key else ("location" if "location" in default_key else "prop")
-                recipe_assets.append({
-                    "asset_id": asset["id"],
-                    "asset_name": asset.get("name", ""),
-                    "image_path": asset.get("primary_image"),
-                    "role": role,
-                })
-
-    shots_path = _project_dir(project_id) / "shots.json"
-    shots = []
-    if shots_path.exists():
-        with open(shots_path, "r") as f:
-            shots = json.load(f)
-
-    updated_count = 0
-    for shot in shots:
-        if shot.get("scene_id") != scene_id:
-            continue
-        shot["assets"] = recipe_assets
-        shot["updated_at"] = datetime.utcnow().isoformat()
-        updated_count += 1
-
-    if updated_count > 0:
-        _save_shots_file(project_id, shots)
-
+    recipe_assets = build_scene_recipe_assets(scene, _load_assets(project_id))
+    updated_count = _sync_scene_recipe_to_shots(project_id, scene)
     return {
         "status": "synced",
         "scene_id": scene_id,

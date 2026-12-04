@@ -37,6 +37,7 @@ from core.schemas.camera import (
 from core.drivers import get_image_driver, get_video_driver
 from core.drivers.base import VideoGenerationRequest, VideoGenerationMode, AspectRatio, GenerationStatus
 from core.logic.prompt_builder import build_prompt, parse_dialogue_tags, build_qwen_reference_prompt, character_name_matches
+from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -255,6 +256,14 @@ async def create_shot(req: ShotCreateRequest):
     shot_id = str(uuid.uuid4())
     now = datetime.utcnow().isoformat()
 
+    scene = None
+    recipe_assets: List[dict] = []
+    if req.scene_id:
+        scenes = _load_scenes(req.project_id)
+        scene = next((s for s in scenes if s["id"] == req.scene_id), None)
+        if scene:
+            recipe_assets = build_scene_recipe_assets(scene, _load_assets(req.project_id))
+
     auto_assets: List[dict] = []
     asset_positions: dict = {}
 
@@ -269,34 +278,8 @@ async def create_shot(req: ShotCreateRequest):
         asset_positions[asset_id] = len(auto_assets)
         auto_assets.append(asset)
 
-    if req.scene_id:
-        scenes = _load_scenes(req.project_id)
-        scene = next((s for s in scenes if s["id"] == req.scene_id), None)
-        if scene:
-            # Preserve the scene recipe on every shot, even when screenplay dialogue
-            # adds explicit character references.
-            for ref in scene.get("reference_assets", []):
-                merge_asset({
-                    "asset_id": ref["asset_id"],
-                    "asset_name": ref.get("asset_name", ""),
-                    "image_path": ref.get("image_path"),
-                    "role": ref.get("asset_type", "character"),
-                    "retention": ref.get("retention", "fully_preserved"),
-                })
-
-            defaults = scene.get("defaults", {})
-            assets_list = _load_assets(req.project_id)
-            for default_key, default_val in defaults.items():
-                if default_val and default_key in ("hero_cast_id", "location_id", "prop_id"):
-                    asset = next((a for a in assets_list if a["id"] == default_val), None)
-                    if asset:
-                        role = "character" if "cast" in default_key else ("location" if "location" in default_key else "prop")
-                        merge_asset({
-                            "asset_id": asset["id"],
-                            "asset_name": asset.get("name", ""),
-                            "image_path": asset.get("primary_image"),
-                            "role": role,
-                        })
+    for asset in recipe_assets:
+        merge_asset(asset)
 
     # Explicit shot-level references override matching scene snapshots and append
     # new references without dropping the rest of the scene recipe.
@@ -316,6 +299,9 @@ async def create_shot(req: ShotCreateRequest):
         "hidden": req.hidden,
         "sequence_order": len(_load_shots(req.project_id)),
         "assets": auto_assets,
+        "scene_asset_ids": list(dict.fromkeys(asset["asset_id"] for asset in recipe_assets if asset.get("asset_id"))),
+        "shot_asset_ids": list(dict.fromkeys(asset.asset_id for asset in req.assets)),
+        "excluded_scene_asset_ids": [],
         "frame_image_path": None,
         "angle_images": {},
         "video_clip_path": None,
@@ -858,7 +844,89 @@ async def update_shot(project_id: str, shot_id: str, updates: dict):
     shots = _load_shots(project_id)
     for s in shots:
         if s["id"] == shot_id:
+            previous_scene_id = s.get("scene_id")
+            previous_assets = s.get("assets", [])
+            next_scene_id = updates.get("scene_id", previous_scene_id)
+            assets_updated = "assets" in updates
+            previous_scene_asset_ids = set(s.get("scene_asset_ids") or [])
+            previous_shot_asset_ids = set(s.get("shot_asset_ids") or [])
+            previous_excluded_ids = set(s.get("excluded_scene_asset_ids") or [])
+
+            if assets_updated:
+                next_assets = updates.get("assets") or []
+                if next_scene_id != previous_scene_id:
+                    next_scene_asset_ids = set()
+                    next_shot_asset_ids = {
+                        item.get("asset_id") for item in next_assets
+                        if isinstance(item, dict) and item.get("asset_id")
+                    }
+                    next_excluded_ids = set()
+                else:
+                    scene = next(
+                        (item for item in _load_scenes(project_id) if item.get("id") == next_scene_id),
+                        None,
+                    )
+                    recipe_ids = {
+                        item["asset_id"]
+                        for item in build_scene_recipe_assets(scene, _load_assets(project_id))
+                        if item.get("asset_id")
+                    } if scene else set()
+                    previous_ids = {
+                        item.get("asset_id") for item in previous_assets
+                        if isinstance(item, dict) and item.get("asset_id")
+                    }
+                    if "scene_asset_ids" not in s:
+                        previous_scene_asset_ids = previous_ids.intersection(recipe_ids)
+                    if "shot_asset_ids" not in s:
+                        previous_shot_asset_ids = previous_ids - previous_scene_asset_ids
+                    next_by_id = {
+                        item.get("asset_id"): item for item in next_assets
+                        if isinstance(item, dict) and item.get("asset_id")
+                    }
+                    previous_by_id = {
+                        item.get("asset_id"): item for item in previous_assets
+                        if isinstance(item, dict) and item.get("asset_id")
+                    }
+                    next_ids = set(next_by_id)
+                    next_shot_asset_ids = previous_shot_asset_ids.intersection(next_ids)
+                    for asset_id, item in next_by_id.items():
+                        if asset_id not in previous_scene_asset_ids or previous_by_id.get(asset_id) != item:
+                            next_shot_asset_ids.add(asset_id)
+                    next_excluded_ids = (previous_excluded_ids | (previous_scene_asset_ids - next_ids))
+                    next_excluded_ids.intersection_update(recipe_ids)
+                    next_excluded_ids.difference_update(next_ids)
+                    next_scene_asset_ids = previous_scene_asset_ids.intersection(recipe_ids, next_ids)
+
             s.update(updates)
+            if assets_updated:
+                s["scene_asset_ids"] = list(dict.fromkeys(next_scene_asset_ids))
+                s["shot_asset_ids"] = list(dict.fromkeys(next_shot_asset_ids))
+                s["excluded_scene_asset_ids"] = list(dict.fromkeys(next_excluded_ids))
+                if next_scene_id != previous_scene_id:
+                    new_scene = next(
+                        (item for item in _load_scenes(project_id) if item.get("id") == next_scene_id),
+                        None,
+                    )
+                    if new_scene:
+                        sync_scene_recipe_into_shot(
+                            s, build_scene_recipe_assets(new_scene, _load_assets(project_id))
+                        )
+            elif next_scene_id != previous_scene_id:
+                s["scene_asset_ids"] = []
+                s["shot_asset_ids"] = list(dict.fromkeys(
+                    item.get("asset_id") for item in previous_assets
+                    if isinstance(item, dict) and item.get("asset_id")
+                ))
+                s["excluded_scene_asset_ids"] = []
+                new_scene = next(
+                    (item for item in _load_scenes(project_id) if item.get("id") == next_scene_id),
+                    None,
+                )
+                if new_scene:
+                    sync_scene_recipe_into_shot(
+                        s, build_scene_recipe_assets(new_scene, _load_assets(project_id))
+                    )
+
             s["updated_at"] = datetime.utcnow().isoformat()
             _save_shots(project_id, shots)
 
@@ -1020,6 +1088,29 @@ async def generate_shot_variation(req: ShotVariationRequest):
         "updated_at": now,
     }
 
+    binding_fields = ("scene_asset_ids", "shot_asset_ids", "excluded_scene_asset_ids")
+    for field in binding_fields:
+        if field in source_shot:
+            new_shot[field] = list(source_shot[field] or [])
+
+    moved_to_another_scene = new_shot["scene_id"] != source_shot.get("scene_id")
+    if moved_to_another_scene:
+        new_shot["scene_asset_ids"] = []
+        new_shot["shot_asset_ids"] = list(dict.fromkeys(
+            item.get("asset_id") for item in inherited_assets
+            if isinstance(item, dict) and item.get("asset_id")
+        ))
+        new_shot["excluded_scene_asset_ids"] = []
+
+    new_scene = next(
+        (item for item in _load_scenes(req.project_id) if item.get("id") == new_shot["scene_id"]),
+        None,
+    )
+    if new_scene:
+        # This also infers provenance for legacy source shots without metadata.
+        sync_scene_recipe_into_shot(
+            new_shot, build_scene_recipe_assets(new_scene, _load_assets(req.project_id))
+        )
     source_recipe = source_shot.get("generation_recipe") or {}
     source_params = source_recipe.get("params") or {}
     same_model = source_recipe.get("model_id") == req.model_id

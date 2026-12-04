@@ -82,6 +82,9 @@ class Shot(BaseModel):
     
     # Asset bindings
     assets: List[ShotAssetRef] = Field(default_factory=list)
+    scene_asset_ids: List[str] = Field(default_factory=list)
+    shot_asset_ids: List[str] = Field(default_factory=list)
+    excluded_scene_asset_ids: List[str] = Field(default_factory=list)
     
     # Generated content
     frame_image_path: Optional[str] = None
@@ -243,6 +246,9 @@ class ShotResponse(BaseModel):
     notes: Optional[str] = None
     sequence_order: int
     assets: List[ShotAssetRef] = Field(default_factory=list)
+    scene_asset_ids: List[str] = Field(default_factory=list)
+    shot_asset_ids: List[str] = Field(default_factory=list)
+    excluded_scene_asset_ids: List[str] = Field(default_factory=list)
     frame_image_path: Optional[str] = None
     angle_images: Dict[str, str] = Field(default_factory=dict)
     video_clip_path: Optional[str] = None

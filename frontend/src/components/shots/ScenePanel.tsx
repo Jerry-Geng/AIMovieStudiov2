@@ -150,6 +150,12 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     setScenes(data);
   };
 
+  const refreshSceneAndShots = async () => {
+    const [sceneData, shotData] = await Promise.all([fetchScenes(projectId), fetchShots(projectId)]);
+    setScenes(sceneData);
+    setShots(shotData);
+  };
+
   useEffect(() => { refresh(); }, [projectId]);
 
   // Close enlarged breakdown overlay on Escape
@@ -344,7 +350,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const handleRetentionChange = async (sceneId: string, assetId: string, retention: string) => {
     try {
       await updateSceneReferenceRetention(projectId, sceneId, assetId, retention);
-      await refresh();
+      await refreshSceneAndShots();
     } catch (err) {
       console.error("Failed to update retention:", err);
     }
@@ -354,9 +360,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     setSyncingSceneId(sceneId);
     try {
       await syncSceneRecipeToShots(projectId, sceneId);
-      await refresh();
-      const freshShots = await fetchShots(projectId);
-      setShots(freshShots);
+      await refreshSceneAndShots();
     } catch (err) {
       console.error("Failed to sync recipe to shots:", err);
     } finally {
@@ -431,7 +435,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     if (!selectedScene) return;
     try {
       await removeSceneReferenceAsset(projectId, selectedScene.id, assetId);
-      await refresh();
+      await refreshSceneAndShots();
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to remove recipe asset");
     }
@@ -651,7 +655,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                               asset_type: data.type,
                               asset_name: data.name,
                               image_path: data.primary_image || null,
-                            }).then(refresh);
+                            }).then(refreshSceneAndShots);
                           }
                         } catch {}
                       }}
@@ -702,7 +706,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                             onClick={() => handleSyncRecipe(scene.id)}
                             disabled={syncingSceneId === scene.id}
                             className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium rounded-lg bg-studio-accent/10 border border-studio-accent/30 text-studio-accent hover:bg-studio-accent/20 disabled:opacity-50 disabled:cursor-not-allowed transition-colors w-full justify-center"
-                            title="Update all existing shots in this scene with the current recipe (including retention levels)"
+                            title="Reapply the current scene recipe while preserving shot-specific references"
                           >
                             <RefreshCw className={`w-3 h-3 ${syncingSceneId === scene.id ? "animate-spin" : ""}`} />
                             {syncingSceneId === scene.id ? "Syncing..." : "Sync recipe to shots"}
