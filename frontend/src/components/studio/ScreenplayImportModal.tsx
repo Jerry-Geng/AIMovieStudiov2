@@ -24,6 +24,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [locationLinkSummary, setLocationLinkSummary] = useState<{ linked: number; ambiguous: number } | null>(null);
   const [expandedScenes, setExpandedScenes] = useState<Set<number>>(new Set());
   const [createScriptAssets, setCreateScriptAssets] = useState(false);
   const [allowDuplicate, setAllowDuplicate] = useState(false);
@@ -34,6 +35,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
   const handleFileUpload = async (file: File) => {
     setError(null);
     setSuccess(null);
+    setLocationLinkSummary(null);
     setAllowDuplicate(false);
     if (!file.name.match(/\.(fountain|txt|spmd|fdx)$/i)) {
       setError("File must be .fountain, .txt, .spmd, or .fdx format");
@@ -66,6 +68,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
       return;
     }
     setError(null);
+    setLocationLinkSummary(null);
     setAllowDuplicate(false);
     setLoading(true);
     try {
@@ -82,9 +85,14 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
     if (!text.trim()) return;
     setError(null);
     setSuccess(null);
+    setLocationLinkSummary(null);
     setImporting(true);
     try {
       const result = await importScreenplay(projectId, text, createScriptAssets, createScriptAssets, allowDuplicate);
+      setLocationLinkSummary({
+        linked: result.location_scenes_linked ?? 0,
+        ambiguous: result.location_links_ambiguous ?? 0,
+      });
       const assetSummary = createScriptAssets
         ? " Created " + result.character_assets_created + " character card(s) and " + result.location_assets_created + " location card(s); existing same-type assets were skipped."
         : "";
@@ -215,9 +223,17 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
 
           {/* Success */}
           {success && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/20 text-xs text-green-400">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              {success}
+            <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/20 text-xs text-green-400">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p>{success}</p>
+                {!!locationLinkSummary?.linked && (
+                  <p><span>Matched location cards to imported scenes:</span> {locationLinkSummary.linked}</p>
+                )}
+                {!!locationLinkSummary?.ambiguous && (
+                  <p><span>Skipped ambiguous location matches:</span> {locationLinkSummary.ambiguous}</p>
+                )}
+              </div>
             </div>
           )}
 

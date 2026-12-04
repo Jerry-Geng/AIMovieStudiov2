@@ -1842,6 +1842,8 @@ export interface ScreenplayImportResult {
   shots_created: number;
   character_assets_created: number;
   location_assets_created: number;
+  location_scenes_linked: number;
+  location_links_ambiguous: number;
   existing_scene_count?: number;
   scene_ids: string[];
   shot_ids: string[];

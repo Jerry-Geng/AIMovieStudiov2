@@ -91,6 +91,8 @@ class ScreenplayImportResult(BaseModel):
     shots_created: int = 0
     character_assets_created: int = 0
     location_assets_created: int = 0
+    location_scenes_linked: int = 0
+    location_links_ambiguous: int = 0
     existing_scene_count: int = 0
     scene_ids: List[str] = Field(default_factory=list)
     shot_ids: List[str] = Field(default_factory=list)
@@ -212,6 +214,52 @@ def _create_draft_assets(project_id: str, asset_type: str, names: List[str]) -> 
     return len(created)
 
 
+def _normalize_asset_name(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _link_screenplay_locations(project_id: str, scenes: List[dict]) -> tuple[int, int]:
+    """Set an imported scene's default location when its heading has one exact, unambiguous asset match."""
+    assets_path = VAULT_DIR / project_id / "assets.json"
+    if not assets_path.exists():
+        return 0, 0
+    with open(assets_path, "r") as f:
+        assets = json.load(f)
+
+    locations: Dict[str, dict] = {}
+    ambiguous_names = set()
+    for asset in assets:
+        if asset.get("type") != "location" or not asset.get("id"):
+            continue
+        key = _normalize_asset_name(asset.get("name"))
+        if not key:
+            continue
+        if key in locations:
+            ambiguous_names.add(key)
+            locations.pop(key, None)
+        elif key not in ambiguous_names:
+            locations[key] = asset
+
+    linked = 0
+    ambiguous = 0
+    for scene in scenes:
+        key = _normalize_asset_name(scene.get("screenplay_location"))
+        if not key:
+            continue
+        if key in ambiguous_names:
+            ambiguous += 1
+            continue
+        asset = locations.get(key)
+        if not asset:
+            continue
+        defaults = scene.setdefault("defaults", {})
+        if defaults.get("location_id"):
+            continue
+        defaults["location_id"] = asset["id"]
+        linked += 1
+    return linked, ambiguous
+
+
 @router.post("/preview", response_model=ScreenplayImportPreview)
 async def preview_screenplay(req: ScreenplayImportRequest):
     """Parse a screenplay (Fountain or Final Draft .fdx) and return a preview without creating anything."""
@@ -266,6 +314,7 @@ async def import_screenplay(req: ScreenplayImportRequest):
 
     # New scenes are appended; existing project scenes remain intact.
     scene_ids: List[str] = []
+    imported_scenes: List[dict] = []
 
     base_scene_order = len(scenes)
 
@@ -308,9 +357,8 @@ async def import_screenplay(req: ScreenplayImportRequest):
             "updated_at": now,
         }
         scenes.append(scene)
+        imported_scenes.append(scene)
         scene_ids.append(scene_id)
-
-    _save_scenes(req.project_id, scenes)
 
     character_assets_created = 0
     if req.create_character_assets:
@@ -320,6 +368,11 @@ async def import_screenplay(req: ScreenplayImportRequest):
     if req.create_location_assets:
         location_assets_created = _create_draft_assets(req.project_id, "location", data["locations"])
 
+    location_scenes_linked, location_links_ambiguous = _link_screenplay_locations(
+        req.project_id, imported_scenes
+    )
+    _save_scenes(req.project_id, scenes)
+
     return ScreenplayImportResult(
         status="ok",
         project_id=req.project_id,
@@ -327,6 +380,8 @@ async def import_screenplay(req: ScreenplayImportRequest):
         shots_created=0,
         character_assets_created=character_assets_created,
         location_assets_created=location_assets_created,
+        location_scenes_linked=location_scenes_linked,
+        location_links_ambiguous=location_links_ambiguous,
         scene_ids=scene_ids,
         shot_ids=[],
     )

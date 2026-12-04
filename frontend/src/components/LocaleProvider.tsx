@@ -105,6 +105,8 @@ const EN_TO_ZH: Record<string, string> = {
   "Copy clip (Ctrl+C)": "复制片段（Ctrl+C）",
   "Copy shot text to clipboard": "复制镜头文本",
   "Coverage Set": "覆盖组",
+  "Matched location cards to imported scenes:": "已将地点卡关联到导入场景：",
+  "Skipped ambiguous location matches:": "因名称对应多张地点卡而跳过关联的场景数：",
   "Create & Generate": "创建并生成",
   "Create Asset": "创建素材",
   "Create New Project": "创建新项目",
