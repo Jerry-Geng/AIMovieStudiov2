@@ -9,6 +9,7 @@ import {
   type ShotResponse,
 } from "@/lib/api";
 import { ScenePanel } from "./ScenePanel";
+import { findRecoverableSceneFrameQueue, SceneFrameQueue } from "./SceneFrameQueue";
 import { ShotCreatePanel } from "./ShotCreatePanel";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers,
@@ -19,32 +20,45 @@ import { type PreviousShotAngle } from "./CameraAngleWidget";
 
 export function ShotComposer({ projectId }: { projectId: string }) {
   const {
-    shots, setShots, selectedShotId, setSelectedShotId, selectedSceneId,
+    shots, setShots, selectedShotId, setSelectedShotId, selectedSceneId, setSelectedSceneId,
     scenes, setScenes, imageDrivers, selectedStoryboardDriver,
     assets,
   } = useStudioStore();
 
   const [showCreate, setShowCreate] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const restoredQueueProjectRef = useRef<string | null>(null);
 
   // Drag-and-drop state
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const reorderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshRequestRef = useRef(0);
   const regenPoll = useGenerationPolling();
   const submissionRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    const requestId = ++refreshRequestRef.current;
     const [shotData, sceneData] = await Promise.all([
       fetchShots(projectId, selectedSceneId || undefined),
       fetchScenes(projectId),
     ]);
+    if (requestId !== refreshRequestRef.current) return;
     setShots(shotData);
     setScenes(sceneData);
   }, [projectId, selectedSceneId, setShots, setScenes]);
 
   useEffect(() => { refresh(); }, [projectId, selectedSceneId]);
+
+  useEffect(() => {
+    if (restoredQueueProjectRef.current === projectId) return;
+    restoredQueueProjectRef.current = projectId;
+    if (!selectedSceneId) {
+      const recoverableSceneId = findRecoverableSceneFrameQueue(projectId);
+      if (recoverableSceneId) setSelectedSceneId(recoverableSceneId);
+    }
+  }, [projectId, selectedSceneId, setSelectedSceneId]);
 
   // Sort shots by sequence_order, filtering out hidden shots
   const sortedShots = [...shots]
@@ -233,6 +247,16 @@ export function ShotComposer({ projectId }: { projectId: string }) {
               New Shot
             </button>
           </div>
+
+          {selectedSceneId && (
+            <SceneFrameQueue
+              key={projectId + ":" + selectedSceneId}
+              projectId={projectId}
+              sceneId={selectedSceneId}
+              shots={sortedShots}
+              modelId={selectedStoryboardDriver}
+            />
+          )}
 
           {regenPoll.error && (
             <p role="alert" className="mb-4 rounded-lg bg-studio-danger/10 p-3 text-xs text-studio-danger">{regenPoll.error}</p>
