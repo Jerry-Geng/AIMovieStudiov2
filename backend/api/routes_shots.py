@@ -1331,6 +1331,25 @@ def _extract_first_frame(video_path: str, output_path: Path) -> bool:
         return False
 
 
+def _append_bound_video_references(driver, shot: dict, reference_paths: list[str], mode: VideoGenerationMode) -> list[str]:
+    """Append shot-bound images only when the selected R2V workflow consumes image references."""
+    info = driver.get_info()
+    if mode != VideoGenerationMode.R2V or "reference_to_video" not in info.supported_features:
+        return list(reference_paths)
+    merged = list(reference_paths)
+    seen = set(merged)
+    limit = max(0, info.max_reference_images or 0)
+    for asset in shot.get("assets", []):
+        if not isinstance(asset, dict):
+            continue
+        image_path = asset.get("image_path")
+        if not isinstance(image_path, str) or not image_path or image_path in seen or len(merged) >= limit:
+            continue
+        merged.append(image_path)
+        seen.add(image_path)
+    return merged
+
+
 @router.post("/video")
 async def generate_shot_video(req: ShotVideoGenerateRequest):
     """Generate a video clip (take) for a shot using the selected video driver.
@@ -1428,6 +1447,9 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
             effective_ref_images.insert(0, est_frame)
             print(f"[routes_shots] video: I2V identity lock — adding establishing frame as ref: {est_frame}")
 
+    # Append bound character/location/prop references after existing user and scene references.
+    effective_ref_images = _append_bound_video_references(driver, shot, effective_ref_images, mode)
+
     # Build effective prompt (with override support)
     effective_prompt = req.prompt
     if req.prompt_override and req.prompt_override.strip():
@@ -1524,7 +1546,7 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
         "project_id": req.project_id,
         "model_id": req.model_id,
         "take_id": take_id,
-        "request": {**req.model_dump(), "seed": effective_seed},
+        "request": {**req.model_dump(), "seed": effective_seed, "resolved_reference_image_paths": effective_ref_images},
     })
 
     return {
@@ -1598,6 +1620,7 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                             "camera_movement": req_data.get("camera_movement"),
                             "mode": req_data.get("mode"),
                             "resolution": req_data.get("resolution", "native"),
+                            "reference_image_paths": req_data.get("resolved_reference_image_paths", req_data.get("reference_image_paths", [])),
                             "created_at": datetime.utcnow().isoformat(),
                             "selected": select_new_take,
                         }

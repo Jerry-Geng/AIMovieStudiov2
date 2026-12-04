@@ -89,6 +89,7 @@ MODEL_CAPABILITIES = {
         "features": ["text_to_video", "image_to_video", "first_last_frame", "reference_to_video", "native_audio"],
         "supports_last_frame": True,
         "supports_reference_images": True,
+        "max_reference_images": 9,
         "supports_reference_video": True,
         "supports_reference_audio": True,
         "supports_camera_control": True,
@@ -913,4 +914,5 @@ class ComfyVideoDriver(VideoDriver):
             requires_api_key=False,
             supports_loras=True,
             resolution_tiers=caps.get("resolution_tiers", ["native"]),
+            max_reference_images=caps.get("max_reference_images", 3),
         )

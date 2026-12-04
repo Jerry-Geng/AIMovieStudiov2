@@ -168,6 +168,7 @@ export interface VideoTake {
   selected: boolean;
   resolution?: "native" | "fast";
   approved_for_final?: boolean;
+  reference_image_paths?: string[];
   retake_of?: string;
   retake_range?: [number, number];
 }
