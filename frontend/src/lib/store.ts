@@ -106,7 +106,6 @@ interface StudioState {
   // Track lock/solo/mute
   lockedTrackIds: string[];
   soloTrackIds: string[];
-  mutedTrackIds: string[];
   toggleTrackLock: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
   toggleTrackMute: (trackId: string) => void;
@@ -176,7 +175,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   // Track lock/solo/mute
   lockedTrackIds: [],
   soloTrackIds: [],
-  mutedTrackIds: [],
 
   // Timeline initial state
   timeline: {
@@ -235,6 +233,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   hydrateTimeline: (tl) =>
     set(() => ({
+      soloTrackIds: [],
       timeline: {
         projectId: tl.projectId,
         fps: tl.fps,
@@ -763,9 +762,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   toggleTrackMute: (trackId) =>
     set((state) => ({
-      mutedTrackIds: state.mutedTrackIds.includes(trackId)
-        ? state.mutedTrackIds.filter((id) => id !== trackId)
-        : [...state.mutedTrackIds, trackId],
+      timeline: {
+        ...state.timeline,
+        audioTracks: state.timeline.audioTracks.map((track) =>
+          track.id === trackId ? { ...track, muted: !track.muted } : track
+        ),
+      },
     })),
 
   rippleDeleteClip: (trackType, clipId) =>

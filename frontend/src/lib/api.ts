@@ -1414,6 +1414,7 @@ export interface TimelineTrack {
   type: TimelineTrackType;
   clips: TimelineClip[];
   volume?: number;
+  muted?: boolean;
 }
 
 export interface TimelineFormat {

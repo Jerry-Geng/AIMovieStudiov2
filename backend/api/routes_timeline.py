@@ -537,7 +537,7 @@ async def _run_render_job(job: dict):
             timeline = job["timeline"]
             video_clips = [clip for track in timeline.get("videoTracks", []) for clip in track.get("clips", [])]
             audio_clips = [
-                {**clip, "_track_volume": track.get("volume")}
+                {**clip, "_track_volume": 0 if track.get("muted") is True else track.get("volume")}
                 for track in timeline.get("audioTracks", [])
                 for clip in track.get("clips", [])
             ]

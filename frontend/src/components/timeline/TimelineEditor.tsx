@@ -54,6 +54,10 @@ import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api"
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { planStoryboardPreview } from "@/lib/storyboardPreview";
 import { planShotTimelineImports, type ExistingShotTimelineClip } from "@/lib/shotTimelineImport";
+import {
+  getTimelineAudioTiming, getTimelinePlaybackTracks, hasLinkedTimelineAudio,
+  stopTimelineAudio, syncTimelineAudio,
+} from "@/lib/timelineAudio";
 
 interface TimelineEditorProps {
   projectId?: string;
@@ -88,7 +92,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     undoStack, redoStack,
     markers, addMarker, removeMarker,
     rippleDeleteClip, renameClip,
-    lockedTrackIds, soloTrackIds, mutedTrackIds,
+    lockedTrackIds, soloTrackIds,
     toggleTrackLock, toggleTrackSolo, toggleTrackMute,
   } = useStudioStore();
 
@@ -175,6 +179,12 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const [renderError, setRenderError] = useState<string | null>(null);
   const renderPollRef = useRef<number | null>(null);
   const renderGenerationRef = useRef(0);
+  const playbackAudioTracks = useMemo(
+    () => getTimelinePlaybackTracks(timeline.audioTracks, soloTrackIds),
+    [timeline.audioTracks, soloTrackIds],
+  );
+  const playbackAudioTracksRef = useRef(playbackAudioTracks);
+  playbackAudioTracksRef.current = playbackAudioTracks;
 
   const [trimmingClip, setTrimmingClip] = useState<
     | {
@@ -190,7 +200,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fullscreenVideoRef = useRef<HTMLVideoElement | null>(null);
-  const audioRefs = useRef<Record<string, HTMLAudioElement | null>>({});
+  const activeTimelineAudioRef = useRef(new Map<string, HTMLAudioElement>());
   const togglePlaySequenceRef = useRef<() => void>(() => {});
   const seekToTimelineTimeRef = useRef<(t: number) => void>(() => {});
   const playheadSecondsRef = useRef(0);
@@ -213,7 +223,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   // this tracks how many seconds the base video is ahead of the timeline
   // position.  handleTimeUpdate subtracts this when computing the playhead.
   const playbackOffsetRef = useRef(0);
-  const playingAudioClipIdByTrackRef = useRef<Record<string, string | null>>({});
   const timelineCanvasRef = useRef<HTMLDivElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const hasLoadedTimelineRef = useRef(false);
@@ -225,7 +234,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const dragLastClientYRef = useRef<number | null>(null);
   const [isPlayingSequence, setIsPlayingSequence] = useState(false);
   const [playingIndex, setPlayingIndex] = useState<number | null>(null);
-  const playingAudioIndexRef = useRef<number | null>(null);
 
   useEffect(() => {
     setFormatFlash(true);
@@ -720,7 +728,10 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     setRenderError(null);
     setRenderResultUrl(null);
     try {
-      const job = await startTimelineRender(projectId, exportPreset, timeline);
+      const job = await startTimelineRender(projectId, exportPreset, {
+        ...timeline,
+        audioTracks: playbackAudioTracks,
+      });
       if (renderGenerationRef.current === generation) watchRender(generation, job);
     } catch (err) {
       if (renderGenerationRef.current !== generation) return;
@@ -733,7 +744,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       setRenderStatus("failed");
       setRenderError(err instanceof Error ? err.message : "Failed to start render");
     }
-  }, [projectId, timeline, timelineReady, renderBusy, exportPreset, watchRender]);
+  }, [projectId, timeline, timelineReady, renderBusy, exportPreset, watchRender, playbackAudioTracks]);
 
   useEffect(() => {
     return () => {
@@ -746,6 +757,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         cancelAnimationFrame(scrubRAFRef.current);
         scrubRAFRef.current = null;
       }
+      stopTimelineAudio(activeTimelineAudioRef.current);
     };
   }, []);
 
@@ -915,23 +927,6 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     const prevTrimIn = typeof j.prevClip.trimInSeconds === "number" ? j.prevClip.trimInSeconds : 0;
     const nextTrimIn = typeof j.nextClip.trimInSeconds === "number" ? j.nextClip.trimInSeconds : 0;
 
-    const prevGroupId = typeof j.prevClip.groupId === "string" ? (j.prevClip.groupId as string) : null;
-    const nextGroupId = typeof j.nextClip.groupId === "string" ? (j.nextClip.groupId as string) : null;
-
-    const findLinkedAudioSrcAndTrimIn = (groupId: string | null, fallbackSrc: string, fallbackTrimIn: number) => {
-      if (!groupId) return { src: fallbackSrc, trimIn: fallbackTrimIn };
-      for (const t of audioTracks) {
-        const ac = t.clips.find((c) => c?.groupId === groupId && typeof c?.sourceUrl === "string" && c.sourceUrl.length > 0);
-        if (ac) {
-          return {
-            src: ac.sourceUrl as string,
-            trimIn: typeof ac.trimInSeconds === "number" ? ac.trimInSeconds : 0,
-          };
-        }
-      }
-      return { src: fallbackSrc, trimIn: fallbackTrimIn };
-    };
-
     // Time mapping for an overlap-based dissolve:
     // - before the cut, we show the head of the next clip "early" (as if it started outDur earlier)
     // - after the cut, we continue from that point.
@@ -943,27 +938,20 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
     const active = tRel >= -outDur && tRel <= inDur + postHoldSeconds;
 
-    const prevAudio = findLinkedAudioSrcAndTrimIn(prevGroupId, j.prevClip.sourceUrl as string, prevTrimIn);
-    const nextAudio = findLinkedAudioSrcAndTrimIn(nextGroupId, j.nextClip.sourceUrl as string, nextTrimIn);
-
     return {
       prev: {
         src: j.prevClip.sourceUrl as string,
         clipId: j.prevClip.id as string,
-        groupId: prevGroupId,
         timeSeconds: prevTrimIn + prevTimeIn,
-        audioSrc: prevAudio.src,
-        audioTimeSeconds: prevAudio.trimIn + prevTimeIn,
+        useEmbeddedAudio: !hasLinkedTimelineAudio(j.prevClip, audioTracks),
         opacity: prevOpacity,
         active,
       },
       next: {
         src: j.nextClip.sourceUrl as string,
         clipId: j.nextClip.id as string,
-        groupId: nextGroupId,
         timeSeconds: nextTrimIn + nextTimeIn,
-        audioSrc: nextAudio.src,
-        audioTimeSeconds: nextAudio.trimIn + nextTimeIn,
+        useEmbeddedAudio: !hasLinkedTimelineAudio(j.nextClip, audioTracks),
         opacity: nextOpacity,
         active,
       },
@@ -1087,14 +1075,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     return (audioTracks ?? []).map((track) => {
       const clips = track.clips ?? [];
       const layout = clips.map((c) => {
-        const duration =
-          typeof c.trimOutSeconds === "number" && c.trimOutSeconds > c.trimInSeconds
-            ? c.trimOutSeconds - c.trimInSeconds
-            : typeof c.mediaDurationSeconds === "number" && c.mediaDurationSeconds > 0
-              ? c.mediaDurationSeconds
-              : defaultClipSeconds;
-        const start = typeof c.startTime === "number" ? c.startTime : 0;
-        const end = start + duration;
+        const { start, end, duration } = getTimelineAudioTiming(c);
         return { id: c.id, start, end, duration };
       });
       return { trackId: track.id, trackName: track.name, layout };
@@ -1116,15 +1097,16 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     return audioLayouts.find((t) => t.trackId === a1?.id)?.layout ?? [];
   }, [a1?.id, audioLayouts]);
 
-  const totalSeconds = useMemo(() => {
+  const contentEnd = useMemo(() => {
     // Find the maximum end time across all clips (not just the last one since clips can be anywhere)
     const maxV = videoLayout.reduce((max, l) => Math.max(max, l.end), 0);
     const maxA = audioLayouts.reduce(
       (max, t) => Math.max(max, t.layout.reduce((m, l) => Math.max(m, l.end), 0)),
       0
     );
-    return Math.max(maxV, maxA, 10);
+    return Math.max(maxV, maxA);
   }, [audioLayouts, videoLayout]);
+  const totalSeconds = Math.max(contentEnd, 10);
 
   const getDropIndex = useCallback(
     (type: "video" | "audio", clipId: string, dropTimeSeconds: number) => {
@@ -1254,83 +1236,19 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     if (dissolvePrevAudioRef.current) {
       dissolvePrevAudioRef.current.pause();
     }
-    for (const a of Object.values(audioRefs.current)) {
-      if (a) a.pause();
-    }
+    stopTimelineAudio(activeTimelineAudioRef.current);
     setIsPlayingSequence(false);
     setPlayingIndex(null);
-    playingAudioIndexRef.current = null;
   }, []);
 
-  const audioTrackById = useMemo(() => {
-    const map = new Map<string, { clips: typeof audioTracks[0]["clips"]; clipMap: Map<string, typeof audioTracks[0]["clips"][0]>; layout: typeof audioLayouts[0]["layout"] }>();
-    for (const t of audioTracks) {
-      const layout = audioLayouts.find((l) => l.trackId === t.id)?.layout ?? [];
-      const clipMap = new Map<string, typeof audioTracks[0]["clips"][0]>();
-      for (const c of t.clips) clipMap.set(c.id, c);
-      map.set(t.id, { clips: t.clips, clipMap, layout });
-    }
-    return map;
-  }, [audioLayouts, audioTracks]);
-
-  const findAudioClipAtTimeInTrack = useCallback(
-    (trackId: string, timeSeconds: number): { clip: any; layout: any } | null => {
-      const info = audioTrackById.get(trackId);
-      if (!info) return null;
-      const { clipMap, layout } = info;
-      // Binary search for the clip containing timeSeconds (layout is sorted by start)
-      let lo = 0, hi = layout.length - 1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        const l = layout[mid];
-        if (timeSeconds < l.start) {
-          hi = mid - 1;
-        } else if (timeSeconds >= l.end) {
-          lo = mid + 1;
-        } else {
-          const clip = clipMap.get(l.id);
-          if (clip) return { clip, layout: l };
-          return null;
-        }
-      }
-      return null;
+  const updateVideoMute = useCallback(
+    (videoClip: TimelineClip | null) => {
+      const video = videoRef.current;
+      if (!video) return;
+      video.muted = dissolveActive || shouldCompositeNow || isDissolveCompositing
+        || !!(videoClip && hasLinkedTimelineAudio(videoClip, audioTracks));
     },
-    [audioTrackById]
-  );
-
-  const updateVideoMuteForTime = useCallback(
-    (timeSeconds: number, videoClip: any | null) => {
-      const v = videoRef.current;
-      if (!v) return;
-
-      if (dissolveActive || shouldCompositeNow || isDissolveCompositing) {
-        v.muted = true;
-        return;
-      }
-
-      const groupId = typeof videoClip?.groupId === "string" ? (videoClip.groupId as string) : null;
-      if (!videoClip || !videoClip.sourceUrl) {
-        v.muted = false;
-        return;
-      }
-
-      let shouldMute = false;
-      for (const t of audioTracks) {
-        const found = findAudioClipAtTimeInTrack(t.id, timeSeconds);
-        if (!found) continue;
-        if (groupId && found.clip?.groupId === groupId) {
-          shouldMute = true;
-          break;
-        }
-        if (!groupId && found.clip?.sourceType === "shot" && found.clip?.sourceUrl === videoClip.sourceUrl) {
-          shouldMute = true;
-          break;
-        }
-      }
-
-      v.muted = shouldMute;
-    },
-    [audioTracks, dissolveActive, findAudioClipAtTimeInTrack, isDissolveCompositing, shouldCompositeNow]
+    [audioTracks, dissolveActive, isDissolveCompositing, shouldCompositeNow]
   );
 
   const syncDissolveAudio = useCallback(
@@ -1398,99 +1316,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     [isPlayingSequence]
   );
 
-  const syncAudioTrackAtTime = useCallback(
-    async (trackId: string, timeSeconds: number) => {
-      const a = audioRefs.current[trackId];
-      if (!a) return;
-
-      const trackVolume = audioTracks.find((t) => t.id === trackId)?.volume;
-      a.volume = typeof trackVolume === "number" ? Math.max(0, Math.min(1, trackVolume)) : 1;
-
-      const found = findAudioClipAtTimeInTrack(trackId, timeSeconds);
-      if (!found) {
-        a.pause();
-        playingAudioClipIdByTrackRef.current[trackId] = null;
-        return;
-      }
-
-      if (dissolveActive || shouldCompositeNow || isDissolveCompositing) {
-        const gid = found.clip?.groupId;
-        const prevGid = prevOverlay?.groupId ?? null;
-        const nextGid = nextOverlay?.groupId ?? null;
-        const isLinked =
-          (typeof gid === "string" && ((prevGid && gid === prevGid) || (nextGid && gid === nextGid))) ||
-          (!gid && ((prevOverlay?.src && found.clip?.sourceUrl === prevOverlay.src) || (nextOverlay?.src && found.clip?.sourceUrl === nextOverlay.src)));
-        if (isLinked) {
-          a.pause();
-          playingAudioClipIdByTrackRef.current[trackId] = null;
-          return;
-        }
-      }
-
-      const { clip, layout } = found;
-      const offsetInClip = timeSeconds - layout.start;
-      const audioStartTime = clip.trimInSeconds + offsetInClip;
-
-      const currentlyPlayingClipId = playingAudioClipIdByTrackRef.current[trackId] ?? null;
-      if (currentlyPlayingClipId === clip.id && !a.paused) {
-        return;
-      }
-
-      try {
-        a.pause();
-
-        if (a.src !== clip.sourceUrl) {
-          a.src = clip.sourceUrl;
-          a.load();
-          if (a.readyState < 1) {
-            await new Promise<void>((resolve, reject) => {
-              const timeout = setTimeout(() => reject(new Error("Audio load timeout")), 5000);
-              a.addEventListener(
-                "loadedmetadata",
-                () => {
-                  clearTimeout(timeout);
-                  resolve();
-                },
-                { once: true }
-              );
-              a.addEventListener(
-                "error",
-                () => {
-                  clearTimeout(timeout);
-                  reject(new Error("Audio load error"));
-                },
-                { once: true }
-              );
-            });
-          }
-        }
-
-        a.currentTime = Math.max(0, audioStartTime);
-        await a.play();
-        playingAudioClipIdByTrackRef.current[trackId] = clip.id;
-
-        // Keep legacy state in sync for UI/debug (active track only)
-        if (trackId === a1?.id) {
-          const idx = a1?.clips.findIndex((c) => c.id === clip.id) ?? -1;
-          playingAudioIndexRef.current = idx >= 0 ? idx : null;
-        }
-      } catch (e: unknown) {
-        if (e instanceof Error && e.name === "AbortError") return;
-        playingAudioClipIdByTrackRef.current[trackId] = null;
-        if (trackId === a1?.id) {
-          playingAudioIndexRef.current = null;
-        }
-      }
-    },
-    [a1?.clips, a1?.id, audioTracks, dissolveActive, findAudioClipAtTimeInTrack, isDissolveCompositing, nextOverlay?.groupId, nextOverlay?.src, prevOverlay?.groupId, prevOverlay?.src, shouldCompositeNow]
-  );
-
-  const syncAllAudioAtTime = useCallback(
-    async (timeSeconds: number) => {
-      await Promise.all(audioTracks.map((t) => syncAudioTrackAtTime(t.id, timeSeconds)));
-    },
-    [audioTracks, syncAudioTrackAtTime]
-  );
+  const syncAllAudioAtTime = useCallback((timeSeconds: number) => {
+    syncTimelineAudio(activeTimelineAudioRef.current, playbackAudioTracksRef.current, timeSeconds);
+  }, []);
 
   const clearPreview = useCallback(() => {
     stopPlayback();
@@ -1716,9 +1544,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       setSelectedClipId(clipId);
       const clip = v1?.clips.find((c) => c.id === clipId);
       if (!clip) return;
+      stopPlayback();
 
       if (clip.sourceType === "asset_image") {
-        stopPlayback();
         setPreviewMode("image");
         setPreviewImageUrl(clip.sourceUrl);
         const layout = videoLayout.find((l) => l.id === clipId);
@@ -1802,10 +1630,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
             : layout?.start ?? 0;
         if (layout) setPlayheadSeconds(startTimelineSeconds);
 
-        const durationSeconds =
-          typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > clip.trimInSeconds
-            ? clip.trimOutSeconds - clip.trimInSeconds
-            : defaultClipSeconds;
+        const durationSeconds = layout?.duration ?? defaultClipSeconds;
 
         const elapsedOffsetSeconds = layout ? Math.max(0, startTimelineSeconds - layout.start) : 0;
         const startedAt = performance.now() - elapsedOffsetSeconds * 1000;
@@ -1814,9 +1639,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         void syncAllAudioAtTime(startTimelineSeconds);
 
         // Calculate timeline end once
-        const lastVideoEnd = videoLayout.length ? videoLayout[videoLayout.length - 1].end : 0;
-        const lastAudioEnd = audioLayout.length ? audioLayout[audioLayout.length - 1].end : 0;
-        const timelineEnd = Math.max(lastVideoEnd, lastAudioEnd);
+        const timelineEnd = contentEnd;
         
         const tick = () => {
           const now = performance.now();
@@ -1956,18 +1779,18 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
             // ignore
           }
         }
+        updateVideoMute(clip);
         await videoRef.current.play();
         setIsPlayingSequence(true);
         
         void syncAllAudioAtTime(startTimelineSeconds);
-        updateVideoMuteForTime(startTimelineSeconds, clip as any);
       } catch (e) {
         console.error("[Timeline] Playback error:", e);
         setPlaybackError(e instanceof Error ? e.message : "Playback failed");
         setIsPlayingSequence(false);
       }
     },
-    [defaultClipSeconds, stopPlayback, syncAllAudioAtTime, updateVideoMuteForTime, v1?.clips, videoLayout]
+    [contentEnd, defaultClipSeconds, stopPlayback, syncAllAudioAtTime, updateVideoMute, v1?.clips, videoLayout]
   );
 
   const startAudioOnlyFromTime = useCallback(
@@ -1988,17 +1811,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
       const startedAt = performance.now();
       const startT = startSeconds;
-      const timelineEnd = totalSeconds;
+      const timelineEnd = contentEnd;
 
       void syncAllAudioAtTime(startT);
-      updateVideoMuteForTime(startT, null);
 
       const tick = () => {
         const elapsed = (performance.now() - startedAt) / 1000;
         const nextT = startT + elapsed;
         setPlayheadSeconds(nextT);
         void syncAllAudioAtTime(nextT);
-        updateVideoMuteForTime(nextT, null);
         if (nextT >= timelineEnd) {
           imagePlaybackTimerRef.current = null;
           stopPlayback();
@@ -2008,16 +1829,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       };
       imagePlaybackTimerRef.current = requestAnimationFrame(tick);
     },
-    [stopPlayback, syncAllAudioAtTime, totalSeconds, updateVideoMuteForTime]
+    [contentEnd, stopPlayback, syncAllAudioAtTime]
   );
 
   const togglePlaySequence = useCallback(async () => {
-    if (!v1 || v1.clips.length === 0) return;
-
     if (isPlayingSequence) {
       stopPlayback();
       return;
     }
+    if (!contentEnd) return;
 
     const t = playheadSeconds;
     const idxAtTime = videoLayout.findIndex((l) => t >= l.start && t < l.end);
@@ -2034,12 +1854,37 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     }
 
     // No more video clips: still allow audio-only playback from cursor.
-    startAudioOnlyFromTime(t);
-  }, [isPlayingSequence, playheadSeconds, startAudioOnlyFromTime, startPlaybackFromIndex, stopPlayback, v1, videoLayout]);
+    startAudioOnlyFromTime(t < contentEnd ? t : 0);
+  }, [contentEnd, isPlayingSequence, playheadSeconds, startAudioOnlyFromTime, startPlaybackFromIndex, stopPlayback, videoLayout]);
 
   useEffect(() => {
     togglePlaySequenceRef.current = togglePlaySequence;
   }, [togglePlaySequence]);
+
+  const videoTimeOnTimeline = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || playingIndex === null) return playheadSecondsRef.current;
+    const clip = v1?.clips[playingIndex];
+    const layout = videoLayout[playingIndex];
+    if (!clip || !layout) return playheadSecondsRef.current;
+    // Compensate for the overlap offset used by the picture dissolve preview.
+    return Math.max(layout.start, Math.min(
+      layout.end,
+      layout.start + video.currentTime - clip.trimInSeconds - playbackOffsetRef.current,
+    ));
+  }, [playingIndex, v1?.clips, videoLayout]);
+
+  useEffect(() => {
+    if (!isPlayingSequence || playingIndex === null || previewMode !== "video") return;
+    // Native timeupdate events are too sparse for a short audio fade.
+    let frame = requestAnimationFrame(function tick() {
+      if (videoRef.current && !videoRef.current.paused) {
+        syncAllAudioAtTime(videoTimeOnTimeline());
+      }
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isPlayingSequence, playingIndex, previewMode, syncAllAudioAtTime, videoTimeOnTimeline]);
 
   const handleTimeUpdate = useCallback(() => {
     if (!videoRef.current || playingIndex === null || !isPlayingSequence) return;
@@ -2047,18 +1892,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     const clip = v1?.clips[playingIndex];
     if (!clip) return;
 
-    const layout = videoLayout[playingIndex];
-    let currentTimelineTime = playheadSecondsRef.current;
-    if (layout) {
-      const local = Math.max(0, videoRef.current.currentTime - clip.trimInSeconds);
-      // Subtract the dissolve offset so the playhead tracks the timeline
-      // position, not the base video's internal position.  The base video
-      // may be seekOffset seconds ahead of the timeline (overlap model).
-      currentTimelineTime = Math.min(layout.end, layout.start + local - playbackOffsetRef.current);
-      setPlayheadSeconds(currentTimelineTime);
-    }
-
-    updateVideoMuteForTime(currentTimelineTime, clip as any);
+    const currentTimelineTime = videoTimeOnTimeline();
+    setPlayheadSeconds(currentTimelineTime);
+    updateVideoMute(clip);
 
     void syncAllAudioAtTime(currentTimelineTime);
 
@@ -2066,39 +1902,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     if (typeof trimOut === "number" && videoRef.current.currentTime >= trimOut) {
       const nextIndex = playingIndex + 1;
       
-      // Calculate the end of the entire timeline
-      const lastVideoEnd = videoLayout.length ? videoLayout[videoLayout.length - 1].end : 0;
-      const lastAudioEnd = audioLayout.length ? audioLayout[audioLayout.length - 1].end : 0;
-      const timelineEnd = Math.max(lastVideoEnd, lastAudioEnd);
-      
       if (nextIndex >= (v1?.clips.length || 0)) {
-        // Video track ended, but check if we haven't reached the end of the timeline
-        if (currentTimelineTime < timelineEnd) {
-          // Continue playback for audio - switch to audio-only playback mode
-          videoRef.current.pause();
-          setPlayingIndex(null);
-          
-          // Start audio-only playback timer
-          const audioOnlyStartTime = performance.now();
-          const audioOnlyStartSeconds = currentTimelineTime;
-          
-          const audioTick = () => {
-            const elapsed = (performance.now() - audioOnlyStartTime) / 1000;
-            const nextT = audioOnlyStartSeconds + elapsed;
-            setPlayheadSeconds(nextT);
-            
-            void syncAllAudioAtTime(nextT);
-            updateVideoMuteForTime(nextT, null);
-
-            // Check if we've reached the end of the timeline
-            if (nextT >= timelineEnd) {
-              imagePlaybackTimerRef.current = null;
-              stopPlayback();
-              return; // Don't re-schedule
-            }
-            imagePlaybackTimerRef.current = requestAnimationFrame(audioTick);
-          };
-          imagePlaybackTimerRef.current = requestAnimationFrame(audioTick);
+        if (currentTimelineTime < contentEnd) {
+          startAudioOnlyFromTime(currentTimelineTime);
           return;
         }
         if (loopPlayback && v1 && v1.clips.length > 0) {
@@ -2121,7 +1927,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           : 0;
       void startPlaybackFromIndex(nextIndex, undefined, dissolveOffset > 0 ? dissolveOffset : undefined);
     }
-  }, [audioLayout, isPlayingSequence, loopPlayback, playingIndex, startPlaybackFromIndex, stopPlayback, syncAllAudioAtTime, updateVideoMuteForTime, v1, v1?.clips, v1?.clips.length, videoLayout]);
+  }, [contentEnd, isPlayingSequence, loopPlayback, playingIndex, startAudioOnlyFromTime, startPlaybackFromIndex, stopPlayback, syncAllAudioAtTime, updateVideoMute, v1, videoTimeOnTimeline]);
 
   // --- Snap-to-grid ---
   const snapTime = useCallback((t: number): number => {
@@ -2275,9 +2081,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         }
       }
 
-      updateVideoMuteForTime(clamped, clip as any);
+      updateVideoMute(clip);
     },
-    [isPlayingSequence, pxPerSecond, setPlaybackError, snapTime, stopPlayback, totalSeconds, updateVideoMuteForTime, v1?.clips, videoLayout]
+    [isPlayingSequence, pxPerSecond, setPlaybackError, snapTime, stopPlayback, totalSeconds, updateVideoMute, v1?.clips, videoLayout]
   );
 
   useEffect(() => {
@@ -2574,15 +2380,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     const enabled =
       previewMode === "video" &&
       (dissolveActive || shouldCompositeNow || isDissolveCompositing) &&
-      !!prevOverlay?.active;
+      !!prevOverlay?.active && prevOverlay.useEmbeddedAudio;
 
     void syncDissolveAudio(
       a,
       lastDissolvePrevAudioSrcRef,
       prevOverlay
         ? {
-            src: (prevOverlay as any).audioSrc ?? prevOverlay.src,
-            timeSeconds: (prevOverlay as any).audioTimeSeconds ?? prevOverlay.timeSeconds,
+            src: prevOverlay.src,
+            timeSeconds: prevOverlay.timeSeconds,
             volume: prevOverlay.opacity,
           }
         : null,
@@ -2596,15 +2402,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     const enabled =
       previewMode === "video" &&
       (dissolveActive || shouldCompositeNow || isDissolveCompositing) &&
-      !!nextOverlay?.active;
+      !!nextOverlay?.active && nextOverlay.useEmbeddedAudio;
 
     void syncDissolveAudio(
       a,
       lastDissolveNextAudioSrcRef,
       nextOverlay
         ? {
-            src: (nextOverlay as any).audioSrc ?? nextOverlay.src,
-            timeSeconds: (nextOverlay as any).audioTimeSeconds ?? nextOverlay.timeSeconds,
+            src: nextOverlay.src,
+            timeSeconds: nextOverlay.timeSeconds,
             volume: nextOverlay.opacity,
           }
         : null,
@@ -3007,7 +2813,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                     if (!isPlayingSequence || playingIndex === null) return;
                     const nextIndex = playingIndex + 1;
                     if (nextIndex >= (v1?.clips.length || 0)) {
-                      stopPlayback();
+                      const time = videoTimeOnTimeline();
+                      if (time < contentEnd) startAudioOnlyFromTime(time);
+                      else stopPlayback();
                       return;
                     }
                     // Pass dissolve offset if there's a dissolve at this cut
@@ -3111,7 +2919,7 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                     <button
                       className="inline-flex items-center justify-center h-10 w-10 rounded-full bg-studio-accent text-white hover:bg-studio-accent/90 transition-all disabled:opacity-30 disabled:hover:bg-studio-accent shadow-md shadow-studio-accent/20"
                       onClick={togglePlaySequence}
-                      disabled={!v1 || v1.clips.length === 0}
+                      disabled={!contentEnd && !isPlayingSequence}
                       title={isPlayingSequence ? "Pause (Space)" : "Play (Space)"}
                     >
                       {isPlayingSequence ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
@@ -4479,9 +4287,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                     // 24px marker bar + 64px V1 + 64px per audio track
                     const top = 24 + 64 + (64 * trackIdx);
                     const isActive = track.trackId === a1?.id;
-                    const clips = audioTracks.find((t) => t.id === track.trackId)?.clips ?? [];
-                    const trackVolume =
-                      audioTracks.find((t) => t.id === track.trackId)?.volume;
+                    const settings = audioTracks[trackIdx];
+                    const clips = settings?.clips ?? [];
+                    const trackVolume = settings?.volume;
                     const volumeValue =
                       typeof trackVolume === "number" ? trackVolume : 1;
                     const isHoverTarget =
@@ -4584,9 +4392,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                               <Headphones className="w-2.5 h-2.5" />
                             </button>
                             <button
-                              className={"transition-opacity " + (mutedTrackIds.includes(track.trackId) ? "opacity-100 text-red-400" : "opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400")}
-                              onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); toggleTrackMute(track.trackId); }}
-                              title={mutedTrackIds.includes(track.trackId) ? "Unmute track" : "Mute track"}
+                              className={"transition-opacity " + (settings?.muted ? "opacity-100 text-red-400" : "opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400")}
+                              onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); pushUndoSnapshot(); toggleTrackMute(track.trackId); }}
+                              title={settings?.muted ? "Unmute track" : "Mute track"}
                             >
                               <VolumeX className="w-2.5 h-2.5" />
                             </button>
@@ -4913,21 +4721,8 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           </div>
         </div>
       </div>
-      {/* Hidden audio elements for timeline audio track playback (one per track) */}
+      {/* Embedded-audio fallback for clips without an explicit audio track */}
       <div style={{ display: "none" }}>
-        {audioTracks.map((t) => {
-          const isMuted = mutedTrackIds.includes(t.id) || (soloTrackIds.length > 0 && !soloTrackIds.includes(t.id));
-          return (
-            <audio
-              key={t.id}
-              muted={isMuted}
-              ref={(el) => {
-                audioRefs.current[t.id] = el;
-              }}
-            />
-          );
-        })}
-
         <audio
           ref={dissolvePrevAudioRef}
           preload="auto"
