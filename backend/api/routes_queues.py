@@ -567,6 +567,12 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
         )
         return await routes_shots.generate_shot_frame(request)
 
+    camera_movement = shot.get("camera_movement")
+    if isinstance(camera_movement, dict):
+        camera_movement = {
+            **camera_movement,
+            "duration_seconds": state.get("durationSeconds", 5),
+        }
     request = ShotVideoGenerateRequest(
         project_id=state["projectId"],
         shot_id=shot["id"],
@@ -577,6 +583,7 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
         resolution=state.get("resolution", "native"),
         first_frame_path=shot.get("frame_image_path"),
         aspect_ratio="16:9",
+        camera_movement=camera_movement,
         skip_continuity=False,
     )
     return await routes_shots.generate_shot_video(request)

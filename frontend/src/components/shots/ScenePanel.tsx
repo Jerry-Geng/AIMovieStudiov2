@@ -53,6 +53,35 @@ const SCREENPLAY_SHOT_TYPES = [
   { value: "two_shot", label: "Two shot" },
 ];
 
+const SCREENPLAY_CAMERA_MOVEMENTS = [
+  { value: "static", label: "Static" },
+  { value: "dolly_in", label: "Dolly in" },
+  { value: "dolly_out", label: "Dolly out" },
+  { value: "pan_left", label: "Pan left" },
+  { value: "pan_right", label: "Pan right" },
+  { value: "tilt_up", label: "Tilt up" },
+  { value: "tilt_down", label: "Tilt down" },
+  { value: "crane_up", label: "Crane up" },
+  { value: "crane_down", label: "Crane down" },
+  { value: "orbit_left", label: "Orbit left" },
+  { value: "orbit_right", label: "Orbit right" },
+  { value: "handheld", label: "Handheld" },
+  { value: "zoom_in", label: "Zoom in" },
+  { value: "zoom_out", label: "Zoom out" },
+  { value: "dolly_zoom", label: "Dolly zoom" },
+  { value: "truck_left", label: "Truck left" },
+  { value: "truck_right", label: "Truck right" },
+  { value: "pedestal_up", label: "Pedestal up" },
+  { value: "pedestal_down", label: "Pedestal down" },
+  { value: "arc_left", label: "Arc left" },
+  { value: "arc_right", label: "Arc right" },
+  { value: "shake", label: "Shake" },
+  { value: "roll", label: "Roll" },
+];
+
+const screenplayCameraMovementLabel = (preset: string) =>
+  SCREENPLAY_CAMERA_MOVEMENTS.find((movement) => movement.value === preset)?.label ?? preset.replace(/_/g, " ");
+
 const normalizeAssetName = (name: string) =>
   name.trim().split(" ").filter(Boolean).join(" ").toLowerCase();
 
@@ -221,6 +250,27 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     ));
   };
 
+  const handleBreakdownCameraMovementChange = (index: number, preset: string) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex !== index
+        ? item
+        : {
+            ...item,
+            camera_movement: preset
+              ? { preset, intensity: item.camera_movement?.intensity ?? 1 }
+              : null,
+          }
+    ));
+  };
+
+  const handleBreakdownCameraIntensityChange = (index: number, intensity: number) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex !== index || !item.camera_movement
+        ? item
+        : { ...item, camera_movement: { ...item.camera_movement, intensity } }
+    ));
+  };
+
   const handleCloseBreakdown = () => {
     if (savingBreakdown) return;
     setEnlargedBreakdown(null);
@@ -335,7 +385,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
       try {
         const newShot = await createShot(
-          projectId, name, description, scene.id, shotType, false, roleAssets, index
+          projectId, name, description, scene.id, shotType, false, roleAssets, index,
+          item.camera_movement ?? undefined
         );
         existingShotsByBreakdownIndex.set(index, newShot);
         created += 1;
@@ -914,6 +965,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                 ? `${b.character}\n(${b.parenthetical})\n${b.text}`
                                 : `${b.character}\n${b.text}`
                             ),
+                            bd.camera_movement ? "Camera movement: " + screenplayCameraMovementLabel(bd.camera_movement.preset) + " (" + bd.camera_movement.intensity.toFixed(1) + "x)" : "",
                             bd.visual_direction ? "Visual direction: " + bd.visual_direction : "",
                             bd.transition,
                           ].filter(Boolean).join("\n\n") || bd.description || bd.name;
@@ -961,6 +1013,12 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                               {/* Transition — uppercase, right-aligned */}
                               {bd.transition && (
                                 <p className="text-[10px] font-bold text-studio-text uppercase tracking-wide text-right mt-1.5">{bd.transition}</p>
+                              )}
+                              {bd.camera_movement && (
+                                <p className="text-[10px] text-studio-accent/90 leading-relaxed mt-1.5">
+                                  <span>Camera movement:</span> {screenplayCameraMovementLabel(bd.camera_movement.preset)}
+                                  {" · "}{bd.camera_movement.intensity.toFixed(1)}×
+                                </p>
                               )}
                               {bd.visual_direction && (
                                 <p className="text-[10px] text-studio-accent/90 leading-relaxed mt-1.5"><span>Visual direction:</span> {bd.visual_direction}</p>
@@ -1026,7 +1084,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                 {isEditingBreakdown ? (
                   <>
                     <p className="text-xs text-studio-muted leading-relaxed">
-                      Preserve the original action and dialogue. Name, type, and visual direction changes sync to linked draft shots only where those fields have not been manually edited.
+                      Preserve the original action and dialogue. Name, type, visual direction, and camera movement changes sync to linked draft shots only where those fields have not been manually edited.
                     </p>
                     {breakdownError && <p role="alert" className="text-xs text-red-400">{breakdownError}</p>}
                     <div className="space-y-4">
@@ -1049,6 +1107,31 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                 {SCREENPLAY_SHOT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
                               </select>
                             </label>
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Camera movement</span>
+                              <select value={bd.camera_movement?.preset ?? ""}
+                                onChange={(e) => handleBreakdownCameraMovementChange(bdIdx, e.target.value)}
+                                disabled={savingBreakdown}
+                                className="w-full rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent disabled:opacity-60">
+                                <option value="">Use model default</option>
+                                {SCREENPLAY_CAMERA_MOVEMENTS.map((movement) => (
+                                  <option key={movement.value} value={movement.value}>{movement.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                            {bd.camera_movement && (
+                              <label className="block space-y-1">
+                                <span className="flex items-center justify-between text-xs text-studio-muted">
+                                  <span>Movement intensity</span>
+                                  <span>{bd.camera_movement.intensity.toFixed(1)}×</span>
+                                </span>
+                                <input type="range" min="0.1" max="3" step="0.1"
+                                  value={bd.camera_movement.intensity}
+                                  onChange={(e) => handleBreakdownCameraIntensityChange(bdIdx, Number(e.target.value))}
+                                  disabled={savingBreakdown}
+                                  className="w-full accent-studio-accent disabled:opacity-60" />
+                              </label>
+                            )}
                             <label className="block space-y-1">
                               <span className="text-xs text-studio-muted">Visual direction</span>
                               <textarea value={bd.visual_direction ?? ""} onChange={(e) => handleBreakdownFieldChange(bdIdx, "visual_direction", e.target.value)}
@@ -1085,6 +1168,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                       const copyText = [
                         bd.action,
                         ...blocks.map((b) => b.parenthetical ? b.character + "\n(" + b.parenthetical + ")\n" + b.text : b.character + "\n" + b.text),
+                        bd.camera_movement ? "Camera movement: " + screenplayCameraMovementLabel(bd.camera_movement.preset) + " (" + bd.camera_movement.intensity.toFixed(1) + "x)" : "",
                         bd.visual_direction ? "Visual direction: " + bd.visual_direction : "",
                         bd.transition,
                       ].filter(Boolean).join("\n\n") || bd.description || bd.name;
@@ -1111,6 +1195,12 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                             ))}</div>
                           ) : bd.dialogue && <p className="text-sm text-studio-text/80 leading-relaxed whitespace-pre-line">{bd.dialogue}</p>}
                           {bd.transition && <p className="text-sm font-bold text-studio-text uppercase tracking-wide text-right mt-3">{bd.transition}</p>}
+                          {bd.camera_movement && (
+                            <p className="text-sm text-studio-accent/90 leading-relaxed mt-3">
+                              <span>Camera movement:</span> {screenplayCameraMovementLabel(bd.camera_movement.preset)}
+                              {" · "}{bd.camera_movement.intensity.toFixed(1)}×
+                            </p>
+                          )}
                           {bd.visual_direction && <p className="text-sm text-studio-accent/90 leading-relaxed mt-3"><span>Visual direction:</span> {bd.visual_direction}</p>}
                         </div>
                       );

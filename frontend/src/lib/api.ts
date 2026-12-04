@@ -332,6 +332,7 @@ export interface SceneScriptBreakdownShot {
   dialogue_blocks?: { character: string; parenthetical: string | null; text: string }[];
   transition: string | null;
   visual_direction?: string;
+  camera_movement?: { preset: string; intensity: number } | null;
 }
 
 export interface SceneResponse {
@@ -805,7 +806,7 @@ export async function fetchShots(projectId: string, sceneId?: string): Promise<S
   return resp.json();
 }
 
-export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[], scriptBreakdownIndex?: number): Promise<ShotResponse> {
+export async function createShot(projectId: string, name: string, description: string, sceneId?: string, shotType?: string, hidden?: boolean, assets?: ShotAssetRef[], scriptBreakdownIndex?: number, cameraMovement?: { preset: string; intensity?: number } | null): Promise<ShotResponse> {
   const resp = await fetch(`${API_BASE}/shots/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -818,6 +819,7 @@ export async function createShot(projectId: string, name: string, description: s
       hidden: hidden || false,
       assets: assets ?? [],
       ...(scriptBreakdownIndex !== undefined ? { script_breakdown_index: scriptBreakdownIndex } : {}),
+      ...(cameraMovement !== undefined ? { camera_movement: cameraMovement } : {}),
     }),
   });
   if (!resp.ok) {

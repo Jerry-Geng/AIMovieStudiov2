@@ -113,6 +113,7 @@ class ShotCreateRequest(BaseModel):
     description: str = ""
     notes: Optional[str] = None
     script_breakdown_index: Optional[int] = Field(default=None, ge=0, description="Scene-local source index for an imported screenplay shot")
+    camera_movement: Optional[CameraMovement] = None
     assets: List[ShotAssetRef] = Field(default_factory=list)
     hidden: bool = Field(default=False, description="Hidden from storyboard (scratch/freestyle shots)")
 

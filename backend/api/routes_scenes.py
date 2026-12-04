@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from core.schemas.scene import Scene, SceneCreateRequest, SceneAssetRef
 from core.schemas.shot import ShotType
+from core.schemas.camera import CameraMovement
 from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
 
 router = APIRouter()
@@ -120,7 +121,18 @@ def _script_breakdown_shot_fields(item: dict, index: int) -> dict:
     valid_shot_types = {value.value for value in ShotType}
     if shot_type not in valid_shot_types:
         shot_type = ShotType.MEDIUM.value
-    return {"name": name, "shot_type": shot_type, "description": description}
+    camera_movement = None
+    if isinstance(item.get("camera_movement"), dict):
+        try:
+            camera_movement = CameraMovement.model_validate(item["camera_movement"]).model_dump(mode="json")
+        except Exception:
+            camera_movement = None
+    return {
+        "name": name,
+        "shot_type": shot_type,
+        "description": description,
+        "camera_movement": camera_movement,
+    }
 
 
 def _load_assets(project_id: str) -> List[dict]:
@@ -245,7 +257,7 @@ async def update_scene_script_breakdown(
             new_fields = _script_breakdown_shot_fields(new_breakdown[index], index)
             shot_changed = False
             preserved_override = False
-            for field in ("name", "shot_type", "description"):
+            for field in ("name", "shot_type", "description", "camera_movement"):
                 if old_fields[field] == new_fields[field]:
                     continue
                 if shot.get(field) == old_fields[field]:
