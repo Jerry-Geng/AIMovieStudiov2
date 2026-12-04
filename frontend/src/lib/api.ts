@@ -337,6 +337,14 @@ export interface SceneScriptBreakdownShot {
   duration_seconds?: number | null;
   character_asset_ids?: string[];
   prop_asset_ids?: string[];
+  imported_source?: {
+    action?: string;
+    action_lines?: string[];
+    dialogue?: string;
+    dialogue_blocks?: { character: string; parenthetical: string | null; text: string }[];
+    transition?: string | null;
+    description?: string;
+  };
 }
 
 export interface SceneResponse {

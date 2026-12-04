@@ -208,13 +208,116 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     ));
   };
 
+  const importedTextSnapshot = (item: SceneScriptBreakdownShot) =>
+    item.imported_source ?? {
+      action: item.action,
+      action_lines: item.action_lines ? [...item.action_lines] : undefined,
+      dialogue: item.dialogue,
+      dialogue_blocks: item.dialogue_blocks?.map((block) => ({ ...block })),
+      transition: item.transition,
+      description: item.description,
+    };
+
+  const handleBreakdownActionChange = (index: number, value: string) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index
+        ? {
+            ...item,
+            imported_source: importedTextSnapshot(item),
+            action: value,
+            action_lines: value ? value.split(/\r?\n/) : [],
+            description: "",
+          }
+        : item
+    ));
+  };
+
+  const handleBreakdownDialogueBlockChange = (
+    index: number,
+    blockIndex: number,
+    field: "parenthetical" | "text",
+    value: string,
+  ) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) => {
+      if (itemIndex !== index) return item;
+      const blocks = [...(item.dialogue_blocks ?? [])];
+      const block = blocks[blockIndex];
+      if (!block) return item;
+      blocks[blockIndex] = field === "parenthetical"
+        ? { ...block, parenthetical: value || null }
+        : { ...block, text: value };
+      return {
+        ...item,
+        imported_source: importedTextSnapshot(item),
+        dialogue_blocks: blocks,
+        dialogue: blocks
+          .filter((entry) => entry.text.trim() || entry.parenthetical?.trim())
+          .map((entry) =>
+            entry.parenthetical
+              ? entry.character + "\n(" + entry.parenthetical + ")\n" + entry.text
+              : entry.character + "\n" + entry.text
+          ).join("\n\n"),
+        description: "",
+      };
+    }));
+  };
+
+  const handleBreakdownPlainDialogueChange = (index: number, value: string) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index
+        ? {
+            ...item,
+            imported_source: importedTextSnapshot(item),
+            dialogue: value,
+            dialogue_blocks: [],
+            description: "",
+          }
+        : item
+    ));
+  };
+
+  const handleBreakdownTransitionChange = (index: number, value: string) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index
+        ? {
+            ...item,
+            imported_source: importedTextSnapshot(item),
+            transition: value.trim() ? value : null,
+            description: "",
+          }
+        : item
+    ));
+  };
+
+  const handleRestoreImportedText = (index: number) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) => {
+      if (itemIndex !== index || !item.imported_source) return item;
+      const source = item.imported_source;
+      return {
+        ...item,
+        action: source.action ?? "",
+        action_lines: [...(source.action_lines ?? [])],
+        dialogue: source.dialogue ?? "",
+        dialogue_blocks: source.dialogue_blocks?.map((block) => ({ ...block })) ?? [],
+        transition: source.transition ?? null,
+        description: source.description ?? "",
+      };
+    }));
+  };
+
   const handleBreakdownFieldChange = (
     index: number,
     field: "name" | "shot_type" | "visual_direction",
     value: string,
   ) => {
     setBreakdownDraft((current) => current.map((item, itemIndex) =>
-      itemIndex === index ? { ...item, [field]: value } : item
+      itemIndex === index
+        ? {
+            ...item,
+            [field]: value,
+            ...(field === "visual_direction" ? { description: "" } : {}),
+          }
+        : item
     ));
   };
 
@@ -309,12 +412,17 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       const action = item.action_lines?.length
         ? item.action_lines.filter(Boolean).join("\n")
         : item.action || "";
-      const dialogueBlocks = (item.dialogue_blocks ?? []).map((block) =>
-        block.parenthetical
-          ? block.character + "\n(" + block.parenthetical + ")\n" + block.text
-          : block.character + "\n" + block.text
-      );
-      const dialogue = dialogueBlocks.length > 0 ? dialogueBlocks.join("\n\n") : item.dialogue || "";
+      const rawDialogueBlocks = item.dialogue_blocks ?? [];
+      const dialogueBlocks = rawDialogueBlocks
+        .filter((block) => block.text.trim() || block.parenthetical?.trim())
+        .map((block) =>
+          block.parenthetical
+            ? block.character + "\n(" + block.parenthetical + ")\n" + block.text
+            : block.character + "\n" + block.text
+        );
+      const dialogue = rawDialogueBlocks.length > 0
+        ? dialogueBlocks.join("\n\n")
+        : item.dialogue || "";
       const visualDirection = item.visual_direction?.trim() || "";
       const description = [
         action,
@@ -1058,7 +1166,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                 {isEditingBreakdown ? (
                   <>
                     <p className="text-xs text-studio-muted leading-relaxed">
-                      Preserve the original action and dialogue. Name, type, visual direction, and camera movement changes sync to linked draft shots only where those fields have not been manually edited.
+                      Edit action, dialogue, performance notes, and transitions; imported text remains available below. Plan changes sync only to linked draft fields that still match the previous plan.
                     </p>
                     <p className="text-xs text-studio-muted/80 leading-relaxed">
                       Selected character references are merged into draft shots when you run Add shots; existing shot references are preserved.
@@ -1067,7 +1175,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                     <div className="space-y-4">
                       {breakdownDraft.map((bd, bdIdx) => {
                         const source = scene.script_breakdown![bdIdx];
-                        const blocks = source.dialogue_blocks ?? [];
+                        const originalSource = source.imported_source ?? source;
+                        const blocks = originalSource.dialogue_blocks ?? [];
                         return (
                           <div key={bdIdx} className="rounded-xl bg-studio-bg border border-studio-border p-4 space-y-3">
                             <div className="text-xs font-semibold text-studio-muted">{bdIdx + 1}. {source.name}</div>
@@ -1084,6 +1193,59 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                 {SCREENPLAY_SHOT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
                               </select>
                             </label>
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Action</span>
+                              <textarea value={bd.action_lines?.length ? bd.action_lines.join("\n") : bd.action ?? ""}
+                                onChange={(e) => handleBreakdownActionChange(bdIdx, e.target.value)}
+                                placeholder="Describe action..." rows={4} disabled={savingBreakdown}
+                                className="w-full resize-y rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
+                            </label>
+                            {(bd.dialogue_blocks?.length ?? 0) > 0 ? (
+                              <div className="space-y-2">
+                                <span className="text-xs text-studio-muted">Dialogue</span>
+                                {bd.dialogue_blocks!.map((block, blockIndex) => (
+                                  <div key={blockIndex} className="rounded-lg border border-studio-border/70 bg-studio-panel/40 p-3 space-y-2">
+                                    <div className="text-xs font-semibold text-studio-text">{block.character}</div>
+                                    <label className="block space-y-1">
+                                      <span className="text-[10px] text-studio-muted">Parenthetical</span>
+                                      <input value={block.parenthetical ?? ""}
+                                        onChange={(e) => handleBreakdownDialogueBlockChange(bdIdx, blockIndex, "parenthetical", e.target.value)}
+                                        placeholder="Stage direction or delivery note..." disabled={savingBreakdown}
+                                        className="w-full rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-xs text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
+                                    </label>
+                                    <label className="block space-y-1">
+                                      <span className="text-[10px] text-studio-muted">Dialogue text</span>
+                                      <textarea value={block.text}
+                                        onChange={(e) => handleBreakdownDialogueBlockChange(bdIdx, blockIndex, "text", e.target.value)}
+                                        rows={2} disabled={savingBreakdown}
+                                        className="w-full resize-y rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-xs text-studio-text outline-none focus:border-studio-accent disabled:opacity-60" />
+                                    </label>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <label className="block space-y-1">
+                                <span className="text-xs text-studio-muted">Dialogue</span>
+                                <textarea value={bd.dialogue ?? ""}
+                                  onChange={(e) => handleBreakdownPlainDialogueChange(bdIdx, e.target.value)}
+                                  placeholder="Dialogue text..." rows={3} disabled={savingBreakdown}
+                                  className="w-full resize-y rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
+                              </label>
+                            )}
+                            <label className="block space-y-1">
+                              <span className="text-xs text-studio-muted">Transition</span>
+                              <input value={bd.transition ?? ""}
+                                onChange={(e) => handleBreakdownTransitionChange(bdIdx, e.target.value)}
+                                placeholder="e.g. CUT TO:" disabled={savingBreakdown}
+                                className="w-full rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
+                            </label>
+                            {bd.imported_source && (
+                              <button type="button" onClick={() => handleRestoreImportedText(bdIdx)}
+                                disabled={savingBreakdown}
+                                className="text-[10px] text-studio-muted hover:text-studio-accent disabled:opacity-50">
+                                Restore imported text
+                              </button>
+                            )}
                             <label className="block space-y-1">
                               <span className="text-xs text-studio-muted">Camera movement</span>
                               <select value={bd.camera_movement?.preset ?? ""}
@@ -1192,19 +1354,20 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                 placeholder="Describe framing, camera intent, or performance direction..." rows={3} disabled={savingBreakdown}
                                 className="w-full resize-y rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-sm text-studio-text outline-none focus:border-studio-accent placeholder:text-studio-muted/50 disabled:opacity-60" />
                             </label>
-                            {(source.action || blocks.length > 0 || source.dialogue) && (
+                            {(originalSource.action || blocks.length > 0 || originalSource.dialogue || originalSource.transition) && (
                               <details className="rounded-lg border border-studio-border/70 px-3 py-2">
-                                <summary className="cursor-pointer text-xs text-studio-muted">Original action and dialogue</summary>
+                                <summary className="cursor-pointer text-xs text-studio-muted">Imported screenplay text</summary>
                                 <div className="mt-2 space-y-2 text-xs text-studio-text/80">
-                                  {source.action_lines?.length
-                                    ? <p className="whitespace-pre-line">{source.action_lines.join("\n")}</p>
-                                    : source.action && <p className="whitespace-pre-line">{source.action}</p>}
+                                  {originalSource.action_lines?.length
+                                    ? <p className="whitespace-pre-line">{originalSource.action_lines.join("\n")}</p>
+                                    : originalSource.action && <p className="whitespace-pre-line">{originalSource.action}</p>}
                                   {blocks.map((block, blockIndex) => (
                                     <p key={blockIndex} className="whitespace-pre-line">
                                       <strong>{block.character}</strong>{block.parenthetical ? " (" + block.parenthetical + ")" : ""}<br />{block.text}
                                     </p>
                                   ))}
-                                  {!blocks.length && source.dialogue && <p className="whitespace-pre-line">{source.dialogue}</p>}
+                                  {!blocks.length && originalSource.dialogue && <p className="whitespace-pre-line">{originalSource.dialogue}</p>}
+                                  {originalSource.transition && <p className="font-bold">{originalSource.transition}</p>}
                                 </div>
                               </details>
                             )}

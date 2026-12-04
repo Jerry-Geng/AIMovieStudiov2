@@ -98,8 +98,13 @@ def _script_breakdown_shot_fields(item: dict, index: int) -> dict:
     name = str(item.get("name") or "").strip() or f"Shot {index + 1}"
     action_lines = item.get("action_lines") or []
     action = "\n".join(line for line in action_lines if line) if action_lines else (item.get("action") or "")
-    dialogue_blocks = item.get("dialogue_blocks") or []
-    if dialogue_blocks:
+    raw_dialogue_blocks = item.get("dialogue_blocks") or []
+    dialogue_blocks = [
+        block for block in raw_dialogue_blocks
+        if isinstance(block, dict)
+        and (str(block.get("text") or "").strip() or str(block.get("parenthetical") or "").strip())
+    ]
+    if raw_dialogue_blocks:
         dialogue = "\n\n".join(
             f"{block.get('character', '')}\n({block['parenthetical']})\n{block.get('text', '')}"
             if block.get("parenthetical")
