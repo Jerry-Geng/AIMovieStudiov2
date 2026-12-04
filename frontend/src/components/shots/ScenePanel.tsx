@@ -105,6 +105,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const [editingBreakdownSceneId, setEditingBreakdownSceneId] = useState<string | null>(null);
   const [breakdownDraft, setBreakdownDraft] = useState<SceneScriptBreakdownShot[]>([]);
   const [screenplayCharacterAssets, setScreenplayCharacterAssets] = useState<AssetResponse[]>([]);
+  const [screenplayPropAssets, setScreenplayPropAssets] = useState<AssetResponse[]>([]);
   const [loadingBreakdownAssets, setLoadingBreakdownAssets] = useState(false);
   const [savingBreakdown, setSavingBreakdown] = useState(false);
   const [breakdownError, setBreakdownError] = useState<string | null>(null);
@@ -154,6 +155,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     const sourceBreakdown = scene.script_breakdown ?? [];
     setBreakdownDraft(sourceBreakdown.map((item) => ({ ...item })));
     setScreenplayCharacterAssets([]);
+    setScreenplayPropAssets([]);
     setBreakdownError(null);
     setBreakdownSaveResult(null);
     setEditingBreakdownSceneId(scene.id);
@@ -164,6 +166,9 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       const indexes = indexScreenplayAssets(assets);
       setScreenplayCharacterAssets(
         assets.filter((asset) => asset.type === "character" && !!asset.primary_image)
+      );
+      setScreenplayPropAssets(
+        assets.filter((asset) => asset.type === "prop" && !!asset.primary_image)
       );
       setBreakdownDraft(sourceBreakdown.map((item) => {
         if (Array.isArray(item.character_asset_ids)) {
@@ -186,6 +191,12 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const handleBreakdownCharacterAssetsChange = (index: number, assetIds: string[]) => {
     setBreakdownDraft((current) => current.map((item, itemIndex) =>
       itemIndex === index ? { ...item, character_asset_ids: assetIds } : item
+    ));
+  };
+
+  const handleBreakdownPropAssetsChange = (index: number, assetIds: string[]) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, prop_asset_ids: assetIds } : item
     ));
   };
 
@@ -1143,6 +1154,36 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                               )}
                               <p className="text-[10px] text-studio-muted/70">
                                 Unique dialogue-name matches are selected automatically. Assets with duplicate names need manual selection.
+                              </p>
+                            </div>
+                            <div className="space-y-1.5">
+                              <span className="text-xs text-studio-muted">Prop references</span>
+                              {loadingBreakdownAssets ? (
+                                <p className="text-xs text-studio-muted">Loading prop assets...</p>
+                              ) : screenplayPropAssets.length === 0 ? (
+                                <p className="text-xs text-studio-muted">No prop assets with reference images found.</p>
+                              ) : (
+                                <div className="max-h-36 overflow-y-auto rounded-lg border border-studio-border bg-studio-panel p-2 space-y-1">
+                                  {screenplayPropAssets.map((asset) => {
+                                    const selected = (bd.prop_asset_ids ?? []).includes(asset.id);
+                                    return (
+                                      <label key={asset.id} className="flex items-center gap-2 rounded px-1.5 py-1 text-xs text-studio-text hover:bg-studio-panelHover">
+                                        <input type="checkbox" checked={selected} disabled={savingBreakdown || loadingBreakdownAssets}
+                                          onChange={(e) => {
+                                            const next = new Set(bd.prop_asset_ids ?? []);
+                                            if (e.target.checked) next.add(asset.id);
+                                            else next.delete(asset.id);
+                                            handleBreakdownPropAssetsChange(bdIdx, [...next]);
+                                          }}
+                                          className="accent-studio-accent" />
+                                        <span className="min-w-0 flex-1 truncate">{asset.name}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              <p className="text-[10px] text-studio-muted/70">
+                                Selected props are merged into draft shots when you run Add shots.
                               </p>
                             </div>
                             <label className="block space-y-1">

@@ -151,5 +151,21 @@ export const screenplayAssetRefs = (
       retention: "fully_preserved",
     });
   }
+  const selectedProps = Array.isArray(item.prop_asset_ids)
+    ? item.prop_asset_ids
+        .map((assetId) => indexes.byId.get(assetId))
+        .filter((asset): asset is AssetResponse => !!asset && asset.type === "prop")
+    : [];
+  for (const asset of selectedProps) {
+    if (!asset.primary_image || seen.has(asset.id)) continue;
+    seen.add(asset.id);
+    refs.push({
+      asset_id: asset.id,
+      asset_type: "prop",
+      asset_name: asset.name,
+      image_path: asset.primary_image,
+      retention: "fully_preserved",
+    });
+  }
   return refs;
 };

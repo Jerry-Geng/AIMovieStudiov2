@@ -336,6 +336,7 @@ export interface SceneScriptBreakdownShot {
   camera_movement?: { preset: string; intensity: number } | null;
   duration_seconds?: number | null;
   character_asset_ids?: string[];
+  prop_asset_ids?: string[];
 }
 
 export interface SceneResponse {
