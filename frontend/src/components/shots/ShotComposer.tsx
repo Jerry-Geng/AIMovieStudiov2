@@ -11,6 +11,7 @@ import {
 import { ScenePanel } from "./ScenePanel";
 import { findRecoverableSceneQueue, SceneFrameQueue } from "./SceneFrameQueue";
 import { SceneVideoQueue } from "./SceneVideoQueue";
+import { ProjectBatchQueues } from "./ProjectBatchQueues";
 import { ShotCreatePanel } from "./ShotCreatePanel";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers,
@@ -256,6 +257,8 @@ export function ShotComposer({ projectId }: { projectId: string }) {
               New Shot
             </button>
           </div>
+
+          <ProjectBatchQueues projectId={projectId} scenes={scenes} />
 
           {selectedSceneId && (
             <SceneFrameQueue

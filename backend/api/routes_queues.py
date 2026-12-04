@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import uuid
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +19,7 @@ _ALLOWED_KINDS = {"frame", "video"}
 _ALLOWED_STATUSES = {"running", "paused", "completed", "failed"}
 _ALLOWED_FIELDS = {
     "version", "projectId", "sceneId", "modelId", "durationSeconds", "resolution",
-    "shotIds", "completedShotIds", "failedShots", "activeShotId",
+    "shotIds", "completedShotIds", "failedShots", "activeShotId", "batchId",
     "activeJobId", "activeTakeId", "status", "updatedAt", "runner",
 }
 
@@ -44,6 +45,224 @@ def _queue_key(project_id: str, scene_id: str, kind: str) -> str:
 
 def _queue_path(project_id: str, scene_id: str, kind: str) -> Path:
     return STATE_DIR / f"{_queue_key(project_id, scene_id, kind)}.json"
+
+
+def _project_queue_path(project_id: str, kind: str) -> Path:
+    if kind not in _ALLOWED_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown queue kind")
+    identity = f"{project_id}\0project\0{kind}".encode("utf-8")
+    digest = hashlib.sha256(identity).hexdigest()
+    return STATE_DIR / f"project-{digest}.json"
+
+
+def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
+    _validate_identity(project_id)
+    if kind not in _ALLOWED_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown queue kind")
+    if not isinstance(request, dict):
+        raise HTTPException(status_code=422, detail="Invalid project queue request")
+    model_id = request.get("modelId")
+    if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
+        raise HTTPException(status_code=422, detail="Invalid queue model id")
+
+    scenes = request.get("scenes")
+    if not isinstance(scenes, list) or not scenes or len(scenes) > 500:
+        raise HTTPException(status_code=422, detail="Invalid project queue scene list")
+    normalized_scenes = []
+    seen_scenes = set()
+    seen_shots = set()
+    total_shots = 0
+    for item in scenes:
+        if not isinstance(item, dict) or set(item) - {"sceneId", "shotIds"}:
+            raise HTTPException(status_code=422, detail="Invalid project queue scene")
+        scene_id = item.get("sceneId")
+        shot_ids = item.get("shotIds")
+        if not isinstance(scene_id, str) or not scene_id or len(scene_id) > 128:
+            raise HTTPException(status_code=422, detail="Invalid project queue scene id")
+        _validate_identity(project_id, scene_id)
+        if scene_id in seen_scenes:
+            raise HTTPException(status_code=422, detail="Project queue scenes must be unique")
+        seen_scenes.add(scene_id)
+        if (
+            not isinstance(shot_ids, list)
+            or not shot_ids
+            or len(shot_ids) > 5000
+            or any(not isinstance(shot_id, str) or not shot_id or len(shot_id) > 256 for shot_id in shot_ids)
+        ):
+            raise HTTPException(status_code=422, detail="Invalid project queue shot list")
+        if len(set(shot_ids)) != len(shot_ids) or any(shot_id in seen_shots for shot_id in shot_ids):
+            raise HTTPException(status_code=422, detail="Project queue shot ids must be unique")
+        seen_shots.update(shot_ids)
+        total_shots += len(shot_ids)
+        if total_shots > 5000:
+            raise HTTPException(status_code=422, detail="Project queue exceeds the shot limit")
+        normalized_scenes.append({
+            "sceneId": scene_id,
+            "shotIds": shot_ids,
+            "status": "pending",
+            "completedShotIds": [],
+            "failedShots": [],
+        })
+    if total_shots == 0:
+        raise HTTPException(status_code=422, detail="Project queue requires at least one shot")
+
+    state = {
+        "version": 1,
+        "batchId": uuid.uuid4().hex,
+        "projectId": project_id,
+        "kind": kind,
+        "modelId": model_id,
+        "scenes": normalized_scenes,
+        "completedSceneIds": [],
+        "failedSceneIds": [],
+        "currentSceneId": None,
+        "status": "running",
+        "runner": "server",
+        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if kind == "video":
+        duration = request.get("durationSeconds", 5)
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 < duration <= 30:
+            raise HTTPException(status_code=422, detail="Invalid queue duration")
+        resolution = _validate_video_resolution(model_id, request.get("resolution", "native"))
+        state["durationSeconds"] = duration
+        state["resolution"] = resolution
+    return state
+
+
+async def _load_project_queue(project_id: str, kind: str) -> Optional[dict]:
+    return await asyncio.to_thread(_read_state, _project_queue_path(project_id, kind))
+
+
+async def _save_project_queue(project_id: str, kind: str, state: dict) -> dict:
+    state["completedSceneIds"] = [
+        item["sceneId"] for item in state.get("scenes", []) if item.get("status") == "completed"
+    ]
+    state["failedSceneIds"] = [
+        item["sceneId"] for item in state.get("scenes", []) if item.get("status") == "failed"
+    ]
+    state["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    await asyncio.to_thread(_write_state, _project_queue_path(project_id, kind), state)
+    return state
+
+
+def _project_queue_lock(project_id: str) -> asyncio.Lock:
+    return _project_queue_locks.setdefault(project_id, asyncio.Lock())
+
+
+def _start_project_queue_worker(project_id: str, kind: str) -> None:
+    key = f"{project_id}:{kind}"
+    current = _project_queue_workers.get(key)
+    if current and not current.done():
+        return
+    task = asyncio.create_task(
+        _run_project_queue_worker(project_id, kind),
+        name=f"project-queue-{kind}-{project_id}",
+    )
+    _project_queue_workers[key] = task
+
+    def _on_done(completed: asyncio.Task) -> None:
+        if _project_queue_workers.get(key) is completed:
+            _project_queue_workers.pop(key, None)
+        if completed.cancelled():
+            return
+        error = completed.exception()
+        if error:
+            print(f"[project-queue] worker failed ({kind}/{project_id}): {type(error).__name__}: {error}")
+
+    task.add_done_callback(_on_done)
+
+
+async def _run_project_queue_worker(project_id: str, kind: str) -> None:
+    lock = _project_queue_lock(project_id)
+    try:
+        while True:
+            should_wait = False
+            async with lock:
+                state = await _load_project_queue(project_id, kind)
+                if not state or state.get("status") != "running":
+                    return
+
+                current_scene_id = state.get("currentSceneId")
+                if current_scene_id is None:
+                    entry = next((item for item in state.get("scenes", []) if item.get("status") == "pending"), None)
+                    if entry is None:
+                        state["status"] = "failed" if state.get("failedSceneIds") else "completed"
+                        await _save_project_queue(project_id, kind, state)
+                        return
+                    current_scene_id = entry["sceneId"]
+                    state["currentSceneId"] = current_scene_id
+                    entry["status"] = "running"
+                    await _save_project_queue(project_id, kind, state)
+                else:
+                    entry = next(
+                        (item for item in state.get("scenes", []) if item.get("sceneId") == current_scene_id),
+                        None,
+                    )
+                    if entry is None:
+                        state["status"] = "failed"
+                        state["errorMessage"] = "Active scene is missing from the project queue"
+                        await _save_project_queue(project_id, kind, state)
+                        return
+
+                child = await _load_checkpoint(_queue_path(project_id, current_scene_id, kind))
+                if child and child.get("batchId") == state.get("batchId"):
+                    child_status = child.get("status")
+                    if child_status == "running":
+                        should_wait = True
+                    elif child_status == "paused":
+                        state["status"] = "paused"
+                        await _save_project_queue(project_id, kind, state)
+                        return
+                    elif child_status in {"completed", "failed"}:
+                        entry["status"] = child_status
+                        entry["completedShotIds"] = list(dict.fromkeys([
+                            *entry.get("completedShotIds", []),
+                            *child.get("completedShotIds", []),
+                        ]))
+                        entry["failedShots"] = child.get("failedShots", [])
+                        entry.pop("retryShotIds", None)
+                        entry.pop("errorMessage", None)
+                        state["currentSceneId"] = None
+                        await _save_project_queue(project_id, kind, state)
+                        continue
+
+                if not should_wait:
+                    child_state = {
+                        "version": 1,
+                        "projectId": project_id,
+                        "sceneId": current_scene_id,
+                        "modelId": state["modelId"],
+                        "shotIds": entry.get("retryShotIds") or entry["shotIds"],
+                        "completedShotIds": [],
+                        "failedShots": [],
+                        "status": "running",
+                        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "batchId": state["batchId"],
+                    }
+                    if kind == "video":
+                        child_state["durationSeconds"] = state["durationSeconds"]
+                        child_state["resolution"] = state["resolution"]
+                    try:
+                        await start_scene_queue(project_id, current_scene_id, kind, child_state)
+                    except HTTPException as exc:
+                        entry["status"] = "failed"
+                        entry["errorMessage"] = str(exc.detail)
+                        state["currentSceneId"] = None
+                        await _save_project_queue(project_id, kind, state)
+                        continue
+                    should_wait = True
+            if should_wait:
+                await asyncio.sleep(_QUEUE_POLL_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        async with lock:
+            state = await _load_project_queue(project_id, kind)
+            if state:
+                state["status"] = "failed"
+                state["errorMessage"] = str(exc)[:4000]
+                await _save_project_queue(project_id, kind, state)
 
 
 def _read_state(path: Path) -> Optional[dict]:
@@ -139,6 +358,12 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
         "completedShotIds": completed_ids, "failedShots": normalized_failures,
         "status": state["status"], "updatedAt": updated_at,
     }
+    batch_id = state.get("batchId")
+    if batch_id is not None:
+        if not isinstance(batch_id, str) or not batch_id or len(batch_id) > 64:
+            raise HTTPException(status_code=422, detail="Invalid project batch id")
+        normalized["batchId"] = batch_id
+
     for field in ("activeShotId", "activeJobId", "activeTakeId"):
         value = state.get(field)
         if value is not None and (not isinstance(value, str) or len(value) > 256):
@@ -226,6 +451,8 @@ async def save_scene_queue(project_id: str, scene_id: str, kind: str, state: Dic
 # browser tabs cannot submit competing work to the same local GPU.
 _scheduler_lock = asyncio.Lock()
 _queue_workers: Dict[str, asyncio.Task] = {}
+_project_queue_workers: Dict[str, asyncio.Task] = {}
+_project_queue_locks: Dict[str, asyncio.Lock] = {}
 _QUEUE_POLL_SECONDS = 3
 
 
@@ -555,14 +782,30 @@ async def resume_saved_scene_queues() -> None:
                 continue
             _start_worker(project_id, scene_id, kind)
 
+    project_paths = await asyncio.to_thread(
+        lambda: list(STATE_DIR.glob("project-*.json")) if STATE_DIR.exists() else []
+    )
+    for path in project_paths:
+        state = await asyncio.to_thread(_read_state, path)
+        if not state or state.get("runner") != "server" or state.get("status") != "running":
+            continue
+        project_id, kind = state.get("projectId"), state.get("kind")
+        if isinstance(project_id, str) and kind in _ALLOWED_KINDS:
+            try:
+                _validate_identity(project_id)
+            except HTTPException:
+                continue
+            _start_project_queue_worker(project_id, kind)
+
 
 async def shutdown_scene_queue_workers() -> None:
-    tasks = list(_queue_workers.values())
+    tasks = list(_queue_workers.values()) + list(_project_queue_workers.values())
     for task in tasks:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
     _queue_workers.clear()
+    _project_queue_workers.clear()
 
 
 @router.post("/{project_id}/{scene_id}/{kind}/start")
@@ -570,6 +813,17 @@ async def start_scene_queue(project_id: str, scene_id: str, kind: str, state: Di
     _validate_identity(project_id, scene_id)
     path = _queue_path(project_id, scene_id, kind)
     normalized = _normalize_state(project_id, scene_id, state, kind)
+    project_queue = await _load_project_queue(project_id, kind)
+    if (
+        project_queue
+        and project_queue.get("status") in {"running", "paused"}
+        and any(item.get("sceneId") == scene_id for item in project_queue.get("scenes", []))
+        and (
+            normalized.get("batchId") != project_queue.get("batchId")
+            or project_queue.get("currentSceneId") != scene_id
+        )
+    ):
+        raise HTTPException(status_code=409, detail="This scene is controlled by the active project queue")
     if normalized["status"] != "running" or not normalized["shotIds"]:
         raise HTTPException(status_code=422, detail="A running queue with at least one shot is required")
     lock = _queue_locks.setdefault(path.name, asyncio.Lock())
@@ -680,3 +934,220 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
     await _checkpoint(path, state, preserve_control=False)
     _start_worker(project_id, scene_id, kind)
     return {"state": state}
+
+@router.get("/projects/{project_id}/batch/{kind}")
+async def get_project_queue(project_id: str, kind: str):
+    _validate_identity(project_id)
+    if kind not in _ALLOWED_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown queue kind")
+    state = await _load_project_queue(project_id, kind)
+    if not state:
+        return {"state": None, "currentQueue": None}
+
+    changed = False
+    if state.get("status") in {"failed", "completed"}:
+        for item in state.get("scenes", []):
+            if item.get("status") != "failed":
+                continue
+            child = await _load_checkpoint(_queue_path(project_id, item["sceneId"], kind))
+            if (
+                not child
+                or child.get("batchId") != state.get("batchId")
+                or child.get("status") not in {"completed", "failed"}
+            ):
+                continue
+
+            merged_completed_ids = list(dict.fromkeys([
+                *item.get("completedShotIds", []),
+                *child.get("completedShotIds", []),
+            ]))
+            child_failures = child.get("failedShots", [])
+            if item.get("completedShotIds", []) != merged_completed_ids:
+                item["completedShotIds"] = merged_completed_ids
+                changed = True
+            if item.get("failedShots", []) != child_failures:
+                item["failedShots"] = child_failures
+                changed = True
+            if child.get("status") == "completed" and not child_failures:
+                if item.get("status") != "completed":
+                    item["status"] = "completed"
+                    changed = True
+                if item.pop("errorMessage", None) is not None:
+                    changed = True
+
+        if changed:
+            if not any(item.get("status") in {"pending", "running"} for item in state.get("scenes", [])):
+                state["currentSceneId"] = None
+                state["status"] = (
+                    "failed"
+                    if any(item.get("status") == "failed" for item in state.get("scenes", []))
+                    else "completed"
+                )
+            await _save_project_queue(project_id, kind, state)
+
+    current_queue = None
+    current_scene_id = state.get("currentSceneId")
+    if current_scene_id:
+        child = await _load_checkpoint(_queue_path(project_id, current_scene_id, kind))
+        if child and child.get("batchId") == state.get("batchId"):
+            current_queue = {
+                "status": child.get("status"),
+                "shotIds": child.get("shotIds", []),
+                "completedShotIds": child.get("completedShotIds", []),
+                "failedShots": child.get("failedShots", []),
+                "activeShotId": child.get("activeShotId"),
+            }
+    return {"state": state, "currentQueue": current_queue}
+
+
+@router.post("/projects/{project_id}/batch/{kind}/start")
+async def start_project_queue(project_id: str, kind: str, request: Dict[str, Any] = Body(...)):
+    state = _normalize_project_queue(project_id, kind, request)
+    lock = _project_queue_lock(project_id)
+    async with lock:
+        for other_kind in _ALLOWED_KINDS:
+            existing_batch = await _load_project_queue(project_id, other_kind)
+            if existing_batch and existing_batch.get("status") in {"running", "paused"}:
+                raise HTTPException(status_code=409, detail="A project generation queue is already active")
+        for item in state["scenes"]:
+            child = await _load_checkpoint(_queue_path(project_id, item["sceneId"], kind))
+            if child and child.get("status") in {"running", "paused"}:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"A scene queue is already active for scene {item['sceneId']}",
+                )
+        await _save_project_queue(project_id, kind, state)
+    _start_project_queue_worker(project_id, kind)
+    return await get_project_queue(project_id, kind)
+
+
+@router.post("/projects/{project_id}/batch/{kind}/pause")
+async def pause_project_queue(project_id: str, kind: str):
+    _validate_identity(project_id)
+    if kind not in _ALLOWED_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown queue kind")
+    lock = _project_queue_lock(project_id)
+    async with lock:
+        state = await _load_project_queue(project_id, kind)
+        if not state or state.get("status") != "running":
+            raise HTTPException(status_code=409, detail="Project queue is not running")
+        state["status"] = "paused"
+        current_scene_id = state.get("currentSceneId")
+        await _save_project_queue(project_id, kind, state)
+    if current_scene_id:
+        try:
+            await pause_scene_queue(project_id, current_scene_id, kind)
+        except HTTPException as exc:
+            if exc.status_code not in {404, 409}:
+                raise
+    return await get_project_queue(project_id, kind)
+
+
+@router.post("/projects/{project_id}/batch/{kind}/resume")
+async def resume_project_queue(project_id: str, kind: str):
+    _validate_identity(project_id)
+    if kind not in _ALLOWED_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown queue kind")
+    lock = _project_queue_lock(project_id)
+    async with lock:
+        state = await _load_project_queue(project_id, kind)
+        if not state or state.get("status") != "paused":
+            raise HTTPException(status_code=409, detail="Project queue is not paused")
+        current_scene_id = state.get("currentSceneId")
+        if current_scene_id:
+            child = await _load_checkpoint(_queue_path(project_id, current_scene_id, kind))
+            if child and child.get("batchId") == state.get("batchId") and child.get("status") == "paused":
+                await resume_scene_queue(project_id, current_scene_id, kind)
+        state["status"] = "running"
+        await _save_project_queue(project_id, kind, state)
+    _start_project_queue_worker(project_id, kind)
+    return await get_project_queue(project_id, kind)
+
+
+@router.post("/projects/{project_id}/batch/{kind}/retry")
+async def retry_project_queue(project_id: str, kind: str):
+    _validate_identity(project_id)
+    if kind not in _ALLOWED_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown queue kind")
+    lock = _project_queue_lock(project_id)
+    async with lock:
+        state = await _load_project_queue(project_id, kind)
+        if not state or state.get("status") not in {"failed", "completed"}:
+            raise HTTPException(status_code=409, detail="Project queue has no retryable failures")
+
+        retry_count = 0
+        for item in state.get("scenes", []):
+            if item.get("status") != "failed":
+                continue
+
+            child = await _load_checkpoint(_queue_path(project_id, item["sceneId"], kind))
+            matching_child = child and child.get("batchId") == state.get("batchId")
+            if matching_child and child.get("status") in {"running", "paused"}:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Scene queue is still active for scene {item['sceneId']}",
+                )
+
+            if matching_child and child.get("status") == "completed" and not child.get("failedShots"):
+                item["completedShotIds"] = list(dict.fromkeys([
+                    *item.get("completedShotIds", []),
+                    *child.get("completedShotIds", []),
+                ]))
+                item["status"] = "completed"
+                item["failedShots"] = []
+                item.pop("retryShotIds", None)
+                item.pop("errorMessage", None)
+                continue
+
+            child_failed_ids = []
+            if matching_child:
+                child_failed_ids = [
+                    failed.get("shotId")
+                    for failed in child.get("failedShots", [])
+                    if isinstance(failed, dict)
+                    and isinstance(failed.get("shotId"), str)
+                    and failed.get("shotId")
+                ]
+
+            if child_failed_ids:
+                retry_ids = list(dict.fromkeys(child_failed_ids))
+                item["failedShots"] = child.get("failedShots", [])
+            else:
+                completed_ids = set(item.get("completedShotIds", []))
+                if matching_child:
+                    completed_ids.update(child.get("completedShotIds", []))
+                retry_ids = [
+                    shot_id for shot_id in item.get("shotIds", [])
+                    if shot_id not in completed_ids
+                ]
+
+            if not retry_ids:
+                item["status"] = "completed"
+                item["failedShots"] = []
+                item.pop("retryShotIds", None)
+                item.pop("errorMessage", None)
+                continue
+
+            item["retryShotIds"] = retry_ids
+            item["status"] = "pending"
+            item["failedShots"] = []
+            item.pop("errorMessage", None)
+            retry_count += 1
+
+        if not retry_count:
+            state["currentSceneId"] = None
+            state["status"] = (
+                "failed"
+                if any(item.get("status") == "failed" for item in state.get("scenes", []))
+                else "completed"
+            )
+            await _save_project_queue(project_id, kind, state)
+            return {"state": state, "currentQueue": None}
+
+        state["batchId"] = uuid.uuid4().hex
+        state["currentSceneId"] = None
+        state["status"] = "running"
+        state.pop("errorMessage", None)
+        await _save_project_queue(project_id, kind, state)
+    _start_project_queue_worker(project_id, kind)
+    return await get_project_queue(project_id, kind)

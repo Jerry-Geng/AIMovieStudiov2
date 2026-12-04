@@ -87,6 +87,98 @@ export function retrySceneQueue(
   return postSceneQueueAction(projectId, sceneId, kind, "retry", settings);
 }
 
+export type ProjectQueueStatus = "running" | "paused" | "completed" | "failed";
+export interface ProjectQueueScenePlan {
+  sceneId: string;
+  shotIds: string[];
+}
+export interface ProjectQueueSceneState extends ProjectQueueScenePlan {
+  status: "pending" | "running" | "completed" | "failed";
+  completedShotIds: string[];
+  failedShots: { shotId: string; name: string; error: string }[];
+  errorMessage?: string;
+}
+export interface ProjectQueueState {
+  version: 1;
+  batchId: string;
+  projectId: string;
+  kind: SceneQueueKind;
+  modelId: string;
+  durationSeconds?: number;
+  resolution?: "native" | "fast";
+  scenes: ProjectQueueSceneState[];
+  completedSceneIds: string[];
+  failedSceneIds: string[];
+  currentSceneId: string | null;
+  status: ProjectQueueStatus;
+  updatedAt: string;
+  errorMessage?: string;
+}
+export interface ProjectQueueSnapshot {
+  state: ProjectQueueState | null;
+  currentQueue: {
+    status: ProjectQueueStatus;
+    shotIds: string[];
+    completedShotIds: string[];
+    failedShots: { shotId: string; name: string; error: string }[];
+    activeShotId?: string;
+  } | null;
+}
+
+async function postProjectQueueAction(
+  projectId: string,
+  kind: SceneQueueKind,
+  action: "start" | "pause" | "resume" | "retry",
+  body?: Record<string, any>,
+): Promise<ProjectQueueSnapshot> {
+  const url = `${API_BASE}/queues/projects/${encodeURIComponent(projectId)}/batch/${kind}/${action}`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.detail || `Project queue ${action} failed (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export async function fetchProjectQueue(
+  projectId: string,
+  kind: SceneQueueKind,
+): Promise<ProjectQueueSnapshot> {
+  const url = `${API_BASE}/queues/projects/${encodeURIComponent(projectId)}/batch/${kind}`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Could not load project queue (HTTP ${response.status})`);
+  return response.json();
+}
+
+export function startProjectQueue(
+  projectId: string,
+  kind: SceneQueueKind,
+  request: {
+    modelId: string;
+    scenes: ProjectQueueScenePlan[];
+    durationSeconds?: number;
+    resolution?: "native" | "fast";
+  },
+): Promise<ProjectQueueSnapshot> {
+  return postProjectQueueAction(projectId, kind, "start", request);
+}
+
+export function pauseProjectQueue(projectId: string, kind: SceneQueueKind): Promise<ProjectQueueSnapshot> {
+  return postProjectQueueAction(projectId, kind, "pause");
+}
+
+export function resumeProjectQueue(projectId: string, kind: SceneQueueKind): Promise<ProjectQueueSnapshot> {
+  return postProjectQueueAction(projectId, kind, "resume");
+}
+
+export function retryProjectQueue(projectId: string, kind: SceneQueueKind): Promise<ProjectQueueSnapshot> {
+  return postProjectQueueAction(projectId, kind, "retry");
+}
+
 export async function fetchRecoverableSceneQueue(projectId: string): Promise<RecoverableSceneQueue | null> {
   const response = await fetch(`${API_BASE}/queues/projects/${encodeURIComponent(projectId)}/recoverable`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Could not find a recoverable scene queue (HTTP ${response.status})`);
