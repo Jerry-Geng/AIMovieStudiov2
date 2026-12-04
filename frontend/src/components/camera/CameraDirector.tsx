@@ -6,6 +6,7 @@ import {
   generateShotVideo,
   checkShotVideoStatus,
   selectVideoTake,
+  setVideoTakeApproval,
   deleteVideoTake,
   listAudioFiles,
   listVideoAssets,
@@ -1285,6 +1286,17 @@ export function CameraDirector({ projectId }: { projectId: string }) {
     }
   };
 
+  const handleSetTakeApproval = async (takeId: string, approvedForFinal: boolean) => {
+    if (!selectedShot) return;
+    try {
+      await setVideoTakeApproval(projectId, selectedShot.id, takeId, approvedForFinal);
+      const fresh = await fetchShots(projectId);
+      useStudioStore.getState().setShots(fresh);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update preview approval");
+    }
+  };
+
   const handleDeleteTake = async (takeId: string) => {
     if (!selectedShot) return;
     try {
@@ -2291,6 +2303,7 @@ export function CameraDirector({ projectId }: { projectId: string }) {
                   key={take.id}
                   take={take}
                   onSelect={() => handleSelectTake(take.id)}
+                  onSetFinalApproval={(approved) => handleSetTakeApproval(take.id, approved)}
                   onSendToTimeline={() => handleSendToTimeline(take)}
                   onDelete={() => handleDeleteTake(take.id)}
                   onContinue={selectedShot.last_frame_path ? () => {
@@ -2681,18 +2694,21 @@ const RefPickerModal = memo(function RefPickerModal({
 function TakeCard({
   take,
   onSelect,
+  onSetFinalApproval,
   onSendToTimeline,
   onDelete,
   onContinue,
 }: {
   take: VideoTake;
   onSelect: () => void;
+  onSetFinalApproval: (approved: boolean) => Promise<void>;
   onSendToTimeline: () => void;
   onDelete: () => void;
   onContinue?: () => void;
 }) {
   const [showPreview, setShowPreview] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [approvalBusy, setApprovalBusy] = useState(false);
 
   return (
     <>
@@ -2727,9 +2743,23 @@ function TakeCard({
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-studio-text">Take {take.id.slice(0, 8)}</span>
             <span className="text-[10px] font-medium text-studio-muted bg-studio-bg px-1.5 py-0.5 rounded">
-              {take.model_id}
+              {take.model_id} · {take.resolution === "fast" ? "快速草稿" : "原生"}
             </span>
           </div>
+          {take.resolution === "fast" && (
+            <button
+              type="button"
+              disabled={approvalBusy}
+              onClick={async () => {
+                setApprovalBusy(true);
+                try { await onSetFinalApproval(!take.approved_for_final); }
+                finally { setApprovalBusy(false); }
+              }}
+              className={`w-full px-2 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${take.approved_for_final ? "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25" : "bg-studio-accent/15 text-studio-accent hover:bg-studio-accent/25"}`}
+            >
+              {approvalBusy ? "更新中…" : take.approved_for_final ? "已审核通过 · 撤销" : "审核通过，允许原生档渲染"}
+            </button>
+          )}
           <div className="flex items-center gap-1.5">
             {!take.selected && (
               <button

@@ -1535,6 +1535,14 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
     }
 
 
+def _should_select_new_take(takes: list, request_data: dict) -> bool:
+    if not takes:
+        return True
+    if request_data.get("resolution", "native") == "fast":
+        return False
+    return any(take.get("resolution") == "fast" and take.get("approved_for_final") for take in takes)
+
+
 @router.get("/video/status/{job_id}")
 async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
     """Check the status of a video generation job.
@@ -1576,6 +1584,10 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                     if any(t.get("id") == take_id for t in takes):
                         print(f"[routes_shots] take {take_id} already persisted, skipping")
                     else:
+                        select_new_take = _should_select_new_take(takes, req_data)
+                        if select_new_take:
+                            for existing_take in takes:
+                                existing_take["selected"] = False
                         new_take = {
                             "id": take_id,
                             "path": local_path,
@@ -1587,13 +1599,13 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                             "mode": req_data.get("mode"),
                             "resolution": req_data.get("resolution", "native"),
                             "created_at": datetime.utcnow().isoformat(),
-                            "selected": len(takes) == 0,  # Auto-select first take
+                            "selected": select_new_take,
                         }
                         takes.append(new_take)
                         shot["video_takes"] = takes
 
-                        # Auto-select first take → set video_clip_path
-                        if len(takes) == 1:
+                        # Select the first take, or promote a native take after preview approval.
+                        if new_take["selected"]:
                             shot["video_clip_path"] = local_path
                             shot["status"] = ShotStatus.VIDEO_GENERATED.value
 
@@ -1686,6 +1698,25 @@ async def select_video_take(project_id: str, shot_id: str, take_id: str):
         _save_shots(project_id, shots)
 
     return {"status": "selected", "take_id": take_id, "video_clip_path": selected_take["path"]}
+
+
+@router.post("/video/take/approval")
+async def set_video_take_approval(project_id: str, shot_id: str, take_id: str, approved_for_final: bool):
+    """Approve or revoke a fast draft for native-resolution rendering."""
+    async with _vault_write_lock():
+        shots = _load_shots(project_id)
+        shot = next((item for item in shots if item["id"] == shot_id), None)
+        if not shot:
+            raise HTTPException(status_code=404, detail="Shot not found")
+        take = next((item for item in shot.get("video_takes", []) if item.get("id") == take_id), None)
+        if not take:
+            raise HTTPException(status_code=404, detail="Take not found")
+        if take.get("resolution") != "fast":
+            raise HTTPException(status_code=422, detail="Only fast draft takes can be approved for native rendering")
+        take["approved_for_final"] = approved_for_final
+        shot["updated_at"] = datetime.utcnow().isoformat()
+        _save_shots(project_id, shots)
+    return {"status": "updated", "take_id": take_id, "approved_for_final": approved_for_final}
 
 
 # =============================================================================

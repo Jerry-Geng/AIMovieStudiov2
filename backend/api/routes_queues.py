@@ -386,6 +386,21 @@ async def _verify_completed_video(state: dict, shot_id: str) -> None:
         raise RuntimeError("Video completed but its take was not saved to the shot")
 
 
+def _video_queue_candidate_action(state: dict, shot: dict) -> str:
+    takes = shot.get("video_takes") or []
+    fast_takes = [take for take in takes if take.get("resolution") == "fast"]
+    native_takes = [take for take in takes if take.get("resolution", "native") != "fast"]
+    if state.get("resolution", "native") == "fast":
+        return "completed" if shot.get("video_clip_path") or takes else "submit"
+    if native_takes:
+        return "completed"
+    if fast_takes:
+        if any(take.get("approved_for_final") for take in fast_takes):
+            return "submit"
+        raise RuntimeError("Approve a fast draft before rendering this shot at native resolution")
+    return "completed" if shot.get("video_clip_path") else "submit"
+
+
 async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
     path = _queue_path(project_id, scene_id, kind)
     async with _scheduler_lock:
@@ -483,7 +498,7 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
                 else:
                     if not shot.get("frame_image_path"):
                         raise RuntimeError("Shot has no storyboard frame")
-                    if shot.get("video_clip_path") or shot.get("video_takes"):
+                    if _video_queue_candidate_action(state, shot) == "completed":
                         _completed_entry(state, shot_id)
                         await _checkpoint(path, state)
                         continue

@@ -157,9 +157,6 @@ export function SceneVideoQueue({
     });
   };
 
-  const pendingShots = shots.filter((shot) =>
-    !shot.hidden && !!shot.frame_image_path && !shot.video_clip_path && !(shot.video_takes?.length),
-  );
   const completedCount = queue?.completedShotIds.length || 0;
   const failedCount = queue?.failedShots.length || 0;
   const progress = queue?.shotIds.length
@@ -170,6 +167,16 @@ export function SceneVideoQueue({
   const maxDuration = selectedDriver?.max_duration_seconds || 15;
   const resolutionTiers = selectedDriver?.resolution_tiers?.length ? selectedDriver.resolution_tiers : ["native"];
   const activeResolutionTier: ResolutionTier = resolutionTiers.includes(resolutionTier) ? resolutionTier : "native";
+  const pendingShots = shots.filter((shot) => {
+    if (shot.hidden || !shot.frame_image_path) return false;
+    const takes = shot.video_takes || [];
+    const hasNativeTake = takes.some((take) => take.resolution !== "fast");
+    if (activeResolutionTier === "fast") return !shot.video_clip_path && takes.length === 0;
+    if (hasNativeTake) return false;
+    const hasFastTake = takes.some((take) => take.resolution === "fast");
+    if (hasFastTake) return takes.some((take) => take.resolution === "fast" && take.approved_for_final);
+    return !shot.video_clip_path;
+  });
 
   const startQueue = (shotIds: string[]) => {
     if (!shotIds.length || !selectedDriver || controlBusy) return;
@@ -276,7 +283,7 @@ export function SceneVideoQueue({
           disabled={pendingShots.length === 0 || queueBusy || controlBusy || !selectedDriver}
           className="rounded-lg bg-studio-accent px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-studio-accentHover disabled:cursor-not-allowed disabled:opacity-40"
         >
-          批量生成缺失视频（{pendingShots.length}）
+          {activeResolutionTier === "fast" ? "批量生成快速草稿" : "批量渲染原生档"}（{pendingShots.length}）
         </button>
         {queue?.status === "running" && (
           <button type="button" onClick={pause} disabled={controlBusy} className="rounded-lg border border-studio-border px-3 py-1.5 text-xs text-studio-muted hover:text-studio-text">
@@ -296,7 +303,7 @@ export function SceneVideoQueue({
         <span className="ml-auto text-[10px] text-studio-muted">{statusText}</span>
       </div>
 
-      <p className="mt-2 text-[10px] text-studio-muted">只处理已有分镜图且没有视频 take 的镜头；按镜头顺序逐个提交，画面使用各自的分镜图。</p>
+      <p className="mt-2 text-[10px] text-studio-muted">{activeResolutionTier === "fast" ? "快速草稿只处理尚无视频 take 的镜头。" : "原生档会处理尚无视频的镜头，以及已在相机 take 卡片中审核通过的快速草稿；按镜头顺序逐个提交，并继续使用分镜图。"}</p>
       {controlError && <p className="mt-2 text-[10px] text-studio-danger">{controlError}</p>}
       {queue && (
         <div className="mt-2">
