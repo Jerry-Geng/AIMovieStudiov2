@@ -14,6 +14,7 @@ import {
   type SceneResponse,
   type ShotResponse,
 } from "@/lib/api";
+import { getProjectFastDraftReview } from "@/lib/projectQueueReview";
 import { useStudioStore } from "@/lib/store";
 import { Clapperboard, Image as ImageIcon, Loader2, Pause, Play, RotateCw } from "lucide-react";
 
@@ -62,11 +63,11 @@ function queueStatusLabel(status: ProjectQueueState["status"] | ProjectQueueStat
 export function ProjectBatchQueues({
   projectId,
   scenes,
-  onSelectShot,
+  onOpenShot,
 }: {
   projectId: string;
   scenes: SceneResponse[];
-  onSelectShot: (sceneId: string, shotId?: string) => void;
+  onOpenShot: (inspector: "shot" | "camera", sceneId: string, shotId?: string) => void;
 }) {
   const {
     imageDrivers, videoDrivers,
@@ -98,6 +99,10 @@ export function ProjectBatchQueues({
   const videoPlans = useMemo(
     () => buildScenePlans("video", ordered, projectShots, activeResolution),
     [ordered, projectShots, activeResolution],
+  );
+  const fastDraftReview = useMemo(
+    () => getProjectFastDraftReview(ordered, projectShots),
+    [ordered, projectShots],
   );
 
   const refreshShots = useCallback(async () => {
@@ -336,7 +341,7 @@ export function ProjectBatchQueues({
                     <div className="flex justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => onSelectShot(item.sceneId)}
+                        onClick={() => onOpenShot("shot", item.sceneId)}
                         className="truncate text-left hover:text-studio-accent"
                         title="打开此场次"
                       >
@@ -351,7 +356,7 @@ export function ProjectBatchQueues({
                           <li key={failure.shotId}>
                             <button
                               type="button"
-                              onClick={() => onSelectShot(item.sceneId, failure.shotId)}
+                              onClick={() => onOpenShot(kind === "video" ? "camera" : "shot", item.sceneId, failure.shotId)}
                               className="block max-w-full truncate text-left text-studio-danger hover:underline"
                               title={failure.name + ": " + failure.error}
                             >
@@ -373,9 +378,38 @@ export function ProjectBatchQueues({
   };
 
   return (
-    <div className="mb-4 grid gap-3 xl:grid-cols-2">
-      {renderQueue("frame", "全剧分镜帧队列", <ImageIcon className="h-3.5 w-3.5" />)}
-      {renderQueue("video", "全剧视频队列", <Clapperboard className="h-3.5 w-3.5" />)}
+    <div className="mb-4 space-y-3">
+      {(fastDraftReview.pendingShots.length > 0 || fastDraftReview.readyForNativeCount > 0) && (
+        <section className="rounded-xl border border-studio-border bg-studio-panel/50 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-studio-text">全剧快速草稿审核</h3>
+            <span className="text-[10px] text-studio-muted">
+              {fastDraftReview.pendingShots.length} 镜待审 · {fastDraftReview.readyForNativeCount} 镜可升原生档
+            </span>
+          </div>
+          {fastDraftReview.pendingShots.length > 0 && (
+            <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto">
+              {fastDraftReview.pendingShots.map((item) => (
+                <li key={item.shotId}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenShot("camera", item.sceneId, item.shotId)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[10px] text-studio-muted hover:bg-studio-bg hover:text-studio-text"
+                    title="打开相机工作台审核此镜头的快速草稿"
+                  >
+                    <span className="min-w-0 truncate">{item.sceneName} · {item.shotName}</span>
+                    <span className="shrink-0 text-studio-accent">{item.pendingTakeCount} 个待审</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+      <div className="grid gap-3 xl:grid-cols-2">
+        {renderQueue("frame", "全剧分镜帧队列", <ImageIcon className="h-3.5 w-3.5" />)}
+        {renderQueue("video", "全剧视频队列", <Clapperboard className="h-3.5 w-3.5" />)}
+      </div>
     </div>
   );
 }

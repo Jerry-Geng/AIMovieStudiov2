@@ -24,7 +24,7 @@ export function ShotComposer({ projectId }: { projectId: string }) {
   const {
     shots, setShots, selectedShotId, setSelectedShotId, selectedSceneId, setSelectedSceneId,
     scenes, setScenes, imageDrivers, selectedStoryboardDriver,
-    assets,
+    assets, setActiveInspector,
   } = useStudioStore();
 
   const [showCreate, setShowCreate] = useState(false);
@@ -261,9 +261,10 @@ export function ShotComposer({ projectId }: { projectId: string }) {
           <ProjectBatchQueues
             projectId={projectId}
             scenes={scenes}
-            onSelectShot={(sceneId, shotId) => {
+            onOpenShot={(inspector, sceneId, shotId) => {
               setSelectedSceneId(sceneId);
               setSelectedShotId(shotId || null);
+              setActiveInspector(inspector);
             }}
           />
 
