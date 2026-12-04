@@ -143,6 +143,7 @@ AI-MovieStudio2/
 ├── backend/
 │   ├── api/                 # FastAPI route handlers
 │   │   ├── routes_assets.py
+│   │   ├── routes_canvas.py       # Per-project production canvas layout
 │   │   ├── routes_audio.py
 │   │   ├── routes_export.py
 │   │   ├── routes_generate.py   # Image/video gen + LoRA/model upload endpoints
@@ -189,6 +190,7 @@ AI-MovieStudio2/
 │   │   │   ├── project/[id] # Project workspace
 │   │   │   └── projects/    # Project list
 │   │   ├── components/
+│   │   │   ├── canvas/     # Spatial project production canvas
 │   │   │   ├── studio/      # 3D stage canvas (R3F) + inspector
 │   │   │   │   ├── GenerationPanel.tsx
 │   │   │   │   ├── InspectorPanel.tsx

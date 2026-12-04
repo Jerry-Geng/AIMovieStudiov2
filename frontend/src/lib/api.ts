@@ -164,6 +164,35 @@ export interface SceneResponse {
   updated_at: string;
 }
 
+export interface CanvasPosition {
+  x: number;
+  y: number;
+}
+
+export interface CanvasNote {
+  id: string;
+  text: string;
+}
+
+export interface CanvasManualEdge {
+  id: string;
+  source: string;
+  target: string;
+}
+
+export interface CanvasViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface ProjectCanvasState {
+  positions: Record<string, CanvasPosition>;
+  notes: CanvasNote[];
+  edges: CanvasManualEdge[];
+  viewport: CanvasViewport;
+}
+
 // =============================================================================
 // API Functions
 // =============================================================================
@@ -1670,4 +1699,30 @@ export async function savePrevisScene(
     throw new Error(err.detail || "Failed to save previs scene");
   }
   return resp.json();
+}
+
+
+// Project production canvas
+export async function fetchCanvasState(projectId: string): Promise<ProjectCanvasState> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}`);
+  if (!response.ok) {
+    throw new Error(`Failed to load project canvas: ${response.status} ${response.statusText}`);
+  }
+  return response.json();
+}
+
+export async function saveCanvasState(
+  projectId: string,
+  state: ProjectCanvasState,
+): Promise<ProjectCanvasState> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(state),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to save project canvas: ${response.status}`);
+  }
+  return response.json();
 }

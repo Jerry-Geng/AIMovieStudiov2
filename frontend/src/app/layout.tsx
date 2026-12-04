@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "@xyflow/react/dist/style.css";
 import { LocaleProvider } from "@/components/LocaleProvider";
 
 export const metadata: Metadata = {

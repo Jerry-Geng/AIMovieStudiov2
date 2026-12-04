@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { useParams } from "next/navigation";
 import { useStudioStore } from "@/lib/store";
 import { getDrivers, fetchAssets, fetchShots, fetchScenes } from "@/lib/api";
@@ -17,6 +17,7 @@ import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
 import { SettingsPanel } from "@/components/shared/SettingsPanel";
 import { ScreenplayImportModal } from "@/components/studio/ScreenplayImportModal";
+import { ProductionCanvas } from "@/components/canvas/ProductionCanvas";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -28,13 +29,16 @@ export default function ProjectWorkspacePage() {
     setTimelineProjectId,
     timelineDockOpen, setTimelineDockOpen,
     activeInspector, setSidebarMode, sidebarMode,
-    shots, selectedShotId, setSelectedShotId, setActiveInspector,
+    shots, assets, scenes, selectedShotId, setSelectedShotId, setActiveInspector,
+    setSelectedAssetId, setSelectedSceneId,
   } = useStudioStore();
 
   const [loaded, setLoaded] = useState(false);
   const [connected, setConnected] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
+  const [canvasMode, setCanvasMode] = useState(false);
+  const [canvasOpened, setCanvasOpened] = useState(false);
   const [assetPanelCollapsed, setAssetPanelCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [storyboardCollapsed, setStoryboardCollapsed] = useState(false);
@@ -83,6 +87,22 @@ export default function ProjectWorkspacePage() {
       openDock("previs");
     }
   };
+
+  const openCanvasNode = useCallback((kind: "asset" | "scene" | "shot", id: string, sceneId?: string | null) => {
+    setCanvasMode(false);
+    if (kind === "shot") {
+      setSelectedSceneId(sceneId || null);
+      setSelectedShotId(id);
+      setActiveInspector("shot");
+    } else if (kind === "scene") {
+      setSelectedSceneId(id);
+      setSelectedShotId(null);
+      setActiveInspector("generate");
+    } else {
+      setSelectedAssetId(id);
+      setActiveInspector("generate");
+    }
+  }, [setActiveInspector, setSelectedAssetId, setSelectedSceneId, setSelectedShotId]);
 
   // Drag-to-resize for timeline dock
   useEffect(() => {
@@ -188,6 +208,17 @@ export default function ProjectWorkspacePage() {
 
           <div className="w-px h-5 bg-studio-border" />
 
+          {/* Production canvas toggle */}
+          <button
+            onClick={() => {
+              setCanvasOpened(true);
+              setCanvasMode((current) => !current);
+            }}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${canvasMode ? "bg-studio-accent text-white" : "text-studio-muted hover:text-studio-text hover:bg-studio-panelHover"}`}
+          >
+            {canvasMode ? "返回分镜" : "画布"}
+          </button>
+
           {/* Timeline dock toggle */}
           <button
             onClick={handleTimelineToggle}
@@ -248,7 +279,7 @@ export default function ProjectWorkspacePage() {
       <div className="flex-1 flex overflow-hidden min-h-0">
         {/* Far-left pane: Asset Library (collapsible, near scenes) */}
         {!loaded || !connected ? null : (
-          <aside className={`bg-studio-panel/50 border-r border-studio-border overflow-hidden shrink-0 transition-all duration-200 ${assetPanelCollapsed ? "w-10" : "w-56"}`}>
+          <aside className={`bg-studio-panel/50 border-r border-studio-border overflow-hidden shrink-0 transition-all duration-200 ${assetPanelCollapsed ? "w-10" : "w-56"} ${canvasMode ? "hidden" : ""}`}>
             {assetPanelCollapsed ? (
               <div className="flex flex-col items-center pt-3 gap-3">
                 <button
@@ -282,7 +313,7 @@ export default function ProjectWorkspacePage() {
 
         {/* Left pane: Inspector (collapsible) */}
         {!loaded || !connected ? null : (
-          <aside className={`shrink-0 overflow-hidden transition-all duration-200 ${inspectorCollapsed ? "w-10" : "w-[420px]"}`}>
+          <aside className={`shrink-0 overflow-hidden transition-all duration-200 ${inspectorCollapsed ? "w-10" : "w-[420px]"} ${canvasMode ? "hidden" : ""}`}>
             {inspectorCollapsed ? (
               <div className="flex flex-col items-center pt-3 gap-3 bg-studio-panel/30 border-r border-studio-border h-full">
                 <button
@@ -315,7 +346,7 @@ export default function ProjectWorkspacePage() {
         )}
 
         {/* Center pane: Storyboard + Timeline dock */}
-        <main className="flex-1 flex flex-col overflow-hidden min-h-0 bg-studio-bg">
+        <main className={`flex-1 flex flex-col overflow-hidden min-h-0 bg-studio-bg ${canvasMode ? "hidden" : ""}`}>
           {!loaded ? (
             <div className="flex flex-col items-center justify-center h-full gap-3">
               <Loader2 className="w-8 h-8 animate-spin text-studio-accent" />
@@ -442,6 +473,18 @@ export default function ProjectWorkspacePage() {
             </>
           )}
         </main>
+
+        {canvasOpened && (
+          <main className={`flex-1 overflow-hidden min-h-0 bg-studio-bg ${canvasMode ? "" : "hidden"}`}>
+            <ProductionCanvas
+              projectId={projectId}
+              assets={assets}
+              scenes={scenes}
+              shots={shots}
+              onOpenNode={openCanvasNode}
+            />
+          </main>
+        )}
       </div>
 
       {/* Settings Modal */}
