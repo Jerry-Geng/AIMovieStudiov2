@@ -2,7 +2,13 @@
 
 import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
-import { mergeScreenplayAssetRefs } from "@/lib/screenplayAssetRefs";
+import {
+  indexScreenplayAssets,
+  mergeScreenplayAssetRefs,
+  normalizeScreenplayAssetName,
+  screenplayAssetRefs,
+  type ScreenplayAssetIndexes,
+} from "@/lib/screenplayAssetRefs";
 import {
   fetchAssets, fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
   addSceneReferenceAsset, removeSceneReferenceAsset,
@@ -82,96 +88,6 @@ const SCREENPLAY_CAMERA_MOVEMENTS = [
 const screenplayCameraMovementLabel = (preset: string) =>
   SCREENPLAY_CAMERA_MOVEMENTS.find((movement) => movement.value === preset)?.label ?? preset.replace(/_/g, " ");
 
-const normalizeAssetName = (name: string) =>
-  name.trim().split(" ").filter(Boolean).join(" ").toLowerCase();
-
-interface ScreenplayAssetIndexes {
-  byId: Map<string, AssetResponse>;
-  charactersByName: Map<string, AssetResponse>;
-  locationsByName: Map<string, AssetResponse>;
-}
-
-const indexScreenplayAssets = (assets: AssetResponse[]): ScreenplayAssetIndexes => {
-  const byId = new Map<string, AssetResponse>();
-  const charactersByName = new Map<string, AssetResponse>();
-  const locationsByName = new Map<string, AssetResponse>();
-  for (const asset of assets) {
-    byId.set(asset.id, asset);
-    if (!asset.primary_image) continue;
-    const key = normalizeAssetName(asset.name);
-    if (!key) continue;
-    if (asset.type === "character" && !charactersByName.has(key)) charactersByName.set(key, asset);
-    if (asset.type === "location" && !locationsByName.has(key)) locationsByName.set(key, asset);
-  }
-  return { byId, charactersByName, locationsByName };
-};
-
-const getScreenplayLocationName = (scene: SceneResponse) => {
-  if (scene.screenplay_location?.trim()) return scene.screenplay_location.trim();
-  const heading = scene.name.trim();
-  const upperHeading = heading.toUpperCase();
-  const prefixes = ["INT./EXT.", "EXT./INT.", "INT/EXT.", "EXT/INT.", "INT.", "EXT.", "INT", "EXT"];
-  const prefix = prefixes.find((candidate) => upperHeading.startsWith(candidate));
-  const remainder = prefix ? heading.slice(prefix.length).trim() : heading;
-  const timeSeparator = remainder.indexOf(" - ");
-  return (timeSeparator >= 0 ? remainder.slice(0, timeSeparator) : remainder).trim();
-};
-
-const sceneLocationRef = (scene: SceneResponse, indexes: ScreenplayAssetIndexes): ShotAssetRef | null => {
-  const defaultLocationId = scene.defaults?.location_id;
-  if (defaultLocationId) {
-    const selected = indexes.byId.get(defaultLocationId);
-    if (selected?.type === "location" && selected.primary_image) {
-      return {
-        asset_id: selected.id,
-        asset_type: "location",
-        asset_name: selected.name,
-        image_path: selected.primary_image,
-        retention: "fully_preserved",
-      };
-    }
-    return null;
-  }
-  if (scene.reference_assets?.some((asset) => asset.asset_type === "location")) return null;
-
-  const asset = indexes.locationsByName.get(normalizeAssetName(getScreenplayLocationName(scene)));
-  if (!asset?.primary_image) return null;
-  return {
-    asset_id: asset.id,
-    asset_type: "location",
-    asset_name: asset.name,
-    image_path: asset.primary_image,
-    retention: "fully_preserved",
-  };
-};
-
-const screenplayAssetRefs = (
-  item: SceneScriptBreakdownShot,
-  scene: SceneResponse,
-  indexes: ScreenplayAssetIndexes,
-): ShotAssetRef[] => {
-  const refs: ShotAssetRef[] = [];
-  const seen = new Set<string>();
-  const location = sceneLocationRef(scene, indexes);
-  if (location) {
-    refs.push(location);
-    seen.add(location.asset_id);
-  }
-  for (const block of item.dialogue_blocks ?? []) {
-    const asset = indexes.charactersByName.get(normalizeAssetName(block.character));
-    if (!asset || seen.has(asset.id)) continue;
-    seen.add(asset.id);
-    refs.push({
-      asset_id: asset.id,
-      asset_type: "character",
-      asset_name: asset.name,
-      image_path: asset.primary_image,
-      retention: "fully_preserved",
-    });
-  }
-  return refs;
-};
-
 export function ScenePanel({ projectId }: { projectId: string }) {
   const { scenes, setScenes, selectedSceneId, setSelectedSceneId, setShots } = useStudioStore();
   const [showCreate, setShowCreate] = useState(false);
@@ -188,6 +104,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const [enlargedBreakdown, setEnlargedBreakdown] = useState<string | null>(null);
   const [editingBreakdownSceneId, setEditingBreakdownSceneId] = useState<string | null>(null);
   const [breakdownDraft, setBreakdownDraft] = useState<SceneScriptBreakdownShot[]>([]);
+  const [screenplayCharacterAssets, setScreenplayCharacterAssets] = useState<AssetResponse[]>([]);
+  const [loadingBreakdownAssets, setLoadingBreakdownAssets] = useState(false);
   const [savingBreakdown, setSavingBreakdown] = useState(false);
   const [breakdownError, setBreakdownError] = useState<string | null>(null);
   const [breakdownSaveResult, setBreakdownSaveResult] = useState<{ sceneId: string; shotsSynced: number; overridesPreserved: number } | null>(null);
@@ -232,12 +150,43 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     }
   };
 
-  const handleEditBreakdown = (scene: SceneResponse) => {
-    setBreakdownDraft((scene.script_breakdown ?? []).map((item) => ({ ...item })));
+  const handleEditBreakdown = async (scene: SceneResponse) => {
+    const sourceBreakdown = scene.script_breakdown ?? [];
+    setBreakdownDraft(sourceBreakdown.map((item) => ({ ...item })));
+    setScreenplayCharacterAssets([]);
     setBreakdownError(null);
     setBreakdownSaveResult(null);
     setEditingBreakdownSceneId(scene.id);
     setEnlargedBreakdown(scene.id);
+    setLoadingBreakdownAssets(true);
+    try {
+      const assets = await fetchAssets(projectId);
+      const indexes = indexScreenplayAssets(assets);
+      setScreenplayCharacterAssets(
+        assets.filter((asset) => asset.type === "character" && !!asset.primary_image)
+      );
+      setBreakdownDraft(sourceBreakdown.map((item) => {
+        if (Array.isArray(item.character_asset_ids)) {
+          return { ...item, character_asset_ids: [...item.character_asset_ids] };
+        }
+        const matchedIds = screenplayAssetRefs(item, scene, indexes)
+          .filter((asset) => asset.asset_type === "character")
+          .map((asset) => asset.asset_id);
+        return matchedIds.length > 0
+          ? { ...item, character_asset_ids: matchedIds }
+          : { ...item };
+      }));
+    } catch (err) {
+      setBreakdownError("Could not load character assets: " + (err instanceof Error ? err.message : "Unknown error"));
+    } finally {
+      setLoadingBreakdownAssets(false);
+    }
+  };
+
+  const handleBreakdownCharacterAssetsChange = (index: number, assetIds: string[]) => {
+    setBreakdownDraft((current) => current.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, character_asset_ids: assetIds } : item
+    ));
   };
 
   const handleBreakdownFieldChange = (
@@ -928,10 +877,10 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                             )}
                           </button>
                           <button
-                            onClick={(e) => { e.stopPropagation(); handleEditBreakdown(scene); }}
-                            disabled={savingBreakdown}
+                            onClick={(e) => { e.stopPropagation(); void handleEditBreakdown(scene); }}
+                            disabled={savingBreakdown || loadingBreakdownAssets}
                             className="px-1.5 py-0.5 rounded hover:bg-studio-accent/15 text-[9px] text-studio-muted hover:text-studio-accent transition-colors disabled:opacity-50"
-                            title="Edit shot types, names, and visual directions before generation"
+                            title="Edit shot types, names, visual direction, camera movement, and character references before generation"
                           >
                             Edit plan
                           </button>
@@ -1086,6 +1035,9 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                     <p className="text-xs text-studio-muted leading-relaxed">
                       Preserve the original action and dialogue. Name, type, visual direction, and camera movement changes sync to linked draft shots only where those fields have not been manually edited.
                     </p>
+                    <p className="text-xs text-studio-muted/80 leading-relaxed">
+                      Selected character references are merged into draft shots when you run Add shots; existing shot references are preserved.
+                    </p>
                     {breakdownError && <p role="alert" className="text-xs text-red-400">{breakdownError}</p>}
                     <div className="space-y-4">
                       {breakdownDraft.map((bd, bdIdx) => {
@@ -1132,6 +1084,44 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                   className="w-full accent-studio-accent disabled:opacity-60" />
                               </label>
                             )}
+                            <div className="space-y-1.5">
+                              <span className="text-xs text-studio-muted">Character references</span>
+                              {loadingBreakdownAssets ? (
+                                <p className="text-xs text-studio-muted">Loading character assets...</p>
+                              ) : screenplayCharacterAssets.length === 0 ? (
+                                <p className="text-xs text-studio-muted">No character assets with reference images found.</p>
+                              ) : (
+                                <div className="max-h-36 overflow-y-auto rounded-lg border border-studio-border bg-studio-panel p-2 space-y-1">
+                                  {screenplayCharacterAssets.map((asset) => {
+                                    const selected = (bd.character_asset_ids ?? []).includes(asset.id);
+                                    const sameNameCount = screenplayCharacterAssets.filter(
+                                      (candidate) => normalizeScreenplayAssetName(candidate.name) === normalizeScreenplayAssetName(asset.name)
+                                    ).length;
+                                    return (
+                                      <label key={asset.id} className="flex items-center gap-2 rounded px-1.5 py-1 text-xs text-studio-text hover:bg-studio-panelHover">
+                                        <input type="checkbox" checked={selected} disabled={savingBreakdown || loadingBreakdownAssets}
+                                          onChange={(e) => {
+                                            const next = new Set(bd.character_asset_ids ?? []);
+                                            if (e.target.checked) next.add(asset.id);
+                                            else next.delete(asset.id);
+                                            handleBreakdownCharacterAssetsChange(bdIdx, [...next]);
+                                          }}
+                                          className="accent-studio-accent" />
+                                        <span className="min-w-0 flex-1 truncate">{asset.name}</span>
+                                        {sameNameCount > 1 && (
+                                          <span className="shrink-0 text-[10px] text-studio-muted">
+                                            {asset.description?.trim() || asset.id.slice(0, 6)}
+                                          </span>
+                                        )}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              <p className="text-[10px] text-studio-muted/70">
+                                Unique dialogue-name matches are selected automatically. Assets with duplicate names need manual selection.
+                              </p>
+                            </div>
                             <label className="block space-y-1">
                               <span className="text-xs text-studio-muted">Visual direction</span>
                               <textarea value={bd.visual_direction ?? ""} onChange={(e) => handleBreakdownFieldChange(bdIdx, "visual_direction", e.target.value)}

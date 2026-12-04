@@ -333,6 +333,7 @@ export interface SceneScriptBreakdownShot {
   transition: string | null;
   visual_direction?: string;
   camera_movement?: { preset: string; intensity: number } | null;
+  character_asset_ids?: string[];
 }
 
 export interface SceneResponse {
