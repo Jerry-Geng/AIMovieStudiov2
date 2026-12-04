@@ -1,0 +1,55 @@
+# AI Movie Studio 2 · Local Workbench（简体中文）
+
+[English README](README.md) · [上游项目](https://github.com/Heroesjouney/AIMovieStudiov2)
+
+这是 AI Movie Studio 2 的本地工作台 fork。上游提供项目、场景与镜头管理，ComfyUI 和云端生成驱动、参考图连续性、音频工具及时间线等基础能力。本 fork 面向自托管制作流程，逐步加入中文界面与更完整的剧本到成片编排。
+
+安装和上游已有功能的使用说明，请先看 [README.md](README.md)。
+
+## 当前状态
+
+- 自定义开发分支：`local-workbench`
+- 上游远程：`upstream` → `Heroesjouney/AIMovieStudiov2`
+- Fork 远程：`origin` → `Jerry-Geng/AIMovieStudiov2`
+- 已增加简体中文界面切换，默认中文，可切回英文。
+- 已有剧本导入与场景/镜头拆解展示；镜头生成和素材整理仍需要人工审核与操作。
+- 已有多轨时间线、音频工具、MP4 渲染及 EDL/XML 导出。
+- 可靠的跨镜头批量调度、低成本预览审核和失败镜头单独重跑尚未实现。
+
+## 本地制作工作流方向
+
+下列内容是计划，不代表当前版本已经实现：
+
+1. 将剧本整理为可审核的场景、角色、地点、道具和镜头表。
+2. 建立持久任务队列：先生成低成本预览，审核通过后再正式渲染。
+3. 支持逐镜头查看进度、单独重试失败镜头，以及在服务重启后恢复队列。
+4. 将审核通过的片段、对白和声音整理进项目时间线并输出成片。
+
+编排层优先复用 AI Movie Studio 2 的项目、镜头、生成驱动和时间线接口；自托管模型继续通过 ComfyUI 接入。
+
+## 在 fork 分支开发
+
+```bash
+git clone --branch local-workbench https://github.com/Jerry-Geng/AIMovieStudiov2.git
+cd AIMovieStudiov2
+git remote add upstream https://github.com/Heroesjouney/AIMovieStudiov2.git
+git remote -v
+```
+
+## 选择性同步上游更新
+
+先查看上游新增提交及其依赖，再把需要的提交移植到 `local-workbench`：
+
+```bash
+git fetch upstream
+git switch local-workbench
+git log --oneline --reverse HEAD..upstream/main
+git cherry-pick <commit-sha>
+git push origin local-workbench
+```
+
+如果某个提交依赖同一改动链中的其他提交，应一并评估后再移植。发生冲突时，在 fork 工作分支解决并验证，不直接覆盖正在运行的部署目录。
+
+## 许可证与内容
+
+本项目遵循上游的 AGPL-3.0 许可证，详见 [LICENSE](LICENSE)。请勿将模型权重、生成媒体、运行时状态或访问凭据提交到公开仓库。

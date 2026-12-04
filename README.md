@@ -1,5 +1,7 @@
 # 🎬 AI Movie Studio 2
 
+> Fork 说明与本地工作流路线图：[简体中文 README](README.zh-CN.md)。
+
 ![Cinematic Film Strip](docs/cinematic_film_strip.jpg)
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
