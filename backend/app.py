@@ -94,6 +94,7 @@ from api.routes_settings import router as settings_router, load_api_keys_into_en
 from api.routes_screenplay import router as screenplay_router
 from api.routes_previs import router as previs_router
 from api.routes_canvas import router as canvas_router
+from api.routes_queues import router as queues_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -111,3 +112,4 @@ app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
 app.include_router(screenplay_router, prefix="/api/screenplay", tags=["Screenplay"])
 app.include_router(previs_router, prefix="/api/previs", tags=["Previs"])
 app.include_router(canvas_router, prefix="/api/canvas", tags=["Canvas"])
+app.include_router(queues_router, prefix="/api/queues", tags=["Queues"])

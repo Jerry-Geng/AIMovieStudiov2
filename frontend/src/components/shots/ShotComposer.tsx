@@ -5,7 +5,7 @@ import { useStudioStore } from "@/lib/store";
 import {
   fetchShots, deleteShot, reorderShots, createShot,
   generateShotFrame, checkShotFrameStatus, updateShot,
-  fetchScenes,
+  fetchScenes, fetchRecoverableSceneQueue,
   type ShotResponse,
 } from "@/lib/api";
 import { ScenePanel } from "./ScenePanel";
@@ -29,6 +29,8 @@ export function ShotComposer({ projectId }: { projectId: string }) {
   const [showCreate, setShowCreate] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const restoredQueueProjectRef = useRef<string | null>(null);
+  const selectedSceneIdRef = useRef(selectedSceneId);
+  selectedSceneIdRef.current = selectedSceneId;
 
   // Drag-and-drop state
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -56,8 +58,14 @@ export function ShotComposer({ projectId }: { projectId: string }) {
     if (restoredQueueProjectRef.current === projectId) return;
     restoredQueueProjectRef.current = projectId;
     if (!selectedSceneId) {
-      const recoverableSceneId = findRecoverableSceneQueue(projectId);
-      if (recoverableSceneId) setSelectedSceneId(recoverableSceneId);
+      const localQueue = findRecoverableSceneQueue(projectId);
+      const restoreScene = (sceneId: string | undefined) => {
+        if (sceneId && !selectedSceneIdRef.current) setSelectedSceneId(sceneId);
+      };
+      void fetchRecoverableSceneQueue(projectId).then((serverQueue) => {
+        const serverIsNewer = serverQueue && (!localQueue || serverQueue.updatedAt > localQueue.updatedAt);
+        restoreScene(serverIsNewer ? serverQueue.sceneId : localQueue?.sceneId);
+      }).catch(() => restoreScene(localQueue?.sceneId));
     }
   }, [projectId, selectedSceneId, setSelectedSceneId]);
 

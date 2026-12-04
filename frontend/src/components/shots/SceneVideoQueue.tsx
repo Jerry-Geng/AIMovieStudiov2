@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   checkShotVideoStatus,
+  fetchSceneQueue,
   fetchShots,
   generateShotVideo,
+  saveSceneQueue,
   type ShotResponse,
   type ShotVideoResponse,
 } from "@/lib/api";
@@ -29,6 +31,22 @@ type QueueState = {
 };
 
 const activeRuns = new Set<string>();
+const serverQueueWrites = new Map<string, Promise<unknown>>();
+
+function enqueueServerSave(key: string, state: QueueState): void {
+  const previous = serverQueueWrites.get(key) || Promise.resolve();
+  const pending = previous
+    .catch(() => undefined)
+    .then(() => saveSceneQueue(state.projectId, state.sceneId, "video", state));
+  serverQueueWrites.set(key, pending);
+  void pending.then(
+    () => { if (serverQueueWrites.get(key) === pending) serverQueueWrites.delete(key); },
+    (error) => {
+      console.warn("Could not persist the scene video queue on the server:", error);
+      if (serverQueueWrites.get(key) === pending) serverQueueWrites.delete(key);
+    },
+  );
+}
 
 function readQueue(key: string): QueueState | null {
   try {
@@ -55,6 +73,7 @@ function writeQueue(key: string, state: QueueState, publish: (state: QueueState)
     console.warn("Could not persist the video queue in this browser:", error);
   }
   publish(next);
+  enqueueServerSave(key, next);
   return next;
 }
 
@@ -261,10 +280,28 @@ export function SceneVideoQueue({
 
   useEffect(() => {
     mounted.current = true;
-    const refresh = () => {
-      const existing = readQueue(key);
+    let cancelled = false;
+    const refresh = async () => {
+      let serverState: Record<string, any> | null = null;
+      let serverReadSucceeded = false;
+      try {
+        serverState = await fetchSceneQueue(projectId, sceneId, "video");
+        serverReadSucceeded = true;
+      } catch (error) {
+        console.warn("Could not load the server scene video queue:", error);
+      }
+      if (cancelled || !mounted.current) return;
+
+      let existing = readQueue(key);
+      if (serverState && (!existing || serverState.updatedAt > existing.updatedAt)) {
+        existing = serverState as QueueState;
+        try { window.localStorage.setItem(key, JSON.stringify(existing)); } catch { /* server copy remains available */ }
+      } else if (existing && serverReadSucceeded && (!serverState || existing.updatedAt > serverState.updatedAt)) {
+        enqueueServerSave(key, existing);
+      }
+
       if (existing) {
-        setQueue(existing);
+        setQueue((current) => current?.updatedAt === existing!.updatedAt ? current : existing);
         if (existing.status === "running" && !activeRuns.has(key)) {
           void runQueue(key, existing, publish, refreshShots);
         }
@@ -272,13 +309,14 @@ export function SceneVideoQueue({
         setQueue(null);
       }
     };
-    refresh();
-    const timer = setInterval(refresh, 1000);
+    void refresh();
+    const timer = setInterval(() => { void refresh(); }, 5000);
     return () => {
+      cancelled = true;
       mounted.current = false;
       clearInterval(timer);
     };
-  }, [key, publish, refreshShots]);
+  }, [key, projectId, sceneId, publish, refreshShots]);
 
   const persist = useCallback((state: QueueState) => writeQueue(key, state, publish), [key, publish]);
   const pendingShots = shots.filter((shot) =>

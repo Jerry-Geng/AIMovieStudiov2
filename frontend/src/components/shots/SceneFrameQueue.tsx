@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   checkShotFrameStatus,
+  fetchSceneQueue,
   fetchShots,
   generateShotFrame,
+  saveSceneQueue,
   updateShot,
   type GenerationResponse,
   type ShotResponse,
@@ -28,8 +30,25 @@ type QueueState = {
 };
 
 const activeRuns = new Set<string>();
+const serverQueueWrites = new Map<string, Promise<unknown>>();
 
-export function findRecoverableSceneQueue(projectId: string): string | null {
+function enqueueServerSave(key: string, state: QueueState): void {
+  const kind = key.startsWith("ai-movie-studio:frame-queue:") ? "frame" : "video";
+  const previous = serverQueueWrites.get(key) || Promise.resolve();
+  const pending = previous
+    .catch(() => undefined)
+    .then(() => saveSceneQueue(state.projectId, state.sceneId, kind, state));
+  serverQueueWrites.set(key, pending);
+  void pending.then(
+    () => { if (serverQueueWrites.get(key) === pending) serverQueueWrites.delete(key); },
+    (error) => {
+      console.warn("Could not persist the scene queue on the server:", error);
+      if (serverQueueWrites.get(key) === pending) serverQueueWrites.delete(key);
+    },
+  );
+}
+
+export function findRecoverableSceneQueue(projectId: string): { sceneId: string; updatedAt: string } | null {
   const prefixes = [
     "ai-movie-studio:frame-queue:v1:" + projectId + ":",
     "ai-movie-studio:video-queue:v1:" + projectId + ":",
@@ -46,7 +65,7 @@ export function findRecoverableSceneQueue(projectId: string): string | null {
   } catch {
     return null;
   }
-  return candidate?.sceneId || null;
+  return candidate ? { sceneId: candidate.sceneId, updatedAt: candidate.updatedAt } : null;
 }
 
 function readQueue(key: string): QueueState | null {
@@ -74,6 +93,7 @@ function writeQueue(key: string, state: QueueState, publish: (state: QueueState)
     console.warn("Could not persist the storyboard queue in this browser:", error);
   }
   publish(next);
+  enqueueServerSave(key, next);
   return next;
 }
 
@@ -306,10 +326,28 @@ export function SceneFrameQueue({
 
   useEffect(() => {
     mounted.current = true;
-    const refresh = () => {
-      const existing = readQueue(key);
+    let cancelled = false;
+    const refresh = async () => {
+      let serverState: Record<string, any> | null = null;
+      let serverReadSucceeded = false;
+      try {
+        serverState = await fetchSceneQueue(projectId, sceneId, "frame");
+        serverReadSucceeded = true;
+      } catch (error) {
+        console.warn("Could not load the server storyboard queue:", error);
+      }
+      if (cancelled || !mounted.current) return;
+
+      let existing = readQueue(key);
+      if (serverState && (!existing || serverState.updatedAt > existing.updatedAt)) {
+        existing = serverState as QueueState;
+        try { window.localStorage.setItem(key, JSON.stringify(existing)); } catch { /* server copy remains available */ }
+      } else if (existing && serverReadSucceeded && (!serverState || existing.updatedAt > serverState.updatedAt)) {
+        enqueueServerSave(key, existing);
+      }
+
       if (existing) {
-        setQueue(existing);
+        setQueue((current) => current?.updatedAt === existing!.updatedAt ? current : existing);
         if (existing.status === "running" && !activeRuns.has(key)) {
           void runQueue(key, existing, publish, refreshShots);
         }
@@ -317,13 +355,14 @@ export function SceneFrameQueue({
         setQueue(null);
       }
     };
-    refresh();
-    const timer = setInterval(refresh, 1000);
+    void refresh();
+    const timer = setInterval(() => { void refresh(); }, 5000);
     return () => {
+      cancelled = true;
       mounted.current = false;
       clearInterval(timer);
     };
-  }, [key, publish, refreshShots]);
+  }, [key, projectId, sceneId, publish, refreshShots]);
 
   const persist = useCallback((state: QueueState) => writeQueue(key, state, publish), [key, publish]);
   const missingShots = shots.filter((shot) => !shot.frame_image_path);

@@ -6,6 +6,52 @@
 
 const API_BASE = "/api";
 
+
+export type SceneQueueKind = "frame" | "video";
+export interface RecoverableSceneQueue {
+  sceneId: string;
+  kind: SceneQueueKind;
+  status: "running" | "paused" | "failed";
+  updatedAt: string;
+}
+
+export async function fetchSceneQueue(
+  projectId: string,
+  sceneId: string,
+  kind: SceneQueueKind,
+): Promise<Record<string, any> | null> {
+  const url = `${API_BASE}/queues/${encodeURIComponent(projectId)}/${encodeURIComponent(sceneId)}/${kind}`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Could not load scene queue (HTTP ${response.status})`);
+  const payload = await response.json();
+  return payload.state || null;
+}
+
+export async function saveSceneQueue(
+  projectId: string,
+  sceneId: string,
+  kind: SceneQueueKind,
+  state: Record<string, any>,
+): Promise<Record<string, any>> {
+  const url = `${API_BASE}/queues/${encodeURIComponent(projectId)}/${encodeURIComponent(sceneId)}/${kind}`;
+  const response = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(state),
+    keepalive: true,
+  });
+  if (!response.ok) throw new Error(`Could not save scene queue (HTTP ${response.status})`);
+  const payload = await response.json();
+  return payload.state;
+}
+
+export async function fetchRecoverableSceneQueue(projectId: string): Promise<RecoverableSceneQueue | null> {
+  const response = await fetch(`${API_BASE}/queues/projects/${encodeURIComponent(projectId)}/recoverable`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Could not find a recoverable scene queue (HTTP ${response.status})`);
+  const payload = await response.json();
+  return payload.queue || null;
+}
+
 // =============================================================================
 // Types
 // =============================================================================
