@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import type { TransitionType, TimelineClip } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
+import { planStoryboardPreview, STORYBOARD_FRAME_DURATION_SECONDS } from "@/lib/storyboardPreview";
 
 interface TimelineEditorProps {
   projectId?: string;
@@ -449,6 +450,99 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     timelineReady,
   ]);
 
+  const handleImportStoryboardPreview = useCallback(async () => {
+    if (!timelineReady || sceneImporting || sceneImportLockRef.current) return;
+    sceneImportLockRef.current = true;
+    setSceneImporting(true);
+    setSceneImportMessage("");
+    try {
+      const [scenes, projectShots] = await Promise.all([
+        fetchScenes(projectId),
+        fetchShots(projectId),
+      ]);
+      if (scenes.length === 0) {
+        setSceneImportMessage("项目还没有场次");
+        return;
+      }
+
+      const currentTimeline = useStudioStore.getState().timeline;
+      if (currentTimeline.projectId !== projectId) {
+        throw new Error("时间线项目尚未加载完成，请稍后重试");
+      }
+      const plan = planStoryboardPreview(
+        scenes,
+        projectShots,
+        currentTimeline.videoTracks.flatMap((track) => track.clips),
+      );
+      if (plan.orderedShots.length === 0) {
+        setSceneImportMessage("全剧还没有可预演的分镜帧");
+        return;
+      }
+      if (plan.toAppend.length === 0 && plan.toRefresh.length === 0) {
+        setSceneImportMessage("全剧的 " + plan.unchangedCount + " 格分镜都已是最新状态");
+        return;
+      }
+
+      const latestTimeline = useStudioStore.getState().timeline;
+      if (latestTimeline.projectId !== projectId) {
+        throw new Error("当前项目已切换，未修改时间线");
+      }
+      let cursor = latestTimeline.videoTracks
+        .flatMap((track) => track.clips)
+        .reduce((max, clip) => {
+          const trimIn = clip.trimInSeconds ?? 0;
+          const duration =
+            typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > trimIn
+              ? clip.trimOutSeconds - trimIn
+              : typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
+                ? clip.mediaDurationSeconds
+                : 5;
+          return Math.max(max, clip.startTime + duration);
+        }, 0);
+
+      setTimelineProjectId(projectId);
+      pushUndoSnapshot();
+      for (const item of plan.toRefresh) {
+        updateTimelineClip("video", item.clip.id, {
+          sourceUrl: item.shot.frame_image_path,
+          name: item.shot.name + " (Storyboard)",
+        });
+      }
+      for (const shot of plan.toAppend) {
+        const duration = STORYBOARD_FRAME_DURATION_SECONDS;
+        addTimelineClip("video", {
+          sourceType: "asset_image",
+          sourceId: "storyboard:" + shot.id,
+          name: shot.name + " (Storyboard)",
+          sourceUrl: shot.frame_image_path,
+          trimInSeconds: 0,
+          trimOutSeconds: duration,
+          startTime: cursor,
+          mediaDurationSeconds: duration,
+        });
+        cursor += duration;
+      }
+
+      const skipped = plan.unchangedCount ? "，跳过 " + plan.unchangedCount + " 格未变化分镜" : "";
+      const refreshed = plan.toRefresh.length ? "，更新 " + plan.toRefresh.length + " 格已有分镜" : "";
+      setSceneImportMessage(
+        "已按场次和镜头顺序追加 " + plan.toAppend.length + " 格分镜预演（每格 " + STORYBOARD_FRAME_DURATION_SECONDS + " 秒）" + refreshed + skipped,
+      );
+    } catch (error) {
+      setSceneImportMessage(error instanceof Error ? error.message : "生成分镜预演失败");
+    } finally {
+      sceneImportLockRef.current = false;
+      setSceneImporting(false);
+    }
+  }, [
+    addTimelineClip,
+    projectId,
+    pushUndoSnapshot,
+    sceneImporting,
+    setTimelineProjectId,
+    timelineReady,
+    updateTimelineClip,
+  ]);
 
   useEffect(() => {
     if (!hasLoadedTimelineRef.current) return;
@@ -3201,6 +3295,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                 >
                   {sceneImporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clapperboard className="w-3.5 h-3.5" />}
                   全剧粗剪
+                </button>
+                <button
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-studio-border bg-studio-bg text-xs text-studio-muted hover:text-studio-text hover:border-studio-accent/40 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => { void handleImportStoryboardPreview(); }}
+                  disabled={!timelineReady || sceneImporting}
+                  title="按场次和镜头顺序追加已有分镜静帧；每格默认 5 秒，可在时间线上调整"
+                >
+                  {sceneImporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+                  分镜预演
                 </button>
                 <button
                   className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-studio-border bg-studio-bg text-xs text-studio-muted hover:text-studio-text hover:border-studio-accent/40 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
