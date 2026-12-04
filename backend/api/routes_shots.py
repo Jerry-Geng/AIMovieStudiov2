@@ -6,7 +6,9 @@ generation recipe for reproducibility.
 """
 
 import asyncio
+import hashlib
 import json
+import os
 import uuid
 import random
 import shutil
@@ -1166,8 +1168,102 @@ async def check_angles_status(job_id: str, model_id: str = "qwen_multiangle"):
 # Shot Video Generation (multi-take, model-aware references)
 # =============================================================================
 
-# In-memory store: job_id → {shot_id, project_id, model_id, take_id, request}
+# Active job metadata must survive a backend restart so a completed provider job
+# can still be attached to its shot. Keep it outside VAULT_DIR, which is mounted
+# as public static assets.
+VIDEO_JOB_STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "video_jobs"
 _video_jobs: dict = {}
+
+
+def _video_job_file(project_id: str) -> Path:
+    project_key = hashlib.sha256(project_id.encode("utf-8")).hexdigest()
+    return VIDEO_JOB_STATE_DIR / f"{project_key}.json"
+
+
+def _read_video_jobs(project_id: str) -> dict:
+    path = _video_job_file(project_id)
+    try:
+        with path.open("r", encoding="utf-8") as file:
+            value = json.load(file)
+        return value if isinstance(value, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_video_jobs(project_id: str, jobs: dict) -> None:
+    path = _video_job_file(project_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as file:
+            json.dump(jobs, file, indent=2, default=str)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _find_persisted_video_job(job_id: str) -> Optional[dict]:
+    if not VIDEO_JOB_STATE_DIR.exists():
+        return None
+    for path in VIDEO_JOB_STATE_DIR.glob("*.json"):
+        try:
+            with path.open("r", encoding="utf-8") as file:
+                jobs = json.load(file)
+            info = jobs.get(job_id) if isinstance(jobs, dict) else None
+            if isinstance(info, dict) and info.get("project_id"):
+                return info
+        except (OSError, json.JSONDecodeError):
+            continue
+    return None
+
+
+async def _register_video_job(job_id: str, info: dict) -> None:
+    _video_jobs[job_id] = info
+    project_id = info.get("project_id")
+    if not project_id:
+        return
+    try:
+        async with _vault_write_lock():
+            jobs = await asyncio.to_thread(_read_video_jobs, project_id)
+            jobs[job_id] = info
+            await asyncio.to_thread(_write_video_jobs, project_id, jobs)
+    except Exception as exc:
+        # The provider has already accepted the job. Keep current-process
+        # tracking alive if local disk persistence is temporarily unavailable.
+        print(f"[routes_shots] could not persist video job metadata: {type(exc).__name__}")
+
+
+async def _get_video_job(job_id: str) -> Optional[dict]:
+    info = _video_jobs.get(job_id)
+    if info:
+        return info
+    info = await asyncio.to_thread(_find_persisted_video_job, job_id)
+    if info:
+        _video_jobs[job_id] = info
+    return info
+
+
+async def _remove_video_job(job_id: str, project_id: Optional[str] = None) -> None:
+    info = _video_jobs.get(job_id)
+    project_id = project_id or (info or {}).get("project_id")
+    if project_id:
+        try:
+            async with _vault_write_lock():
+                jobs = await asyncio.to_thread(_read_video_jobs, project_id)
+                if job_id in jobs:
+                    del jobs[job_id]
+                    if jobs:
+                        await asyncio.to_thread(_write_video_jobs, project_id, jobs)
+                    else:
+                        await asyncio.to_thread(_video_job_file(project_id).unlink, missing_ok=True)
+        except Exception as exc:
+            print(f"[routes_shots] could not remove persisted video job metadata: {type(exc).__name__}")
+    _video_jobs.pop(job_id, None)
 
 
 async def _download_video_to_vault(project_id: str, shot_id: str, video_url: str, take_id: str) -> str:
@@ -1419,13 +1515,13 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
 
     # Create a take ID and track the job for later persistence
     take_id = str(uuid.uuid4())[:8]
-    _video_jobs[response.job_id] = {
+    await _register_video_job(response.job_id, {
         "shot_id": req.shot_id,
         "project_id": req.project_id,
         "model_id": req.model_id,
         "take_id": take_id,
         "request": {**req.model_dump(), "seed": effective_seed},
-    }
+    })
 
     return {
         **response.model_dump(),
@@ -1447,11 +1543,14 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
         raise HTTPException(status_code=400, detail=f"Unknown model: {model_id}")
 
     response = await driver.check_status(job_id)
+    job_info = await _get_video_job(job_id)
+
+    if response.status == GenerationStatus.FAILED and job_info:
+        await _remove_video_job(job_id, job_info.get("project_id"))
 
     # If completed, persist the take to the shot
     if response.status == GenerationStatus.COMPLETED and response.video_url:
       try:
-        job_info = _video_jobs.get(job_id)
         if job_info:
             shot_id = job_info["shot_id"]
             project_id = job_info["project_id"]
@@ -1529,8 +1628,8 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                         shot["updated_at"] = datetime.utcnow().isoformat()
                         _save_shots(project_id, shots)
 
-            # Remove job from memory after processing
-            _video_jobs.pop(job_id, None)
+            # Remove durable tracking only after the shot update has completed.
+            await _remove_video_job(job_id, project_id)
 
             # Override video_url with the local vault path so the frontend
             # can play it from our backend instead of the raw ComfyUI URL
@@ -1741,7 +1840,7 @@ async def generate_retake(
         return response.model_dump()
 
     take_id = f"retake_{str(uuid.uuid4())[:8]}"
-    _video_jobs[response.job_id] = {
+    await _register_video_job(response.job_id, {
         "shot_id": shot_id,
         "project_id": project_id,
         "model_id": model_id,
@@ -1751,7 +1850,7 @@ async def generate_retake(
         "original_video_path": video_path,
         "start_seconds": start_seconds,
         "end_seconds": end_seconds,
-    }
+    })
 
     return {
         **response.model_dump(),

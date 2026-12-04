@@ -21,3 +21,6 @@ out/
 # OS
 .DS_Store
 Thumbs.db
+
+# Runtime job metadata (kept outside the public asset vault)
+/backend/.state/
