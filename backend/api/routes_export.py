@@ -6,6 +6,7 @@ from the project timeline.
 """
 
 import json
+import uuid
 from pathlib import Path
 from datetime import datetime
 from typing import Optional
@@ -13,8 +14,22 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 
+from core.logic.job_ledger import upsert_job
+
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
+
+
+def _record_export(project_id: str, export_format: str, clip_count: int) -> None:
+    upsert_job(
+        "export",
+        f"{export_format}-{uuid.uuid4().hex}",
+        project_id=project_id,
+        status="succeeded",
+        request_snapshot={"format": export_format},
+        result_snapshot={"format": export_format, "video_clip_count": clip_count},
+        metadata={"source_stage": "delivery"},
+    )
 
 
 @router.get("/{project_id}/edl")
@@ -59,6 +74,8 @@ async def export_edl(project_id: str):
             edl_lines.append(f"* SOURCE FILE: {source}")
             edl_lines.append("")
             clip_num += 1
+
+    _record_export(project_id, "edl", clip_num - 1)
 
     return PlainTextResponse(
         content="\n".join(edl_lines),
@@ -122,6 +139,8 @@ async def export_xml(project_id: str):
                 f'          </clipitem>',
             ])
             clip_num += 1
+
+    _record_export(project_id, "xml", clip_num - 1)
 
     xml_parts.extend([
         '        </track>',

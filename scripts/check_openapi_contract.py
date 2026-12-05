@@ -37,6 +37,7 @@ REQUIRED_PATHS = {
     "/api/usage/{project_id}",
     "/api/settings/templates",
     "/api/resource-status",
+    "/api/tasks/{project_id}",
 }
 
 
@@ -50,6 +51,7 @@ REQUIRED_METHODS = {
     "/api/usage/{project_id}": {"get"},
     "/api/settings/templates": {"get"},
     "/api/resource-status": {"get"},
+    "/api/tasks/{project_id}": {"get"},
 }
 
 

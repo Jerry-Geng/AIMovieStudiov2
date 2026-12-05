@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useStudioStore } from "@/lib/store";
-import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget } from "@/lib/api";
+import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget, type ProjectTask } from "@/lib/api";
 import { AssetLibrary } from "@/components/library/MediaLibrary";
 import { ShotComposer } from "@/components/shots/ShotComposer";
 import { InspectorPanel } from "@/components/studio/InspectorPanel";
@@ -11,7 +11,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, Image, Loader2, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive } from "lucide-react";
+import { Film, Image, Loader2, ListTodo, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -25,6 +25,7 @@ import { UsagePanel } from "@/components/shared/UsagePanel";
 import { WorkflowSharePanel } from "@/components/shared/WorkflowSharePanel";
 import { ProjectSyncControl } from "@/components/shared/ProjectSyncControl";
 import { ProjectBackupPanel } from "@/components/shared/ProjectBackupPanel";
+import { TaskCenterPanel } from "@/components/shared/TaskCenterPanel";
 import { normalizeWorkspaceStage, WorkspaceStageNav, type WorkspaceStage } from "@/components/workspace/WorkspaceStageNav";
 
 export default function ProjectWorkspacePage() {
@@ -48,6 +49,7 @@ export default function ProjectWorkspacePage() {
   const [showSettings, setShowSettings] = useState(false);
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
   const [showDirector, setShowDirector] = useState(false);
+  const [showTasks, setShowTasks] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showSync, setShowSync] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
@@ -239,6 +241,29 @@ export default function ProjectWorkspacePage() {
     router.replace(`/project/${encodeURIComponent(projectId)}?${nextParams.toString()}`, { scroll: false });
   }, [projectId, router, searchParams]);
 
+  const openTaskSource = useCallback((task: ProjectTask) => {
+    setShowTasks(false);
+    if (task.source.stage === "canvas") {
+      selectStage("canvas");
+      return;
+    }
+    if (task.source.stage === "timeline") {
+      selectStage("timeline");
+      return;
+    }
+    if (task.source.stage === "delivery") {
+      selectStage("delivery");
+      return;
+    }
+    if (task.shot_id) {
+      setSelectedSceneId(task.scene_id);
+      setSelectedShotId(task.shot_id);
+      setInspectorCollapsed(false);
+      setActiveInspector("shot");
+    }
+    selectStage("generate");
+  }, [selectStage, setActiveInspector, setSelectedSceneId, setSelectedShotId]);
+
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
     if (activeStage === "canvas") {
@@ -266,7 +291,7 @@ export default function ProjectWorkspacePage() {
       setInspectorCollapsed(false);
       setActiveInspector("generate");
     }
-  }, [activeStage, setActiveInspector, setTimelineDockOpen]);
+  }, [activeStage, selectedShotId, setActiveInspector, setTimelineDockOpen]);
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
@@ -308,6 +333,16 @@ export default function ProjectWorkspacePage() {
           >
             <MessagesSquare className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">导演</span>
+          </button>
+
+          {/* Unified task center */}
+          <button
+            onClick={() => setShowTasks(true)}
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            title="统一任务中心"
+          >
+            <ListTodo className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">任务</span>
           </button>
 
           {/* Timeline dock toggle */}
@@ -642,6 +677,7 @@ export default function ProjectWorkspacePage() {
       {showUsage && <UsagePanel projectId={projectId} onClose={() => setShowUsage(false)} />}
       {showWorkflowShare && <WorkflowSharePanel projectId={projectId} onClose={() => setShowWorkflowShare(false)} />}
       {showBackups && <ProjectBackupPanel projectId={projectId} onClose={() => setShowBackups(false)} onRestored={refreshProject} />}
+      {showTasks && <TaskCenterPanel projectId={projectId} onClose={() => setShowTasks(false)} onOpenSource={openTaskSource} />}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
 
       {/* Screenplay Import Modal */}

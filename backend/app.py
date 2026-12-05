@@ -143,6 +143,7 @@ from api.routes_sync import router as sync_router
 from api.routes_usage import router as usage_router
 from api.routes_project_sync import router as project_sync_router
 from api.routes_project_backups import router as project_backups_router
+from api.routes_tasks import router as tasks_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -189,3 +190,4 @@ app.include_router(sync_router, prefix="/api/sync", tags=["Sync"])
 app.include_router(usage_router, prefix="/api/usage", tags=["Usage"])
 app.include_router(project_sync_router, prefix="/api/project-sync", tags=["Project Sync"])
 app.include_router(project_backups_router, prefix="/api/project-backups", tags=["Project Backups"])
+app.include_router(tasks_router, prefix="/api/tasks", tags=["Tasks"])

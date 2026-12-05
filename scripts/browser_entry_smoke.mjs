@@ -76,6 +76,12 @@ if (projects.length > 0) {
     throw new Error(`${detailPath}: returned project id does not match the list`);
   }
 
+  const tasksPath = `/api/tasks/${encodeURIComponent(projectId)}`;
+  const tasks = parseJson(tasksPath, (await request(tasksPath)).body);
+  if (tasks.project_id !== projectId || !Array.isArray(tasks.tasks)) {
+    throw new Error(`${tasksPath}: expected a project task response`);
+  }
+
   for (const stage of ["script", "canvas", "timeline", "delivery"]) {
     const workspacePath = `/project/${encodeURIComponent(projectId)}?stage=${stage}`;
     const workspace = await request(workspacePath);

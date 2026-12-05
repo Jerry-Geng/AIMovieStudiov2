@@ -4971,6 +4971,86 @@ export async function controlProductionNodeRun(
   return response.json();
 }
 
+// Unified project task center. The server returns ledger-backed summaries and
+// only exposes controls that the underlying task type actually supports.
+export type TaskControlAction = "pause" | "resume" | "retry" | "cancel";
+
+export interface TaskSource {
+  stage: string;
+  scene_id: string | null;
+  shot_id: string | null;
+  node_id: string | null;
+}
+
+export interface ProjectTask {
+  task_id: string;
+  job_type: string;
+  label: string;
+  status: string;
+  progress: number | null;
+  model_id: string | null;
+  scene_id: string | null;
+  shot_id: string | null;
+  created_at: string;
+  updated_at: string;
+  error: string | null;
+  actions: TaskControlAction[];
+  source: TaskSource;
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectTaskResponse {
+  project_id: string;
+  total: number;
+  active_count: number;
+  tasks: ProjectTask[];
+}
+
+export interface ProjectTaskFilters {
+  status?: string;
+  jobType?: string;
+  sceneId?: string;
+  shotId?: string;
+  updatedAfter?: string;
+  limit?: number;
+}
+
+export async function fetchProjectTasks(projectId: string, filters: ProjectTaskFilters = {}): Promise<ProjectTaskResponse> {
+  const params = new URLSearchParams();
+  if (filters.status) params.set("status", filters.status);
+  if (filters.jobType) params.set("job_type", filters.jobType);
+  if (filters.sceneId) params.set("scene_id", filters.sceneId);
+  if (filters.shotId) params.set("shot_id", filters.shotId);
+  if (filters.updatedAfter) params.set("updated_after", filters.updatedAfter);
+  if (filters.limit) params.set("limit", String(filters.limit));
+  const query = params.toString();
+  const response = await fetch(`${API_BASE}/tasks/${encodeURIComponent(projectId)}${query ? `?${query}` : ""}`, { cache: "no-store" });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to load project tasks: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function controlProjectTask(
+  projectId: string,
+  task: ProjectTask,
+  action: TaskControlAction,
+): Promise<{ action: TaskControlAction; task: ProjectTask; result: unknown }> {
+  const [jobType, ...jobIdParts] = task.task_id.split(":");
+  const jobId = jobIdParts.join(":");
+  const response = await fetch(`${API_BASE}/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(jobType)}/${encodeURIComponent(jobId)}/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to ${action} project task: ${response.status}`);
+  }
+  return response.json();
+}
+
 // ---------------------------------------------------------------------------
 // Local workstation authentication and project membership
 // ---------------------------------------------------------------------------
