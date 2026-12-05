@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Optional, List, Dict, Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
+from core.security import redact_sensitive
 from .camera import CameraParams, CameraMovement
 
 
@@ -75,6 +76,14 @@ class GenerationRecipe(BaseModel):
     workflow_hash: Optional[str] = None
     reference_paths: List[str] = Field(default_factory=list)
     denoise: Optional[float] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def redact_credential_fields(cls, value):
+        if isinstance(value, dict) and isinstance(value.get("params"), dict):
+            value = dict(value)
+            value["params"] = redact_sensitive(value["params"])
+        return value
 
 
 class Shot(BaseModel):

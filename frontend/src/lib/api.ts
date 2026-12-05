@@ -1101,7 +1101,8 @@ export async function deleteApiKey(keyName: string): Promise<{ status: string }>
 // ComfyUI Server Config
 export interface ComfyConfig {
   url: string;
-  auth_token: string;
+  auth_token_configured: boolean;
+  auth_token_masked?: string;
   is_remote: boolean;
   models_dir: string;
   loras_dir: string;
@@ -1112,6 +1113,32 @@ export interface ComfyConfig {
 
 export async function getComfyConfig(): Promise<ComfyConfig> {
   const resp = await fetch(`${API_BASE}/settings/comfy-config`);
+  return resp.json();
+}
+
+export interface DriverConfigStatus {
+  driver_id: string;
+  display_name: string;
+  kind: "comfyui" | "cloud" | "workflow" | "service";
+  category: string;
+  status: string;
+  endpoint?: string | null;
+  credential_ref?: string | null;
+  credential_configured: boolean;
+  credential_masked?: string | null;
+  model_ids: string[];
+  detail: string;
+}
+
+export interface DriverConfigResponse {
+  version: number;
+  generated_at: string;
+  drivers: DriverConfigStatus[];
+}
+
+export async function getDriverConfig(): Promise<DriverConfigResponse> {
+  const resp = await fetch(`${API_BASE}/driver-config`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Could not load driver config (HTTP ${resp.status})`);
   return resp.json();
 }
 

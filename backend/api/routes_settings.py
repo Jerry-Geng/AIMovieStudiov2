@@ -12,6 +12,8 @@ from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel
 from typing import Optional, Dict, List
 
+from core.security import mask_secret, public_endpoint, redact_sensitive
+
 router = APIRouter()
 
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -112,7 +114,7 @@ def load_api_keys_into_env():
     comfy_config = settings.get("comfy_config", {})
     if comfy_config.get("url"):
         os.environ["COMFY_URL"] = comfy_config["url"]
-        print(f"[Settings] Loaded ComfyUI URL from settings.json: {comfy_config['url']}")
+        print(f"[Settings] Loaded ComfyUI URL from settings.json: {public_endpoint(comfy_config['url'])}")
     if comfy_config.get("auth_token"):
         os.environ["COMFY_AUTH_TOKEN"] = comfy_config["auth_token"]
 
@@ -230,8 +232,9 @@ async def get_comfy_config():
         if detected:
             models_dir = detected
     return {
-        "url": comfy.get("url", os.getenv("COMFY_URL", "http://127.0.0.1:8188")),
-        "auth_token": comfy.get("auth_token", ""),
+        "url": public_endpoint(comfy.get("url", os.getenv("COMFY_URL", "http://127.0.0.1:8188"))),
+        "auth_token_configured": bool(comfy.get("auth_token") or os.getenv("COMFY_AUTH_TOKEN", "")),
+        "auth_token_masked": mask_secret(comfy.get("auth_token") or os.getenv("COMFY_AUTH_TOKEN", "")),
         "is_remote": comfy.get("is_remote", False),
         "models_dir": models_dir,
         "loras_dir": comfy.get("loras_dir", os.getenv("COMFY_LORAS_DIR", "")),
@@ -244,6 +247,7 @@ async def get_comfy_config():
 class SaveComfyConfigRequest(BaseModel):
     url: str
     auth_token: Optional[str] = ""
+    clear_auth_token: bool = False
     is_remote: bool = False
     models_dir: Optional[str] = ""
     loras_dir: Optional[str] = ""
@@ -256,9 +260,13 @@ async def save_comfy_config(req: SaveComfyConfigRequest):
     """Save ComfyUI server configuration."""
     settings = _load_settings()
     extra_dirs = [d for d in (req.extra_model_dirs or []) if d.strip()]
+    previous_comfy = settings.get("comfy_config", {}) if isinstance(settings, dict) else {}
+    previous_token = previous_comfy.get("auth_token") or os.getenv("COMFY_AUTH_TOKEN", "")
+    requested_token = (req.auth_token or "").strip()
+    auth_token = "" if req.clear_auth_token else (requested_token or previous_token)
     settings["comfy_config"] = {
         "url": req.url,
-        "auth_token": req.auth_token or "",
+        "auth_token": auth_token,
         "is_remote": req.is_remote,
         "models_dir": req.models_dir or "",
         "loras_dir": req.loras_dir or "",
@@ -269,8 +277,8 @@ async def save_comfy_config(req: SaveComfyConfigRequest):
 
     # Update env immediately
     os.environ["COMFY_URL"] = req.url
-    if req.auth_token:
-        os.environ["COMFY_AUTH_TOKEN"] = req.auth_token
+    if auth_token:
+        os.environ["COMFY_AUTH_TOKEN"] = auth_token
     elif "COMFY_AUTH_TOKEN" in os.environ:
         del os.environ["COMFY_AUTH_TOKEN"]
     if req.models_dir:
@@ -291,7 +299,7 @@ async def save_comfy_config(req: SaveComfyConfigRequest):
     elif "COMFY_EXTRA_MODEL_DIRS" in os.environ:
         del os.environ["COMFY_EXTRA_MODEL_DIRS"]
 
-    print(f"[Settings] Saved ComfyUI config: url={req.url}, remote={req.is_remote}, models_dir={req.models_dir or '(not set)'}, loras_dir={req.loras_dir or '(not set)'}, extra_dirs={len(extra_dirs)}")
+    print(f"[Settings] Saved ComfyUI config: url={public_endpoint(req.url)}, remote={req.is_remote}, models_dir={req.models_dir or '(not set)'}, loras_dir={req.loras_dir or '(not set)'}, extra_dirs={len(extra_dirs)}")
     return {"status": "ok"}
 
 
@@ -349,14 +357,15 @@ async def register_workflow(req: RegisterWorkflowRequest):
     if driver_id in existing_ids and driver_id not in custom_ids:
         raise HTTPException(status_code=409, detail=f"driver_id '{driver_id}' conflicts with a built-in driver")
 
-    # Save workflow JSON file
+    # Save a credential-safe workflow JSON file. Custom workflow files are
+    # shared project inputs, so they must not retain auth headers or tokens.
     WORKFLOWS_DIR.mkdir(parents=True, exist_ok=True)
     workflow_path = WORKFLOWS_DIR / f"{driver_id}.json"
-    workflow_path.write_text(json.dumps(req.workflow_json, indent=2))
+    wf_json = redact_sensitive(req.workflow_json)
+    workflow_path.write_text(json.dumps(wf_json, indent=2))
     print(f"[Workflows] Saved workflow JSON to {workflow_path}")
 
     # Auto-detect capabilities from workflow JSON
-    wf_json = req.workflow_json
     supports_megapixels = False
     if isinstance(wf_json, dict):
         for nid, nd in wf_json.items():

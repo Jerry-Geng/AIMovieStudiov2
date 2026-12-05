@@ -14,9 +14,10 @@ import {
 } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
 import { ModelCatalogPanel } from "./ModelCatalogPanel";
+import { DriverConfigPanel } from "./DriverConfigPanel";
 import {
   X, Key, Upload, Loader2, Check, ExternalLink, Trash2,
-  Plus, Box, ChevronDown, Settings, FileJson, Layers, Server, AlertCircle, Database,
+  Plus, Box, ChevronDown, Settings, FileJson, Layers, Server, AlertCircle, Database, Activity,
 } from "lucide-react";
 
 interface SettingsPanelProps {
@@ -149,7 +150,9 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     try {
       const cfg = await getComfyConfig();
       setComfyUrl(cfg.url);
-      setComfyAuth(cfg.auth_token || "");
+      // The backend deliberately never returns the raw auth token. An empty
+      // field means "keep the configured token" when saving.
+      setComfyAuth("");
       setComfyRemote(cfg.is_remote);
       setComfyModelsDir(cfg.models_dir || "");
       setComfyModelsDirAutoDetected(cfg.models_dir_auto_detected || false);
@@ -460,13 +463,13 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 </div>
                 <div>
                   <label className="block text-[10px] font-semibold text-studio-muted uppercase tracking-wider mb-1">
-                    Auth Token <span className="normal-case opacity-50">(optional — for cloud instances)</span>
+                    Auth Token <span className="normal-case opacity-50">(optional — leave blank to keep the configured token)</span>
                   </label>
                   <input
                     value={comfyAuth}
                     onChange={(e) => setComfyAuth(e.target.value)}
                     type="password"
-                    placeholder="Bearer token or API key"
+                    placeholder="Leave blank to keep the configured token"
                     className="w-full bg-studio-panel border border-studio-border rounded-lg px-2.5 py-1.5 text-xs focus:border-studio-accent focus:outline-none"
                   />
                 </div>
@@ -697,6 +700,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
             {keyMsg && <p className="text-[10px] text-green-500 mt-2">{keyMsg}</p>}
             {keyError && <p className="text-[10px] text-studio-danger mt-2">{keyError}</p>}
+          </CollapsibleSection>
+
+          {/* Driver configuration and health */}
+          <CollapsibleSection icon={Activity} title="Driver Configuration & Health" badge="credentials isolated">
+            <DriverConfigPanel />
           </CollapsibleSection>
 
           {/* Unified capability catalog */}

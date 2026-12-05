@@ -44,6 +44,7 @@ from core.logic.asset_primary_versions import primary_image_versions, project_pr
 from core.logic.shot_asset_references import shot_asset_reference_image
 from core.logic.video_take_recipe import restore_draft_request
 from core.logic.job_ledger import upsert_job
+from core.security import redact_sensitive
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -69,7 +70,7 @@ def _load_shots(project_id: str) -> List[dict]:
 
 def _save_shots(project_id: str, shots: List[dict]):
     with open(_shots_index(project_id), "w") as f:
-        json.dump(shots, f, indent=2, default=str)
+        json.dump(redact_sensitive(shots), f, indent=2, default=str)
 
 
 def _find_shot(project_id: str, shot_id: str) -> Optional[dict]:
@@ -1542,7 +1543,7 @@ def _write_video_jobs(project_id: str, jobs: dict) -> None:
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("w", encoding="utf-8") as file:
-            json.dump(jobs, file, indent=2, default=str)
+            json.dump(redact_sensitive(jobs), file, indent=2, default=str)
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary, path)
@@ -2014,7 +2015,7 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                             "mode": req_data.get("mode"),
                             "resolution": req_data.get("resolution", "native"),
                             "reference_image_paths": req_data.get("resolved_reference_image_paths", req_data.get("reference_image_paths", [])),
-                            "generation_request": req_data.get("generation_request"),
+                            "generation_request": redact_sensitive(req_data.get("generation_request")),
                             "source_draft_take_id": req_data.get("source_draft_take_id"),
                             "created_at": datetime.utcnow().isoformat(),
                             "selected": select_new_take,
@@ -2501,7 +2502,7 @@ def _write_persisted_long_take_job(job_id: str, job: dict) -> None:
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("w", encoding="utf-8") as file:
-            json.dump({"version": 1, "job": job}, file, indent=2, default=str)
+            json.dump(redact_sensitive({"version": 1, "job": job}), file, indent=2, default=str)
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary, path)

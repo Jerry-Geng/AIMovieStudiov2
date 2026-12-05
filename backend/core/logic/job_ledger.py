@@ -11,6 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Iterable
 
+from core.security import redact_sensitive
+
 
 LEDGER_SCHEMA_VERSION = 1
 LEDGER_DIR = Path(__file__).resolve().parents[2] / ".state" / "job_ledger"
@@ -90,17 +92,17 @@ def upsert_job(
             "status": status,
             "created_at": previous.get("created_at") or _now(),
             "updated_at": _now(),
-            "request_snapshot": (
+            "request_snapshot": redact_sensitive(
                 request_snapshot if request_snapshot is not None
                 else previous.get("request_snapshot")
             ),
-            "state": state if state is not None else previous.get("state"),
-            "result_snapshot": (
+            "state": redact_sensitive(state if state is not None else previous.get("state")),
+            "result_snapshot": redact_sensitive(
                 result_snapshot if result_snapshot is not None
                 else previous.get("result_snapshot")
             ),
-            "error": None if clear_error else (error if error is not None else previous.get("error")),
-            "metadata": metadata if metadata is not None else previous.get("metadata", {}),
+            "error": None if clear_error else redact_sensitive(error if error is not None else previous.get("error")),
+            "metadata": redact_sensitive(metadata if metadata is not None else previous.get("metadata", {})),
         }
         path = _job_path(root, job_type, job_id)
         path.parent.mkdir(parents=True, exist_ok=True)
