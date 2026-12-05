@@ -38,6 +38,7 @@ from core.drivers import get_image_driver, get_video_driver
 from core.drivers.base import VideoGenerationRequest, VideoGenerationMode, AspectRatio, GenerationStatus
 from core.logic.prompt_builder import build_prompt, parse_dialogue_tags, build_qwen_reference_prompt, character_name_matches
 from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
+from core.logic.screenplay_assets import can_sync_screenplay_assets, sync_screenplay_assets
 from core.logic.video_take_recipe import restore_draft_request
 
 router = APIRouter()
@@ -257,35 +258,11 @@ async def create_shot(req: ShotCreateRequest):
     shot_id = str(uuid.uuid4())
     now = datetime.utcnow().isoformat()
 
-    scene = None
-    recipe_assets: List[dict] = []
-    if req.scene_id:
-        scenes = _load_scenes(req.project_id)
-        scene = next((s for s in scenes if s["id"] == req.scene_id), None)
-        if scene:
-            recipe_assets = build_scene_recipe_assets(scene, _load_assets(req.project_id))
-
-    auto_assets: List[dict] = []
-    asset_positions: dict = {}
-
-    def merge_asset(asset: dict, replace_existing: bool = False):
-        asset_id = asset.get("asset_id")
-        if not asset_id:
-            return
-        if asset_id in asset_positions:
-            if replace_existing:
-                auto_assets[asset_positions[asset_id]] = asset
-            return
-        asset_positions[asset_id] = len(auto_assets)
-        auto_assets.append(asset)
-
-    for asset in recipe_assets:
-        merge_asset(asset)
-
-    # Explicit shot-level references override matching scene snapshots and append
-    # new references without dropping the rest of the scene recipe.
-    for asset in req.assets:
-        merge_asset(asset.model_dump(), replace_existing=True)
+    scenes = _load_scenes(req.project_id) if req.scene_id else []
+    scene = next((item for item in scenes if item["id"] == req.scene_id), None)
+    project_assets = _load_assets(req.project_id) if scene else []
+    recipe_assets = build_scene_recipe_assets(scene, project_assets) if scene else []
+    breakdown = (scene or {}).get("script_breakdown") or []
 
     shot = {
         "id": shot_id,
@@ -299,8 +276,8 @@ async def create_shot(req: ShotCreateRequest):
         "script_breakdown_index": req.script_breakdown_index,
         "hidden": req.hidden,
         "sequence_order": len(_load_shots(req.project_id)),
-        "assets": auto_assets,
-        "scene_asset_ids": list(dict.fromkeys(asset["asset_id"] for asset in recipe_assets if asset.get("asset_id"))),
+        "assets": [asset.model_dump() for asset in req.assets],
+        "scene_asset_ids": [],
         "shot_asset_ids": list(dict.fromkeys(asset.asset_id for asset in req.assets)),
         "excluded_scene_asset_ids": [],
         "frame_image_path": None,
@@ -316,10 +293,51 @@ async def create_shot(req: ShotCreateRequest):
         "created_at": now,
         "updated_at": now,
     }
+    index = req.script_breakdown_index
+    if scene and index is not None and index < len(breakdown) and can_sync_screenplay_assets(shot):
+        sync_screenplay_assets(shot, breakdown[index], scene, project_assets, recipe_assets)
+    else:
+        sync_scene_recipe_into_shot(shot, recipe_assets)
     shots = _load_shots(req.project_id)
     shots.append(shot)
     _save_shots(req.project_id, shots)
     return shot
+
+
+@router.post("/{project_id}/{shot_id}/sync-screenplay-assets")
+async def sync_shot_screenplay_assets(project_id: str, shot_id: str, scene_id: str, index: int):
+    """Sync an existing draft to its current server-side plan entry."""
+    shots = _load_shots(project_id)
+    shot = next((item for item in shots if item["id"] == shot_id), None)
+    if not shot:
+        raise HTTPException(status_code=404, detail="Shot not found")
+    if shot.get("scene_id") != scene_id:
+        raise HTTPException(status_code=409, detail="Shot has moved to another scene")
+    if not can_sync_screenplay_assets(shot):
+        return {"linked": 0, "removed": 0}
+    old_index = shot.get("script_breakdown_index")
+    if old_index is not None and old_index != index:
+        raise HTTPException(status_code=409, detail="Shot belongs to a different storyboard entry")
+    scene = next((item for item in _load_scenes(project_id) if item["id"] == scene_id), None)
+    breakdown = (scene or {}).get("script_breakdown") or []
+    if not scene or not 0 <= index < len(breakdown):
+        raise HTTPException(status_code=404, detail="Storyboard entry not found")
+
+    before = dict(shot)
+    project_assets = _load_assets(project_id)
+    shot["script_breakdown_index"] = index
+    sync_screenplay_assets(
+        shot, breakdown[index], scene, project_assets, build_scene_recipe_assets(scene, project_assets),
+    )
+    if shot != before:
+        shot["updated_at"] = datetime.utcnow().isoformat()
+        _save_shots(project_id, shots)
+    old_refs = {item["asset_id"]: item for item in (before.get("assets") or []) if item.get("asset_id")}
+    new_refs = {item["asset_id"]: item for item in shot.get("assets", []) if item.get("asset_id")}
+    return {
+        "linked": sum(old_refs.get(asset_id) != item for asset_id, item in new_refs.items()),
+        "removed": len(old_refs.keys() - new_refs.keys()),
+    }
 
 
 # =============================================================================
@@ -865,6 +883,10 @@ async def update_shot(project_id: str, shot_id: str, updates: dict):
             previous_scene_asset_ids = set(s.get("scene_asset_ids") or [])
             previous_shot_asset_ids = set(s.get("shot_asset_ids") or [])
             previous_excluded_ids = set(s.get("excluded_scene_asset_ids") or [])
+            previous_plan_ids = {
+                item["asset_id"] for item in (s.get("screenplay_assets") or []) if item.get("asset_id")
+            }
+            excluded_plan_ids = set(s.get("excluded_screenplay_asset_ids") or [])
 
             if assets_updated:
                 next_assets = updates.get("assets") or []
@@ -892,7 +914,7 @@ async def update_shot(project_id: str, shot_id: str, updates: dict):
                     if "scene_asset_ids" not in s:
                         previous_scene_asset_ids = previous_ids.intersection(recipe_ids)
                     if "shot_asset_ids" not in s:
-                        previous_shot_asset_ids = previous_ids - previous_scene_asset_ids
+                        previous_shot_asset_ids = previous_ids - previous_scene_asset_ids - previous_plan_ids
                     next_by_id = {
                         item.get("asset_id"): item for item in next_assets
                         if isinstance(item, dict) and item.get("asset_id")
@@ -903,15 +925,24 @@ async def update_shot(project_id: str, shot_id: str, updates: dict):
                     }
                     next_ids = set(next_by_id)
                     next_shot_asset_ids = previous_shot_asset_ids.intersection(next_ids)
+                    auto_ids = previous_scene_asset_ids | previous_plan_ids
                     for asset_id, item in next_by_id.items():
-                        if asset_id not in previous_scene_asset_ids or previous_by_id.get(asset_id) != item:
+                        if asset_id not in auto_ids or previous_by_id.get(asset_id) != item:
                             next_shot_asset_ids.add(asset_id)
+                    excluded_plan_ids.update(previous_plan_ids.intersection(previous_ids - next_ids))
+                    excluded_plan_ids.difference_update(next_ids)
                     next_excluded_ids = (previous_excluded_ids | (previous_scene_asset_ids - next_ids))
                     next_excluded_ids.intersection_update(recipe_ids)
                     next_excluded_ids.difference_update(next_ids)
                     next_scene_asset_ids = previous_scene_asset_ids.intersection(recipe_ids, next_ids)
 
             s.update(updates)
+            if next_scene_id != previous_scene_id:
+                s.pop("screenplay_assets", None)
+                s.pop("excluded_screenplay_asset_ids", None)
+                s["script_breakdown_index"] = updates.get("script_breakdown_index")
+            elif assets_updated and "screenplay_assets" in s:
+                s["excluded_screenplay_asset_ids"] = sorted(excluded_plan_ids)
             if assets_updated:
                 s["scene_asset_ids"] = list(dict.fromkeys(next_scene_asset_ids))
                 s["shot_asset_ids"] = list(dict.fromkeys(next_shot_asset_ids))

@@ -15,6 +15,7 @@ from core.schemas.scene import Scene, SceneCreateRequest, SceneAssetRef
 from core.schemas.shot import ShotType
 from core.schemas.camera import CameraMovement
 from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
+from core.logic.screenplay_assets import can_sync_screenplay_assets, sync_screenplay_assets
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -262,6 +263,8 @@ async def update_scene_script_breakdown(
     if shots_path.exists():
         with open(shots_path, "r") as f:
             shots = json.load(f)
+        project_assets = _load_assets(project_id)
+        recipe_assets = build_scene_recipe_assets(scene, project_assets)
         for shot in shots:
             if shot.get("scene_id") != scene_id:
                 continue
@@ -270,17 +273,18 @@ async def update_scene_script_breakdown(
                 continue
             old_fields = _script_breakdown_shot_fields(old_breakdown[index], index)
             new_fields = _script_breakdown_shot_fields(new_breakdown[index], index)
-            shot_changed = False
+            before = dict(shot)
             preserved_override = False
             for field in ("name", "shot_type", "description", "camera_movement", "planned_video_duration_seconds"):
                 if old_fields[field] == new_fields[field]:
                     continue
                 if shot.get(field) == old_fields[field]:
                     shot[field] = new_fields[field]
-                    shot_changed = True
                 else:
                     preserved_override = True
-            if shot_changed:
+            if can_sync_screenplay_assets(shot):
+                sync_screenplay_assets(shot, new_breakdown[index], scene, project_assets, recipe_assets)
+            if shot != before:
                 shot["updated_at"] = datetime.utcnow().isoformat()
                 shots_synced += 1
                 shots_changed = True

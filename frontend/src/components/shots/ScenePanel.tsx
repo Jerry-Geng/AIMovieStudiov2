@@ -3,17 +3,15 @@
 import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
-  indexScreenplayAssets,
-  mergeScreenplayAssetRefs,
+  indexScreenplayCharacters,
   normalizeScreenplayAssetName,
-  screenplayAssetRefs,
-  type ScreenplayAssetIndexes,
+  suggestScreenplayCharacterIds,
 } from "@/lib/screenplayAssetRefs";
 import {
   fetchAssets, fetchScenes, createScene, updateScene, deleteScene, deleteAllScenes,
   addSceneReferenceAsset, removeSceneReferenceAsset,
   updateSceneReferenceRetention, syncSceneRecipeToShots, updateSceneScriptBreakdown,
-  fetchShots, createShot, updateShot,
+  fetchShots, createShot, syncShotScreenplayAssets,
   type AssetResponse, type SceneResponse, type SceneScriptBreakdownShot, type ShotAssetRef, type ShotResponse,
 } from "@/lib/api";
 import { Plus, Trash2, Film, Sun, Moon, Sunrise, Sunset, Building2, X, Layers, PanelLeftClose, PanelLeftOpen, Clapperboard, Copy, Check, Maximize2, RefreshCw, Loader2 } from "lucide-react";
@@ -163,7 +161,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     setLoadingBreakdownAssets(true);
     try {
       const assets = await fetchAssets(projectId);
-      const indexes = indexScreenplayAssets(assets);
+      const characterIndex = indexScreenplayCharacters(assets);
       setScreenplayCharacterAssets(
         assets.filter((asset) => asset.type === "character" && !!asset.primary_image)
       );
@@ -174,9 +172,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
         if (Array.isArray(item.character_asset_ids)) {
           return { ...item, character_asset_ids: [...item.character_asset_ids] };
         }
-        const matchedIds = screenplayAssetRefs(item, scene, indexes)
-          .filter((asset) => asset.asset_type === "character")
-          .map((asset) => asset.asset_id);
+        const matchedIds = suggestScreenplayCharacterIds(item, characterIndex);
         return matchedIds.length > 0
           ? { ...item, character_asset_ids: matchedIds }
           : { ...item };
@@ -371,15 +367,15 @@ export function ScenePanel({ projectId }: { projectId: string }) {
 
   const createDraftShotsForScene = async (
     scene: SceneResponse,
-    assetIndexes: ScreenplayAssetIndexes,
     onProgress?: (current: number, total: number) => void,
-  ): Promise<{ created: number; skipped: number; linked: number; failures: string[] }> => {
+  ): Promise<{ created: number; skipped: number; linked: number; removed: number; failures: string[] }> => {
     const breakdown = scene.script_breakdown ?? [];
     let created = 0;
     let skipped = 0;
     let linked = 0;
+    let removed = 0;
     const failures: string[] = [];
-    if (breakdown.length === 0) return { created, skipped, linked, failures };
+    if (breakdown.length === 0) return { created, skipped, linked, removed, failures };
 
     const shotTypeOptions = new Set(SCREENPLAY_SHOT_TYPES.map((item) => item.value));
     const draftKey = (name: string, description: string) =>
@@ -403,7 +399,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       }
     } catch (err) {
       failures.push("Could not load existing shots: " + (err instanceof Error ? err.message : "Unknown error"));
-      return { created, skipped, linked, failures };
+      return { created, skipped, linked, removed, failures };
     }
 
     for (const [index, item] of breakdown.entries()) {
@@ -431,29 +427,17 @@ export function ScenePanel({ projectId }: { projectId: string }) {
         visualDirection ? "Visual direction: " + visualDirection : "",
       ].filter(Boolean).join("\n\n").trim() || item.description || name;
       const key = draftKey(name, description);
-      const roleAssets = screenplayAssetRefs(item, scene, assetIndexes);
       const existingShot =
         existingShotsByBreakdownIndex.get(index) ??
         legacyShotsByKey.get(key)?.shift();
       if (existingShot) {
         skipped += 1;
-        const currentAssets = existingShot.assets ?? [];
-        const assetMerge = mergeScreenplayAssetRefs(currentAssets, roleAssets);
-        const updates: Record<string, any> = {};
-        if (existingShot.script_breakdown_index !== index) {
-          updates.script_breakdown_index = index;
-        }
-        if (assetMerge.added > 0 || assetMerge.refreshed > 0) {
-          updates.assets = assetMerge.assets;
-        }
-        if (Object.keys(updates).length > 0) {
-          try {
-            const updatedShot = await updateShot(projectId, existingShot.id, updates);
-            existingShotsByBreakdownIndex.set(index, updatedShot);
-            linked += assetMerge.added + assetMerge.refreshed;
-          } catch (err) {
-            failures.push(name + ": could not update screenplay references: " + (err instanceof Error ? err.message : "Unknown error"));
-          }
+        try {
+          const synced = await syncShotScreenplayAssets(projectId, existingShot.id, scene.id, index);
+          linked += synced.linked;
+          removed += synced.removed;
+        } catch (err) {
+          failures.push(name + ": could not update screenplay references: " + (err instanceof Error ? err.message : "Unknown error"));
         }
         continue;
       }
@@ -461,34 +445,24 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       const shotType = shotTypeOptions.has(item.shot_type) ? item.shot_type : "medium";
       try {
         const newShot = await createShot(
-          projectId, name, description, scene.id, shotType, false, roleAssets, index,
+          projectId, name, description, scene.id, shotType, false, undefined, index,
           item.camera_movement ?? undefined, item.duration_seconds ?? undefined
         );
         existingShotsByBreakdownIndex.set(index, newShot);
         created += 1;
-        linked += roleAssets.length;
       } catch (err) {
         failures.push(name + ": " + (err instanceof Error ? err.message : "Could not create shot"));
       }
     }
-    return { created, skipped, linked, failures };
+    return { created, skipped, linked, removed, failures };
   };
 
   const handleCreateDraftShots = async (scene: SceneResponse) => {
     if (!(scene.script_breakdown?.length) || creatingDraftShotsSceneId) return;
     setCreatingDraftShotsSceneId(scene.id);
-    let assetIndexes = indexScreenplayAssets([]);
-    let assetLoadFailure = "";
-    try {
-      assetIndexes = indexScreenplayAssets(await fetchAssets(projectId));
-    } catch (err) {
-      assetLoadFailure = "Could not load project assets; automatic screenplay asset linking was skipped: " +
-        (err instanceof Error ? err.message : "Unknown error");
-    }
-    const result = await createDraftShotsForScene(scene, assetIndexes, (current, total) =>
+    const result = await createDraftShotsForScene(scene, (current, total) =>
       setDraftShotsProgress(current + "/" + total)
     );
-    if (assetLoadFailure) result.failures.unshift(assetLoadFailure);
     try {
       setShots(await fetchShots(projectId));
     } catch (err) {
@@ -497,7 +471,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     setCreatingDraftShotsSceneId(null);
     setDraftShotsProgress("");
     const summary = "Created " + result.created + " draft shot(s); skipped " + result.skipped +
-      " matching shot(s); linked " + result.linked + " screenplay asset reference(s).";
+      " matching shot(s); added or refreshed " + result.linked + " reference(s) and removed " + result.removed + ".";
     alert(result.failures.length > 0 ? summary + "\n" + result.failures.slice(0, 5).join("\n") : summary);
   };
 
@@ -508,22 +482,17 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     let created = 0;
     let skipped = 0;
     let linked = 0;
+    let removed = 0;
     const failures: string[] = [];
-    let assetIndexes = indexScreenplayAssets([]);
-    try {
-      assetIndexes = indexScreenplayAssets(await fetchAssets(projectId));
-    } catch (err) {
-      failures.push("Could not load project assets; automatic screenplay asset linking was skipped: " +
-        (err instanceof Error ? err.message : "Unknown error"));
-    }
 
     for (const [sceneIndex, scene] of screenplayScenes.entries()) {
       const sceneProgress = (current: number, total: number) =>
         setDraftShotsProgress((sceneIndex + 1) + "/" + screenplayScenes.length + " · " + current + "/" + total);
-      const result = await createDraftShotsForScene(scene, assetIndexes, sceneProgress);
+      const result = await createDraftShotsForScene(scene, sceneProgress);
       created += result.created;
       skipped += result.skipped;
       linked += result.linked;
+      removed += result.removed;
       failures.push(...result.failures.map((failure) => scene.name + ": " + failure));
     }
 
@@ -535,7 +504,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
     setCreatingDraftShotsSceneId(null);
     setDraftShotsProgress("");
     const summary = "Created " + created + " draft shot(s); skipped " + skipped +
-      " matching shot(s); linked " + linked + " screenplay asset reference(s).";
+      " matching shot(s); added or refreshed " + linked + " reference(s) and removed " + removed + ".";
     alert(failures.length > 0 ? summary + "\n" + failures.slice(0, 8).join("\n") : summary);
   };
 
@@ -1169,7 +1138,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                       Edit action, dialogue, performance notes, and transitions; imported text remains available below. Plan changes sync only to linked draft fields that still match the previous plan.
                     </p>
                     <p className="text-xs text-studio-muted/80 leading-relaxed">
-                      Selected character references are merged into draft shots when you run Add shots; existing shot references are preserved.
+                      Saving the plan updates its character and prop references on linked drafts. Manual shot references are preserved.
                     </p>
                     {breakdownError && <p role="alert" className="text-xs text-red-400">{breakdownError}</p>}
                     <div className="space-y-4">
@@ -1344,9 +1313,6 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                                   })}
                                 </div>
                               )}
-                              <p className="text-[10px] text-studio-muted/70">
-                                Selected props are merged into draft shots when you run Add shots.
-                              </p>
                             </div>
                             <label className="block space-y-1">
                               <span className="text-xs text-studio-muted">Visual direction</span>

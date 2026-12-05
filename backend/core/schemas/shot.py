@@ -85,6 +85,8 @@ class Shot(BaseModel):
     scene_asset_ids: List[str] = Field(default_factory=list)
     shot_asset_ids: List[str] = Field(default_factory=list)
     excluded_scene_asset_ids: List[str] = Field(default_factory=list)
+    screenplay_assets: List[ShotAssetRef] = Field(default_factory=list)
+    excluded_screenplay_asset_ids: List[str] = Field(default_factory=list)
     
     # Generated content
     frame_image_path: Optional[str] = None
@@ -259,6 +261,8 @@ class ShotResponse(BaseModel):
     scene_asset_ids: List[str] = Field(default_factory=list)
     shot_asset_ids: List[str] = Field(default_factory=list)
     excluded_scene_asset_ids: List[str] = Field(default_factory=list)
+    screenplay_assets: List[ShotAssetRef] = Field(default_factory=list)
+    excluded_screenplay_asset_ids: List[str] = Field(default_factory=list)
     frame_image_path: Optional[str] = None
     angle_images: Dict[str, str] = Field(default_factory=dict)
     video_clip_path: Optional[str] = None

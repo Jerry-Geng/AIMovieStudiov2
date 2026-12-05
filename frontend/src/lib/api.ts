@@ -868,6 +868,19 @@ export async function updateShot(projectId: string, shotId: string, updates: any
   return resp.json();
 }
 
+export async function syncShotScreenplayAssets(
+  projectId: string, shotId: string, sceneId: string, index: number,
+): Promise<{ linked: number; removed: number }> {
+  const query = new URLSearchParams({ scene_id: sceneId, index: String(index) });
+  const url = `${API_BASE}/shots/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/sync-screenplay-assets?${query}`;
+  const resp = await fetch(url, { method: "POST" });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Could not sync screenplay references" }));
+    throw new Error(err.detail || "Could not sync screenplay references");
+  }
+  return resp.json();
+}
+
 export async function generateShotFrame(
   shotId: string,
   prompt: string,
