@@ -5,10 +5,11 @@ import { useStudioStore } from "@/lib/store";
 import { AssetPrimaryVersions } from "./AssetPrimaryVersions";
 import { AssetUsagePanel } from "./AssetUsagePanel";
 import { WorldCardPanel } from "./WorldCardPanel";
+import { DesignWorkflowPanel } from "./DesignWorkflowPanel";
 import {
-  generateAssetSheet, generateTurnaroundSheet, checkGenerationStatus, saveGeneratedToAsset, fetchAssets,
+  generateAssetSheet, generateTurnaroundSheet, checkGenerationStatus, saveGeneratedToAsset, fetchAssets, createDesignSheet,
   analyzeCharacter, checkAnalysisStatus, updateAsset,
-  getDrivers, getAssetThumbnailUrl, type AssetResponse, type AssetUsageTarget, type DriverInfo,
+  getDrivers, getAssetThumbnailUrl, type AssetResponse, type AssetUsageTarget, type DriverInfo, type DesignSheetPurpose,
 } from "@/lib/api";
 import {
   Layers, Loader2, X, Save, Download, Check, Sparkles, Cloud, HardDrive, Lock, Wand2, ZoomIn,
@@ -112,6 +113,7 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
   const [selectedDriver, setSelectedDriver] = useState<string>("qwen_image_edit");
   const [progressViews, setProgressViews] = useState({ completed: 0, total: 0 });
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [designRefreshToken, setDesignRefreshToken] = useState(0);
   const isTurnaroundPro = asset.type === "character";
 
   // Fetch available image drivers on mount
@@ -147,6 +149,32 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
   const templates = sheetTemplates[asset.type] || sheetTemplates.character;
   const activeTemplate = templates.find((t) => t.id === selectedTemplate) || templates[0];
   const activePrompt = promptMode === "custom" ? customPrompt : activeTemplate?.prompt || "";
+
+  const designPurposeForIndex = (index: number): DesignSheetPurpose => {
+    if (isTurnaroundPro) return index === 0 ? "turnaround" : (["front", "side", "back", "three_quarter"][index - 1] as DesignSheetPurpose) || "other";
+    if (asset.type === "location") return "location";
+    if (asset.type === "prop" || asset.type === "vehicle") return "prop";
+    if (asset.type === "style") return "style";
+    if (asset.type === "effect") return "effect";
+    return "other";
+  };
+
+  const registerDesignSheet = async (path: string, index: number) => {
+    await createDesignSheet(projectId, {
+      asset_id: asset.id,
+      purpose: designPurposeForIndex(index),
+      path,
+      source: {
+        operation: "design_sheet",
+        model_id: isTurnaroundPro ? "qwen_image_edit" : selectedDriver,
+        template_id: selectedTemplate,
+        prompt_mode: promptMode,
+        prompt: activePrompt,
+        seed: seed ? Number(seed) : null,
+      },
+    });
+    setDesignRefreshToken((value) => value + 1);
+  };
 
   const handleClose = () => {
     setSelectedAssetId(null);
@@ -321,6 +349,7 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
                   throw new Error("Saved character sheet did not return a persistent image path");
                 }
                 await persistSheetPath(savedSheet.primary_image);
+                await registerDesignSheet(savedSheet.primary_image, 0);
                 setSavedIndices(new Set([0]));
                 await refreshAssets();
               } catch (err) {
@@ -383,6 +412,10 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
         }
         await persistSheetPath(savedSheet.primary_image);
       }
+      if (!savedSheet.primary_image) {
+        throw new Error("Saved design sheet did not return a persistent image path");
+      }
+      await registerDesignSheet(savedSheet.primary_image, index);
       setSavedIndices((prev) => new Set(prev).add(index));
       await refreshAssets();
     } catch (err) {
@@ -443,6 +476,7 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
           />
           <AssetUsagePanel key={asset.id} projectId={projectId} asset={asset} onOpen={onOpenUsage} />
           <WorldCardPanel key={`world-card-${asset.id}`} projectId={projectId} asset={asset} />
+          <DesignWorkflowPanel key={`design-workflow-${asset.id}`} projectId={projectId} asset={asset} refreshToken={designRefreshToken} />
 
           {/* Generation metadata */}
           {asset.generation_prompt && (

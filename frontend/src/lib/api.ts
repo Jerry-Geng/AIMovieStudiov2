@@ -310,6 +310,29 @@ export interface WorldCardHistory {
   versions: { revision: number; updated_at: string; snapshot: Record<string, any> }[];
 }
 
+export type DesignSheetPurpose = "primary" | "turnaround" | "front" | "side" | "back" | "three_quarter" | "expression" | "wardrobe" | "location" | "prop" | "style" | "effect" | "other";
+export type DesignSheetStatus = "draft" | "approved" | "rejected";
+
+export interface DesignSheetRecord {
+  id: string;
+  asset_id: string;
+  purpose: DesignSheetPurpose;
+  path: string;
+  version: number;
+  revision: number;
+  status: DesignSheetStatus;
+  source: Record<string, any>;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DesignSheetsResponse {
+  project_id: string;
+  asset_id: string;
+  sheets: DesignSheetRecord[];
+}
+
 export type AssetUsageTarget =
   | { kind: "scene"; sceneId: string }
   | { kind: "plan"; sceneId: string; index: number }
@@ -1020,6 +1043,46 @@ export async function updateWorldCard(projectId: string, cardId: string, request
 export async function fetchWorldCardHistory(projectId: string, cardId: string): Promise<WorldCardHistory> {
   const resp = await fetch(`${API_BASE}/world-cards/${encodeURIComponent(projectId)}/${encodeURIComponent(cardId)}/history`, { cache: "no-store" });
   if (!resp.ok) throw new Error(`Failed to load world card history (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function fetchDesignSheets(projectId: string, assetId: string): Promise<DesignSheetsResponse> {
+  const resp = await fetch(`${API_BASE}/design-sheets/${encodeURIComponent(projectId)}/${encodeURIComponent(assetId)}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Failed to load design sheets (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function createDesignSheet(
+  projectId: string,
+  request: { asset_id: string; purpose: DesignSheetPurpose; path: string; source?: Record<string, any>; status?: DesignSheetStatus; notes?: string },
+): Promise<DesignSheetRecord> {
+  const resp = await fetch(`${API_BASE}/design-sheets/${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Failed to record design sheet" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Failed to record design sheet");
+  }
+  return resp.json();
+}
+
+export async function updateDesignSheet(
+  projectId: string,
+  assetId: string,
+  sheetId: string,
+  request: { expected_revision?: number; purpose?: DesignSheetPurpose; status?: DesignSheetStatus; notes?: string; source?: Record<string, any> },
+): Promise<DesignSheetRecord> {
+  const resp = await fetch(`${API_BASE}/design-sheets/${encodeURIComponent(projectId)}/${encodeURIComponent(assetId)}/${encodeURIComponent(sheetId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Failed to update design sheet" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Failed to update design sheet");
+  }
   return resp.json();
 }
 
