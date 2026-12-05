@@ -110,6 +110,7 @@ from api.routes_shot_groups import router as shot_groups_router
 from api.routes_shot_rows import router as shot_rows_router
 from api.routes_reference_packages import router as reference_packages_router
 from api.routes_continuity import router as continuity_router
+from api.routes_world_cards import router as world_cards_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -135,3 +136,4 @@ app.include_router(shot_groups_router, prefix="/api/shot-groups", tags=["Shot Gr
 app.include_router(shot_rows_router, prefix="/api/shot-rows", tags=["Shot Rows"])
 app.include_router(reference_packages_router, prefix="/api/reference-packages", tags=["Reference Packages"])
 app.include_router(continuity_router, prefix="/api/continuity-checks", tags=["Continuity Checks"])
+app.include_router(world_cards_router, prefix="/api/world-cards", tags=["World Cards"])

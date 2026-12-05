@@ -247,6 +247,69 @@ export interface AssetResponse {
   updated_at: string;
 }
 
+export type WorldCardKind = "character" | "location" | "prop" | "style" | "vehicle" | "effect";
+export type WorldCardScope = "project" | "shared";
+
+export interface WorldCardState {
+  name: string;
+  description: string;
+}
+
+export interface WorldCardRelationship {
+  target_name: string;
+  relation: string;
+  target_card_id?: string | null;
+}
+
+export interface WorldCard {
+  id: string;
+  project_id: string;
+  kind: WorldCardKind;
+  name: string;
+  scope: WorldCardScope;
+  linked_asset_id: string | null;
+  project_ids: string[];
+  summary: string;
+  traits: string[];
+  wardrobe_states: WorldCardState[];
+  relationships: WorldCardRelationship[];
+  timeline_states: WorldCardState[];
+  style_bible: Record<string, string>;
+  notes: string;
+  revision: number;
+  history_count: number;
+  updated_at: string;
+}
+
+export interface WorldCardsResponse {
+  project_id: string;
+  cards: WorldCard[];
+}
+
+export interface WorldCardWriteRequest {
+  project_id?: string;
+  kind?: WorldCardKind;
+  name?: string;
+  scope?: WorldCardScope;
+  linked_asset_id?: string | null;
+  project_ids?: string[];
+  summary?: string;
+  traits?: string[];
+  wardrobe_states?: WorldCardState[];
+  relationships?: WorldCardRelationship[];
+  timeline_states?: WorldCardState[];
+  style_bible?: Record<string, string>;
+  notes?: string;
+  expected_revision?: number;
+}
+
+export interface WorldCardHistory {
+  project_id: string;
+  card_id: string;
+  revision: number;
+  versions: { revision: number; updated_at: string; snapshot: Record<string, any> }[];
+}
+
 export type AssetUsageTarget =
   | { kind: "scene"; sceneId: string }
   | { kind: "plan"; sceneId: string; index: number }
@@ -918,6 +981,45 @@ export async function fetchAssets(projectId: string, type?: string): Promise<Ass
     ? `${API_BASE}/assets/${projectId}?asset_type=${type}`
     : `${API_BASE}/assets/${projectId}`;
   const resp = await fetch(url);
+  return resp.json();
+}
+
+export async function fetchWorldCards(projectId: string, kind?: WorldCardKind): Promise<WorldCardsResponse> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+  const resp = await fetch(`${API_BASE}/world-cards/${encodeURIComponent(projectId)}${query}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Failed to load world cards (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function createWorldCard(projectId: string, request: WorldCardWriteRequest): Promise<WorldCard> {
+  const resp = await fetch(`${API_BASE}/world-cards/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...request, project_id: projectId }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Failed to create world card" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Failed to create world card");
+  }
+  return resp.json();
+}
+
+export async function updateWorldCard(projectId: string, cardId: string, request: WorldCardWriteRequest): Promise<WorldCard> {
+  const resp = await fetch(`${API_BASE}/world-cards/${encodeURIComponent(projectId)}/${encodeURIComponent(cardId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Failed to update world card" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Failed to update world card");
+  }
+  return resp.json();
+}
+
+export async function fetchWorldCardHistory(projectId: string, cardId: string): Promise<WorldCardHistory> {
+  const resp = await fetch(`${API_BASE}/world-cards/${encodeURIComponent(projectId)}/${encodeURIComponent(cardId)}/history`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Failed to load world card history (HTTP ${resp.status})`);
   return resp.json();
 }
 

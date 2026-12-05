@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
 import { AssetPrimaryVersions } from "./AssetPrimaryVersions";
 import { AssetUsagePanel } from "./AssetUsagePanel";
+import { WorldCardPanel } from "./WorldCardPanel";
 import {
   generateAssetSheet, generateTurnaroundSheet, checkGenerationStatus, saveGeneratedToAsset, fetchAssets,
   analyzeCharacter, checkAnalysisStatus, updateAsset,
@@ -441,6 +442,7 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
             onPreview={setLightboxUrl}
           />
           <AssetUsagePanel key={asset.id} projectId={projectId} asset={asset} onOpen={onOpenUsage} />
+          <WorldCardPanel key={`world-card-${asset.id}`} projectId={projectId} asset={asset} />
 
           {/* Generation metadata */}
           {asset.generation_prompt && (
