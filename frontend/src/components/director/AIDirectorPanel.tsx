@@ -4,21 +4,26 @@ import { useEffect, useMemo, useState } from "react";
 import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus, RotateCcw, Send, ThumbsDown, X } from "lucide-react";
 import {
   applyScreenplayPlan,
+  applyChangeSet,
   createAssetPlan,
+  createChangeSet,
   createCreativePlan,
   createDirectorSession,
   createPromptPlan,
   createScreenplayPlan,
   decideCreativeBlock,
+  decideChange,
   decideDirectorCard,
   fetchDirectorSessions,
   rewriteCreativeBlock,
   rollbackCreativeBlock,
   sendDirectorMessage,
+  undoChangeSet,
   updatePromptPlan,
   updateScreenplayPlan,
   updateDirectorSession,
   type CreativeBlock,
+  type ChangeEntityType,
   type DirectorContext,
   type DirectorScope,
   type DirectorSession,
@@ -50,6 +55,14 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
 }
 
+function parseChangeValue(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props) {
   const [sessions, setSessions] = useState<DirectorSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -65,6 +78,13 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
   const [promptModelId, setPromptModelId] = useState("qwen_image");
   const [promptNegative, setPromptNegative] = useState("low quality, blurry, deformed, extra limbs, inconsistent identity, watermark, text");
   const [promptDraft, setPromptDraft] = useState<PromptPlanEntry[] | null>(null);
+  const [changeTitle, setChangeTitle] = useState("导演变更建议");
+  const [changeEntityType, setChangeEntityType] = useState<ChangeEntityType>("scene");
+  const [changeEntityId, setChangeEntityId] = useState("");
+  const [changeFieldPath, setChangeFieldPath] = useState("description");
+  const [changeBefore, setChangeBefore] = useState("null");
+  const [changeAfter, setChangeAfter] = useState("null");
+  const [changeReason, setChangeReason] = useState("");
   const [error, setError] = useState("");
 
   const activeSession = useMemo(
@@ -86,6 +106,10 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
   const activePromptPlan = useMemo(
     () => activeSession?.prompt_plans?.slice().reverse().find((plan) => plan.screenplay_plan_id === activeScreenplayPlan?.id) || null,
     [activeScreenplayPlan?.id, activeSession],
+  );
+  const activeChangeSet = useMemo(
+    () => activeSession?.change_sets?.[activeSession.change_sets.length - 1] || null,
+    [activeSession],
   );
 
   useEffect(() => {
@@ -330,6 +354,79 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
       replaceSession(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "保存镜头提示词失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const createChangeProposal = async () => {
+    if (!activeSession || !changeEntityId.trim() || !changeFieldPath.trim() || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await createChangeSet(projectId, activeSession.id, {
+        title: changeTitle,
+        source: "director-panel",
+        changes: [{
+          entity_type: changeEntityType,
+          entity_id: changeEntityId.trim(),
+          field_path: changeFieldPath.trim(),
+          before: parseChangeValue(changeBefore),
+          after: parseChangeValue(changeAfter),
+          reason: changeReason.trim(),
+        }],
+      });
+      replaceSession(updated);
+      setChangeEntityId("");
+      setChangeReason("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "创建变更建议失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const decideChangeProposal = async (changeId: string, status: "accepted" | "rejected") => {
+    if (!activeSession || !activeChangeSet || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await decideChange(projectId, activeSession.id, activeChangeSet.id, changeId, status);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更新变更状态失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const applyChangeProposal = async () => {
+    if (!activeSession || !activeChangeSet || creativeBusy) return;
+    if (!window.confirm("确认批量应用所有已接受的变更？应用后仍可按 before 快照撤销。")) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const result = await applyChangeSet(projectId, activeSession.id, activeChangeSet.id);
+      replaceSession(result.session);
+      await onProjectChanged?.();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "应用变更集失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const undoChangeProposal = async () => {
+    if (!activeSession || !activeChangeSet || creativeBusy) return;
+    if (!window.confirm("确认撤销该变更集最近已应用的变更？当前数据若已被其他操作修改，撤销会被拒绝。")) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const result = await undoChangeSet(projectId, activeSession.id, activeChangeSet.id);
+      replaceSession(result.session);
+      await onProjectChanged?.();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "撤销变更集失败");
     } finally {
       setCreativeBusy(false);
     }
@@ -660,6 +757,67 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                   )}
                 </section>
               )}
+              <section className="space-y-2 rounded-lg border border-orange-400/25 bg-orange-950/10 p-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-orange-100">结构化变更审批</h3>
+                  <p className="mt-1 text-[9px] leading-4 text-studio-muted">先记录 before/after，再逐项接受或拒绝；批量应用和撤销都需要确认。</p>
+                </div>
+                <input value={changeTitle} onChange={(event) => setChangeTitle(event.target.value)} placeholder="变更集标题"
+                  className="w-full rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-orange-400" />
+                <div className="flex gap-1">
+                  <select value={changeEntityType} onChange={(event) => setChangeEntityType(event.target.value as ChangeEntityType)}
+                    className="w-20 rounded border border-studio-border bg-studio-bg px-1 py-1 text-[9px] text-studio-text outline-none">
+                    <option value="scene">场景</option><option value="shot">镜头</option><option value="asset">资产</option><option value="timeline">时间线</option>
+                  </select>
+                  <input value={changeEntityId} onChange={(event) => setChangeEntityId(event.target.value)} placeholder="实体 ID"
+                    className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-orange-400" />
+                  <input value={changeFieldPath} onChange={(event) => setChangeFieldPath(event.target.value)} placeholder="字段路径"
+                    className="w-28 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-orange-400" />
+                </div>
+                <div className="flex gap-1">
+                  <input value={changeBefore} onChange={(event) => setChangeBefore(event.target.value)} placeholder="before JSON/文本"
+                    className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-orange-400" />
+                  <input value={changeAfter} onChange={(event) => setChangeAfter(event.target.value)} placeholder="after JSON/文本"
+                    className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-orange-400" />
+                </div>
+                <div className="flex gap-1">
+                  <input value={changeReason} onChange={(event) => setChangeReason(event.target.value)} placeholder="变更理由"
+                    className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-orange-400" />
+                  <button type="button" disabled={creativeBusy || !activeSession || !changeEntityId.trim()} onClick={() => void createChangeProposal()}
+                    className="rounded bg-orange-500/20 px-2 py-1 text-[9px] text-orange-100 hover:bg-orange-500/30 disabled:opacity-40">提出变更</button>
+                </div>
+                {activeChangeSet && (
+                  <div className="space-y-1.5 border-t border-orange-400/20 pt-2">
+                    <div className="flex items-center gap-1">
+                      <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">{activeChangeSet.title}</span>
+                      <span className="text-[8px] text-studio-muted">{activeChangeSet.status}</span>
+                    </div>
+                    {activeChangeSet.changes.map((change) => (
+                      <article key={change.id} className="rounded border border-studio-border bg-studio-bg/60 p-1.5">
+                        <div className="flex items-center gap-1">
+                          <span className="min-w-0 flex-1 truncate text-[8px] text-studio-text">{change.entity_type}/{change.entity_id} · {change.field_path}</span>
+                          <span className={`text-[8px] ${change.status === "accepted" ? "text-emerald-200" : change.status === "rejected" ? "text-red-200" : change.status === "applied" ? "text-cyan-200" : "text-amber-200"}`}>{change.status}</span>
+                        </div>
+                        <p className="mt-1 text-[8px] text-studio-muted">{change.reason || "无理由"}</p>
+                        <div className="mt-1 grid grid-cols-2 gap-1">
+                          <pre className="max-h-16 overflow-auto rounded bg-studio-panel/70 p-1 font-mono text-[8px] leading-3 text-red-200">before: {JSON.stringify(change.before)}</pre>
+                          <pre className="max-h-16 overflow-auto rounded bg-studio-panel/70 p-1 font-mono text-[8px] leading-3 text-emerald-200">after: {JSON.stringify(change.after)}</pre>
+                        </div>
+                        {change.status === "pending" && <div className="mt-1 flex gap-1">
+                          <button type="button" disabled={creativeBusy} onClick={() => void decideChangeProposal(change.id, "accepted")} className="rounded bg-emerald-500/15 px-1.5 py-1 text-[8px] text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40">接受</button>
+                          <button type="button" disabled={creativeBusy} onClick={() => void decideChangeProposal(change.id, "rejected")} className="rounded border border-red-400/30 px-1.5 py-1 text-[8px] text-red-200 hover:bg-red-500/15 disabled:opacity-40">拒绝</button>
+                        </div>}
+                      </article>
+                    ))}
+                    <div className="flex gap-1 pt-1">
+                      <button type="button" disabled={creativeBusy || !activeChangeSet.changes.some((change) => change.status === "accepted")} onClick={() => void applyChangeProposal()}
+                        className="flex-1 rounded bg-emerald-500/20 px-2 py-1.5 text-[9px] text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-40">批量应用已接受</button>
+                      <button type="button" disabled={creativeBusy || !activeChangeSet.changes.some((change) => change.status === "applied")} onClick={() => void undoChangeProposal()}
+                        className="flex-1 rounded bg-orange-500/20 px-2 py-1.5 text-[9px] text-orange-100 hover:bg-orange-500/30 disabled:opacity-40">撤销已应用</button>
+                    </div>
+                  </div>
+                )}
+              </section>
               <div className="border-t border-studio-border pt-2">
                 <div className="mb-2 text-[10px] uppercase tracking-wider text-studio-muted">结构化创作卡片</div>
               {!activeSession?.cards.length && <p className="py-8 text-center text-xs text-studio-muted">导演回复后，候选方案会出现在这里。</p>}

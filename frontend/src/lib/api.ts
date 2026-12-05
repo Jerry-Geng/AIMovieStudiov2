@@ -2364,6 +2364,37 @@ export interface PromptPlan {
   updated_at: string;
 }
 
+export type ChangeEntityType = "scene" | "shot" | "asset" | "timeline";
+export type ChangeStatus = "pending" | "accepted" | "rejected" | "applied";
+export type ChangeSetStatus = "draft" | "partially_applied" | "applied" | "undone";
+
+export interface ChangeOperation {
+  id: string;
+  entity_type: ChangeEntityType;
+  entity_id: string;
+  field_path: string;
+  before: unknown;
+  after: unknown;
+  reason: string;
+  status: ChangeStatus;
+  updated_at: string;
+}
+
+export interface ChangeSet {
+  id: string;
+  title: string;
+  source: string;
+  changes: ChangeOperation[];
+  status: ChangeSetStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChangeSetMutationResponse {
+  session: DirectorSession;
+  changed_ids: string[];
+}
+
 export interface DirectorSession {
   id: string;
   project_id: string;
@@ -2375,6 +2406,7 @@ export interface DirectorSession {
   screenplay_plans: ScreenplayPlan[];
   asset_plans: AssetPlan[];
   prompt_plans: PromptPlan[];
+  change_sets: ChangeSet[];
   created_at: string;
   updated_at: string;
 }
@@ -2592,6 +2624,78 @@ export async function updatePromptPlan(
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(error.detail || `Failed to update prompt plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function createChangeSet(
+  projectId: string,
+  sessionId: string,
+  input: { title?: string; source?: string; changes: Array<{ entity_type: ChangeEntityType; entity_id: string; field_path: string; before: unknown; after: unknown; reason?: string }> },
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/change-sets`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to create change set: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function decideChange(
+  projectId: string,
+  sessionId: string,
+  changeSetId: string,
+  changeId: string,
+  status: "accepted" | "rejected",
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/change-sets/${encodeURIComponent(changeSetId)}/changes/${encodeURIComponent(changeId)}/decision`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to decide change: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function applyChangeSet(
+  projectId: string,
+  sessionId: string,
+  changeSetId: string,
+  changeIds?: string[],
+): Promise<ChangeSetMutationResponse> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/change-sets/${encodeURIComponent(changeSetId)}/apply`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: true, ...(changeIds ? { change_ids: changeIds } : {}) }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to apply change set: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function undoChangeSet(
+  projectId: string,
+  sessionId: string,
+  changeSetId: string,
+  changeIds?: string[],
+): Promise<ChangeSetMutationResponse> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/change-sets/${encodeURIComponent(changeSetId)}/undo`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: true, ...(changeIds ? { change_ids: changeIds } : {}) }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to undo change set: ${response.status}`);
   }
   return response.json();
 }

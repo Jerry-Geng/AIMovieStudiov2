@@ -355,6 +355,133 @@ class DirectorSessionTest(unittest.TestCase):
         self.assertFalse((self.project_dir / "shots.json").exists())
         self.assertEqual(assets_path.read_text(encoding="utf-8"), original_assets)
 
+    def test_change_set_requires_decisions_confirmation_and_supports_undo(self):
+        scenes_path = self.project_dir / "scenes.json"
+        shots_path = self.project_dir / "shots.json"
+        assets_path = self.project_dir / "assets.json"
+        scenes_path.write_text(json.dumps([{"id": "scene-1", "description": "旧场景"}], ensure_ascii=False), encoding="utf-8")
+        shots_path.write_text(json.dumps([{"id": "shot-1", "scene_id": "scene-1", "name": "旧镜头"}], ensure_ascii=False), encoding="utf-8")
+        assets_path.write_text(json.dumps([{"id": "asset-1", "description": "旧素材"}], ensure_ascii=False), encoding="utf-8")
+        original_scenes = scenes_path.read_text(encoding="utf-8")
+        original_shots = shots_path.read_text(encoding="utf-8")
+        original_assets = assets_path.read_text(encoding="utf-8")
+
+        session_id = self.client.post("/director/demo/sessions", json={}).json()["id"]
+        created = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets",
+            json={
+                "title": "第一场修订建议",
+                "source": "test-agent",
+                "changes": [
+                    {"entity_type": "scene", "entity_id": "scene-1", "field_path": "description", "before": "旧场景", "after": "新场景", "reason": "强化冲突"},
+                    {"entity_type": "shot", "entity_id": "shot-1", "field_path": "name", "before": "旧镜头", "after": "新镜头", "reason": "改成特写"},
+                    {"entity_type": "asset", "entity_id": "asset-1", "field_path": "description", "before": "旧素材", "after": "新素材", "reason": "待确认素材描述"},
+                ],
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        change_set = created.json()["change_sets"][0]
+        self.assertEqual({change["status"] for change in change_set["changes"]}, {"pending"})
+        self.assertEqual(scenes_path.read_text(encoding="utf-8"), original_scenes)
+
+        accepted_ids = []
+        for change in change_set["changes"][:2]:
+            decided = self.client.post(
+                f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/changes/{change['id']}/decision",
+                json={"status": "accepted"},
+            )
+            self.assertEqual(decided.status_code, 200, decided.text)
+            accepted_ids.append(change["id"])
+        rejected = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/changes/{change_set['changes'][2]['id']}/decision",
+            json={"status": "rejected"},
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+
+        no_confirm = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/apply",
+            json={"confirm": False},
+        )
+        self.assertEqual(no_confirm.status_code, 400)
+        self.assertEqual(scenes_path.read_text(encoding="utf-8"), original_scenes)
+
+        applied = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/apply",
+            json={"confirm": True, "change_ids": accepted_ids},
+        )
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertEqual(json.loads(scenes_path.read_text(encoding="utf-8"))[0]["description"], "新场景")
+        self.assertEqual(json.loads(shots_path.read_text(encoding="utf-8"))[0]["name"], "新镜头")
+        self.assertEqual(assets_path.read_text(encoding="utf-8"), original_assets)
+        self.assertEqual(applied.json()["session"]["change_sets"][0]["status"], "applied")
+
+        no_undo_confirm = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/undo",
+            json={"confirm": False},
+        )
+        self.assertEqual(no_undo_confirm.status_code, 400)
+        undone = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/undo",
+            json={"confirm": True},
+        )
+        self.assertEqual(undone.status_code, 200, undone.text)
+        self.assertEqual(json.loads(scenes_path.read_text(encoding="utf-8")), json.loads(original_scenes))
+        self.assertEqual(json.loads(shots_path.read_text(encoding="utf-8")), json.loads(original_shots))
+        statuses = {change["status"] for change in undone.json()["session"]["change_sets"][0]["changes"]}
+        self.assertEqual(statuses, {"accepted", "rejected"})
+
+        scenes_path.write_text(json.dumps([{"id": "scene-1", "description": "外部改动"}], ensure_ascii=False), encoding="utf-8")
+        conflict = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/apply",
+            json={"confirm": True},
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+    def test_change_set_supports_timeline_object_fields(self):
+        timeline_path = self.project_dir / "timeline.json"
+        original_timeline = {
+            "projectId": "demo",
+            "fps": 24,
+            "format": {"aspectRatio": "16:9", "width": 1920, "height": 1080},
+            "videoTracks": [],
+            "audioTracks": [],
+        }
+        timeline_path.write_text(json.dumps(original_timeline, ensure_ascii=False), encoding="utf-8")
+
+        session_id = self.client.post("/director/demo/sessions", json={}).json()["id"]
+        created = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets",
+            json={
+                "changes": [{
+                    "entity_type": "timeline",
+                    "entity_id": "demo",
+                    "field_path": "format.width",
+                    "before": 1920,
+                    "after": 1280,
+                }],
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        change_set = created.json()["change_sets"][0]
+        change_id = change_set["changes"][0]["id"]
+        decided = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/changes/{change_id}/decision",
+            json={"status": "accepted"},
+        )
+        self.assertEqual(decided.status_code, 200, decided.text)
+        applied = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/apply",
+            json={"confirm": True},
+        )
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertEqual(json.loads(timeline_path.read_text(encoding="utf-8"))["format"]["width"], 1280)
+        undone = self.client.post(
+            f"/director/demo/sessions/{session_id}/change-sets/{change_set['id']}/undo",
+            json={"confirm": True},
+        )
+        self.assertEqual(undone.status_code, 200, undone.text)
+        self.assertEqual(json.loads(timeline_path.read_text(encoding="utf-8")), original_timeline)
+
 
 if __name__ == "__main__":
     unittest.main()

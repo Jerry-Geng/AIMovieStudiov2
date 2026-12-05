@@ -39,6 +39,9 @@ ScreenplayPlanStatus = Literal["draft", "applied"]
 AssetEntityKind = Literal["character", "location", "prop", "wardrobe", "style"]
 AssetMatchType = Literal["exact", "candidate", "new"]
 AssetDecision = Literal["pending", "accepted", "rejected"]
+ChangeEntityType = Literal["scene", "shot", "asset", "timeline"]
+ChangeStatus = Literal["pending", "accepted", "rejected", "applied"]
+ChangeSetStatus = Literal["draft", "partially_applied", "applied", "undone"]
 
 
 class DirectorContext(BaseModel):
@@ -79,6 +82,7 @@ class DirectorSession(BaseModel):
     screenplay_plans: List["ScreenplayPlan"] = Field(default_factory=list, max_length=50)
     asset_plans: List["AssetPlan"] = Field(default_factory=list, max_length=50)
     prompt_plans: List["PromptPlan"] = Field(default_factory=list, max_length=50)
+    change_sets: List["ChangeSet"] = Field(default_factory=list, max_length=100)
     created_at: str = ""
     updated_at: str = ""
 
@@ -284,6 +288,48 @@ class PromptPlanUpdateRequest(BaseModel):
     entries: List[PromptPlanEntry] = Field(max_length=10_000)
 
 
+class ChangeOperation(BaseModel):
+    id: str = Field(default="", max_length=128)
+    entity_type: ChangeEntityType
+    entity_id: str = Field(min_length=1, max_length=128)
+    field_path: str = Field(min_length=1, max_length=512)
+    before: Any = None
+    after: Any = None
+    reason: str = Field(default="", max_length=4_000)
+    status: ChangeStatus = "pending"
+    updated_at: str = ""
+
+
+class ChangeSet(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=256)
+    source: str = Field(default="agent", max_length=128)
+    changes: List[ChangeOperation] = Field(default_factory=list, max_length=500)
+    status: ChangeSetStatus = "draft"
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class ChangeSetCreateRequest(BaseModel):
+    title: str = Field(default="导演变更建议", max_length=256)
+    source: str = Field(default="agent", max_length=128)
+    changes: List[ChangeOperation] = Field(min_length=1, max_length=500)
+
+
+class ChangeSetDecision(BaseModel):
+    status: Literal["accepted", "rejected"]
+
+
+class ChangeSetApplyRequest(BaseModel):
+    confirm: bool = False
+    change_ids: List[str] | None = Field(default=None, max_length=500)
+
+
+class ChangeSetMutationResponse(BaseModel):
+    session: DirectorSession
+    changed_ids: List[str]
+
+
 class ScreenplayPlanUpdateRequest(BaseModel):
     scenes: List[ScreenplayScenePlan] = Field(max_length=100)
 
@@ -398,6 +444,13 @@ def _find_prompt_plan(session: DirectorSession, plan_id: str) -> PromptPlan:
     if plan is None:
         raise HTTPException(status_code=404, detail="Prompt plan not found")
     return plan
+
+
+def _find_change_set(session: DirectorSession, change_set_id: str) -> ChangeSet:
+    change_set = next((item for item in session.change_sets if item.id == change_set_id), None)
+    if change_set is None:
+        raise HTTPException(status_code=404, detail="Change set not found")
+    return change_set
 
 
 def _fallback_creative_plan(idea: str) -> CreativePlanDraft:
@@ -933,7 +986,20 @@ def _load_project_list(project_id: str, filename: str) -> list[dict[str, Any]]:
         raise HTTPException(status_code=500, detail=f"Project {filename} is invalid") from exc
 
 
-def _save_project_list(project_id: str, filename: str, records: list[dict[str, Any]]) -> None:
+def _load_project_timeline(project_id: str) -> dict[str, Any]:
+    path = _project_dir(project_id) / "timeline.json"
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Timeline must contain an object")
+        return raw
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=500, detail="Project timeline.json is invalid") from exc
+
+
+def _save_project_json(project_id: str, filename: str, payload: Any) -> None:
     project_dir = _project_dir(project_id)
     destination = project_dir / filename
     temporary_path: Path | None = None
@@ -943,7 +1009,7 @@ def _save_project_list(project_id: str, filename: str, records: list[dict[str, A
             prefix=f".{destination.stem}-", suffix=".tmp", delete=False,
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
-            json.dump(records, temporary_file, ensure_ascii=False, indent=2, default=str)
+            json.dump(payload, temporary_file, ensure_ascii=False, indent=2, default=str)
             temporary_file.write("\n")
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
@@ -952,6 +1018,90 @@ def _save_project_list(project_id: str, filename: str, records: list[dict[str, A
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Could not save project {filename}") from exc
+
+
+def _save_project_list(project_id: str, filename: str, records: list[dict[str, Any]]) -> None:
+    _save_project_json(project_id, filename, records)
+
+
+_CHANGE_FILE_NAMES = {
+    "scene": "scenes.json",
+    "shot": "shots.json",
+    "asset": "assets.json",
+    "timeline": "timeline.json",
+}
+
+
+def _change_field_parts(field_path: str) -> list[str]:
+    parts = field_path.split(".")
+    if not parts or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", part) for part in parts):
+        raise HTTPException(status_code=400, detail="Invalid change field path")
+    if parts[0] in {"id", "project_id", "created_at"}:
+        raise HTTPException(status_code=400, detail="Identity and creation fields cannot be changed")
+    return parts
+
+
+def _read_change_field(record: dict[str, Any], parts: list[str]) -> Any:
+    current: Any = record
+    for part in parts:
+        if not isinstance(current, dict) or part not in current:
+            return None
+        current = current[part]
+    return current
+
+
+def _write_change_field(record: dict[str, Any], parts: list[str], value: Any) -> None:
+    current: Any = record
+    for part in parts[:-1]:
+        if not isinstance(current, dict):
+            raise HTTPException(status_code=409, detail="Change field path does not resolve to an object")
+        if part not in current:
+            current[part] = {}
+        current = current[part]
+    if not isinstance(current, dict):
+        raise HTTPException(status_code=409, detail="Change field path does not resolve to an object")
+    current[parts[-1]] = deepcopy(value)
+
+
+def _prepare_change_file_updates(
+    project_id: str,
+    changes: list[ChangeOperation],
+) -> tuple[dict[str, Any], list[str]]:
+    records_by_file: dict[str, Any] = {}
+    conflicts: list[str] = []
+    for change in changes:
+        filename = _CHANGE_FILE_NAMES[change.entity_type]
+        if filename not in records_by_file:
+            if change.entity_type == "timeline":
+                timeline_path = _project_dir(project_id) / filename
+                if not timeline_path.exists():
+                    conflicts.append(f"{change.id}: timeline.json 不存在")
+                    continue
+                records_by_file[filename] = _load_project_timeline(project_id)
+            else:
+                records_by_file[filename] = _load_project_list(project_id, filename)
+        if change.entity_type == "timeline":
+            if change.entity_id not in {project_id, "timeline"}:
+                conflicts.append(f"{change.id}: timeline/{change.entity_id} 不存在")
+                continue
+            target = records_by_file[filename]
+        else:
+            target = next((record for record in records_by_file[filename] if record.get("id") == change.entity_id), None)
+            if target is None:
+                conflicts.append(f"{change.id}: {change.entity_type}/{change.entity_id} 不存在")
+                continue
+        parts = _change_field_parts(change.field_path)
+        current = _read_change_field(target, parts)
+        if current != change.before:
+            conflicts.append(
+                f"{change.id}: {change.entity_type}/{change.entity_id}.{change.field_path} 已变化，"
+                f"期望 before={change.before!r}，实际为 {current!r}"
+            )
+            continue
+        _write_change_field(target, parts, change.after)
+    if conflicts:
+        raise HTTPException(status_code=409, detail={"message": "Change set conflicts with current project data", "conflicts": conflicts})
+    return records_by_file, [change.id for change in changes]
 
 
 def _safe_enum(value: str, enum_type: Any, default: str) -> str:
@@ -1349,6 +1499,157 @@ async def update_prompt_plan(
         session.updated_at = plan.updated_at
         _save_sessions(project_id, sessions)
         return session
+
+
+@router.post("/{project_id}/sessions/{session_id}/change-sets", response_model=DirectorSession, status_code=201)
+async def create_change_set(project_id: str, session_id: str, request: ChangeSetCreateRequest):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        if len(session.change_sets) >= 100:
+            raise HTTPException(status_code=409, detail="Change set limit reached")
+        now = _utc_now()
+        changes = []
+        for draft in request.changes:
+            _change_field_parts(draft.field_path)
+            changes.append(ChangeOperation(
+                id=f"change-{uuid.uuid4().hex}",
+                entity_type=draft.entity_type,
+                entity_id=draft.entity_id,
+                field_path=draft.field_path,
+                before=deepcopy(draft.before),
+                after=deepcopy(draft.after),
+                reason=draft.reason,
+                status="pending",
+                updated_at=now,
+            ))
+        change_set = ChangeSet(
+            id=f"change-set-{uuid.uuid4().hex}",
+            title=request.title.strip() or "导演变更建议",
+            source=request.source.strip() or "agent",
+            changes=changes,
+            created_at=now,
+            updated_at=now,
+        )
+        session.change_sets.append(change_set)
+        session.updated_at = now
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/change-sets/{change_set_id}/changes/{change_id}/decision",
+    response_model=DirectorSession,
+)
+async def decide_change(
+    project_id: str,
+    session_id: str,
+    change_set_id: str,
+    change_id: str,
+    request: ChangeSetDecision,
+):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        change_set = _find_change_set(session, change_set_id)
+        change = next((item for item in change_set.changes if item.id == change_id), None)
+        if change is None:
+            raise HTTPException(status_code=404, detail="Change not found")
+        if change.status != "pending":
+            raise HTTPException(status_code=409, detail="Only pending changes can be decided")
+        change.status = request.status
+        change.updated_at = _utc_now()
+        change_set.updated_at = change.updated_at
+        session.updated_at = change.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/change-sets/{change_set_id}/apply",
+    response_model=ChangeSetMutationResponse,
+)
+async def apply_change_set(
+    project_id: str,
+    session_id: str,
+    change_set_id: str,
+    request: ChangeSetApplyRequest,
+):
+    if not request.confirm:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required before applying changes")
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        change_set = _find_change_set(session, change_set_id)
+        if request.change_ids is None:
+            selected = [change for change in change_set.changes if change.status == "accepted"]
+        else:
+            selected = []
+            for change_id in request.change_ids:
+                change = next((item for item in change_set.changes if item.id == change_id), None)
+                if change is None:
+                    raise HTTPException(status_code=404, detail=f"Change not found: {change_id}")
+                if change.status != "accepted":
+                    raise HTTPException(status_code=409, detail=f"Change is not accepted: {change_id}")
+                selected.append(change)
+        if not selected:
+            raise HTTPException(status_code=409, detail="No accepted changes to apply")
+        records_by_file, changed_ids = _prepare_change_file_updates(project_id, selected)
+        for filename, records in records_by_file.items():
+            _save_project_json(project_id, filename, records)
+        now = _utc_now()
+        for change in selected:
+            change.status = "applied"
+            change.updated_at = now
+        change_set.status = "applied" if all(change.status in {"applied", "rejected"} for change in change_set.changes) else "partially_applied"
+        change_set.updated_at = now
+        session.updated_at = now
+        _save_sessions(project_id, sessions)
+        return ChangeSetMutationResponse(session=session, changed_ids=changed_ids)
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/change-sets/{change_set_id}/undo",
+    response_model=ChangeSetMutationResponse,
+)
+async def undo_change_set(
+    project_id: str,
+    session_id: str,
+    change_set_id: str,
+    request: ChangeSetApplyRequest,
+):
+    if not request.confirm:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required before undoing changes")
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        change_set = _find_change_set(session, change_set_id)
+        if request.change_ids is None:
+            selected = [change for change in change_set.changes if change.status == "applied"]
+        else:
+            selected = []
+            for change_id in request.change_ids:
+                change = next((item for item in change_set.changes if item.id == change_id), None)
+                if change is None:
+                    raise HTTPException(status_code=404, detail=f"Change not found: {change_id}")
+                if change.status != "applied":
+                    raise HTTPException(status_code=409, detail=f"Change is not applied: {change_id}")
+                selected.append(change)
+        if not selected:
+            raise HTTPException(status_code=409, detail="No applied changes to undo")
+        reverse_changes = [change.model_copy(update={"before": change.after, "after": change.before}) for change in selected]
+        records_by_file, changed_ids = _prepare_change_file_updates(project_id, reverse_changes)
+        for filename, records in records_by_file.items():
+            _save_project_json(project_id, filename, records)
+        now = _utc_now()
+        for change in selected:
+            change.status = "accepted"
+            change.updated_at = now
+        change_set.status = "partially_applied" if any(change.status == "applied" for change in change_set.changes) else "undone"
+        change_set.updated_at = now
+        session.updated_at = now
+        _save_sessions(project_id, sessions)
+        return ChangeSetMutationResponse(session=session, changed_ids=changed_ids)
 
 
 @router.put(
