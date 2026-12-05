@@ -212,6 +212,12 @@ export default function ProjectWorkspacePage() {
     init();
   }, [projectId]);
 
+  const refreshProject = useCallback(async () => {
+    const [nextShots, nextScenes] = await Promise.all([fetchShots(projectId), fetchScenes(projectId)]);
+    setShots(nextShots);
+    setScenes(nextScenes);
+  }, [projectId, setScenes, setShots]);
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
       {/* Header */}
@@ -537,7 +543,7 @@ export default function ProjectWorkspacePage() {
         <ScreenplayImportModal projectId={projectId} onClose={() => setShowScreenplayImport(false)} />
       )}
 
-      {showDirector && <AIDirectorPanel projectId={projectId} onClose={() => setShowDirector(false)} />}
+      {showDirector && <AIDirectorPanel projectId={projectId} onClose={() => setShowDirector(false)} onProjectChanged={refreshProject} />}
     </div>
   );
 }

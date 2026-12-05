@@ -21,6 +21,9 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from core.schemas.scene import SceneLighting, SceneMood, SceneTimeOfDay
+from core.schemas.shot import ShotType
+
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -31,6 +34,7 @@ DirectorCardKind = Literal["brief", "character", "scene", "shot", "prompt", "que
 DirectorCardStatus = Literal["proposed", "accepted", "rejected", "superseded"]
 CreativeBlockKind = Literal["theme", "characters", "world", "scene_outline", "screenplay"]
 CreativeBlockStatus = Literal["proposed", "accepted", "rejected"]
+ScreenplayPlanStatus = Literal["draft", "applied"]
 
 
 class DirectorContext(BaseModel):
@@ -68,6 +72,7 @@ class DirectorSession(BaseModel):
     messages: List[DirectorMessage] = Field(default_factory=list, max_length=500)
     cards: List[DirectorCard] = Field(default_factory=list, max_length=500)
     creative_plans: List["CreativePlan"] = Field(default_factory=list, max_length=50)
+    screenplay_plans: List["ScreenplayPlan"] = Field(default_factory=list, max_length=50)
     created_at: str = ""
     updated_at: str = ""
 
@@ -151,6 +156,65 @@ class CreativePlanDraft(BaseModel):
     screenplay: Dict[str, Any] = Field(default_factory=dict)
 
 
+class ScreenplayShotPlan(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    scene_index: int = Field(ge=0)
+    shot_type: str = Field(default="medium", min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=20_000)
+    action: str = Field(default="", max_length=20_000)
+    action_lines: List[str] = Field(default_factory=list, max_length=256)
+    dialogue: str = Field(default="", max_length=20_000)
+    dialogue_blocks: List[Dict[str, Any]] = Field(default_factory=list, max_length=256)
+    transition: str | None = Field(default=None, max_length=256)
+    visual_direction: str = Field(default="", max_length=20_000)
+    camera_movement: Dict[str, Any] | None = None
+    duration_seconds: float | None = Field(default=None, ge=1.0, le=30.0)
+    character_asset_ids: List[str] = Field(default_factory=list, max_length=128)
+    prop_asset_ids: List[str] = Field(default_factory=list, max_length=128)
+
+
+class ScreenplayScenePlan(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    scene_index: int = Field(ge=0)
+    scene_number: int = Field(ge=1)
+    heading: str = Field(default="", max_length=512)
+    name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=20_000)
+    screenplay_location: str = Field(default="", max_length=512)
+    time_of_day: str = Field(default="day", max_length=64)
+    mood: str = Field(default="neutral", max_length=64)
+    lighting: str = Field(default="natural", max_length=64)
+    shots: List[ScreenplayShotPlan] = Field(default_factory=list, max_length=100)
+
+
+class ScreenplayPlan(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    creative_plan_id: str = Field(min_length=1, max_length=128)
+    status: ScreenplayPlanStatus = "draft"
+    scenes: List[ScreenplayScenePlan] = Field(default_factory=list, max_length=100)
+    applied_scene_ids: List[str] = Field(default_factory=list, max_length=100)
+    applied_shot_ids: List[str] = Field(default_factory=list, max_length=10_000)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class ScreenplayPlanUpdateRequest(BaseModel):
+    scenes: List[ScreenplayScenePlan] = Field(max_length=100)
+
+
+class ScreenplayPlanApplyRequest(BaseModel):
+    confirm: bool = False
+
+
+class ScreenplayPlanApplyResponse(BaseModel):
+    session: DirectorSession
+    scenes_created: int
+    shots_created: int
+    scene_ids: List[str]
+    shot_ids: List[str]
+
+
 DirectorSession.model_rebuild()
 
 
@@ -230,6 +294,13 @@ def _find_creative_block(plan: CreativePlan, block_id: str) -> CreativeBlock:
     return block
 
 
+def _find_screenplay_plan(session: DirectorSession, plan_id: str) -> ScreenplayPlan:
+    plan = next((item for item in session.screenplay_plans if item.id == plan_id), None)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Screenplay plan not found")
+    return plan
+
+
 def _fallback_creative_plan(idea: str) -> CreativePlanDraft:
     normalized = idea.strip()
     return CreativePlanDraft(
@@ -304,6 +375,261 @@ def _build_creative_plan(idea: str, draft: CreativePlanDraft) -> CreativePlan:
             updated_at=now,
         ))
     return CreativePlan(id=plan_id, idea=idea.strip(), blocks=blocks, created_at=now, updated_at=now)
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return "\n".join(part for part in (_text(item) for item in value) if part).strip()
+    if isinstance(value, dict):
+        for key in ("text", "content", "description", "action"):
+            if key in value and _text(value[key]):
+                return _text(value[key])
+        return json.dumps(value, ensure_ascii=False)
+    return str(value).strip()
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in (_text(item) for item in value) if item.strip()]
+
+
+def _dialogue_details(value: Any) -> tuple[str, list[dict[str, Any]]]:
+    if not isinstance(value, list):
+        return _text(value), []
+    blocks: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            block = {
+                "character": _text(item.get("character")),
+                "parenthetical": _text(item.get("parenthetical")) or None,
+                "text": _text(item.get("text") or item.get("dialogue")),
+            }
+            if block["character"] or block["text"]:
+                blocks.append(block)
+        elif _text(item):
+            blocks.append({"character": "", "parenthetical": None, "text": _text(item)})
+    dialogue = "\n\n".join(
+        "\n".join(part for part in (
+            block.get("character", ""),
+            f"({block['parenthetical']})" if block.get("parenthetical") else "",
+            block.get("text", ""),
+        ) if part)
+        for block in blocks
+    )
+    return dialogue, blocks
+
+
+def _screenplay_shot_plan(raw: Any, scene_index: int, shot_index: int, scene_action: str = "") -> ScreenplayShotPlan:
+    item = raw if isinstance(raw, dict) else {"action": _text(raw)}
+    action = _text(item.get("action") or item.get("description") or scene_action)
+    dialogue_value = item.get("dialogue_blocks") if isinstance(item.get("dialogue_blocks"), list) else item.get("dialogue")
+    dialogue, dialogue_blocks = _dialogue_details(dialogue_value)
+    if isinstance(item.get("dialogue_blocks"), list):
+        dialogue_blocks = [dict(block) for block in item["dialogue_blocks"] if isinstance(block, dict)]
+    name = _text(item.get("name") or item.get("heading")) or f"镜头 {shot_index + 1}"
+    description = _text(item.get("description")) or "\n\n".join(part for part in (action, dialogue) if part) or name
+    raw_duration = item.get("duration_seconds")
+    duration = raw_duration if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool) and 1 <= raw_duration <= 30 else None
+    raw_camera = item.get("camera_movement")
+    camera_movement = dict(raw_camera) if isinstance(raw_camera, dict) else None
+    action_lines = item.get("action_lines") if isinstance(item.get("action_lines"), list) else ([action] if action else [])
+    shot_type = _text(item.get("shot_type")) or "medium"
+    return ScreenplayShotPlan(
+        id=f"screenplay-shot-{uuid.uuid4().hex}",
+        scene_index=scene_index,
+        shot_type=shot_type,
+        name=name,
+        description=description,
+        action=action,
+        action_lines=[_text(line) for line in action_lines if _text(line)],
+        dialogue=dialogue,
+        dialogue_blocks=dialogue_blocks,
+        transition=_text(item.get("transition")) or None,
+        visual_direction=_text(item.get("visual_direction")),
+        camera_movement=camera_movement,
+        duration_seconds=duration,
+        character_asset_ids=_string_list(item.get("character_asset_ids")),
+        prop_asset_ids=_string_list(item.get("prop_asset_ids")),
+    )
+
+
+def _screenplay_to_plan(creative_plan: CreativePlan) -> ScreenplayPlan:
+    screenplay_block = next((block for block in creative_plan.blocks if block.kind == "screenplay"), None)
+    if screenplay_block is None:
+        raise HTTPException(status_code=400, detail="Creative plan has no screenplay block")
+    screenplay = screenplay_block.content if isinstance(screenplay_block.content, dict) else {}
+    raw_scenes = screenplay.get("scenes") if isinstance(screenplay.get("scenes"), list) else []
+    if not raw_scenes:
+        outline_block = next((block for block in creative_plan.blocks if block.kind == "scene_outline"), None)
+        outline = outline_block.content if outline_block is not None else []
+        raw_scenes = outline.get("items") if isinstance(outline, dict) and isinstance(outline.get("items"), list) else outline
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raw_scenes = [{"heading": "未命名场景", "action": _text(screenplay.get("text"))}]
+
+    scenes: list[ScreenplayScenePlan] = []
+    for scene_index, raw in enumerate(raw_scenes):
+        item = raw if isinstance(raw, dict) else {"action": _text(raw)}
+        heading = _text(item.get("heading") or item.get("slugline") or item.get("scene_heading"))
+        location = _text(item.get("screenplay_location") or item.get("location"))
+        name = _text(item.get("name") or location or heading) or f"场景 {scene_index + 1}"
+        scene_action = _text(item.get("action") or item.get("description"))
+        raw_shots = item.get("shots") if isinstance(item.get("shots"), list) else [item]
+        shots = [
+            _screenplay_shot_plan(shot, scene_index, shot_index, scene_action)
+            for shot_index, shot in enumerate(raw_shots)
+        ]
+        if not shots:
+            shots = [_screenplay_shot_plan(item, scene_index, 0, scene_action)]
+        raw_scene_number = item.get("scene_number")
+        scene_number = raw_scene_number if isinstance(raw_scene_number, int) and raw_scene_number > 0 else scene_index + 1
+        scenes.append(ScreenplayScenePlan(
+            id=f"screenplay-scene-{uuid.uuid4().hex}",
+            scene_index=scene_index,
+            scene_number=scene_number,
+            heading=heading,
+            name=name,
+            description=_text(item.get("description") or scene_action),
+            screenplay_location=location,
+            time_of_day=_text(item.get("time_of_day")) or "day",
+            mood=_text(item.get("mood")) or "neutral",
+            lighting=_text(item.get("lighting")) or "natural",
+            shots=shots,
+        ))
+    now = _utc_now()
+    return ScreenplayPlan(
+        id=f"screenplay-plan-{uuid.uuid4().hex}",
+        creative_plan_id=creative_plan.id,
+        scenes=scenes,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _load_project_list(project_id: str, filename: str) -> list[dict[str, Any]]:
+    path = _project_dir(project_id) / filename
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raise ValueError("Project index must contain a list")
+        return [item for item in raw if isinstance(item, dict)]
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=500, detail=f"Project {filename} is invalid") from exc
+
+
+def _save_project_list(project_id: str, filename: str, records: list[dict[str, Any]]) -> None:
+    project_dir = _project_dir(project_id)
+    destination = project_dir / filename
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=project_dir,
+            prefix=f".{destination.stem}-", suffix=".tmp", delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(records, temporary_file, ensure_ascii=False, indent=2, default=str)
+            temporary_file.write("\n")
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.replace(temporary_path, destination)
+    except OSError as exc:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Could not save project {filename}") from exc
+
+
+def _safe_enum(value: str, enum_type: Any, default: str) -> str:
+    values = {item.value for item in enum_type}
+    return value if value in values else default
+
+
+def _screenplay_breakdown_item(shot: ScreenplayShotPlan) -> dict[str, Any]:
+    return shot.model_dump(mode="json", exclude={"id"})
+
+
+def _apply_screenplay_plan(project_id: str, plan: ScreenplayPlan) -> tuple[list[str], list[str]]:
+    scenes = _load_project_list(project_id, "scenes.json")
+    shots = _load_project_list(project_id, "shots.json")
+    scene_ids: list[str] = []
+    shot_ids: list[str] = []
+    scene_order = len(scenes)
+    shot_order = len(shots)
+    for scene_plan in plan.scenes:
+        now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        scene_id = str(uuid.uuid4())
+        scene_shots: list[dict[str, Any]] = []
+        scene_shot_ids: list[str] = []
+        for shot_index, shot_plan in enumerate(scene_plan.shots):
+            shot_id = str(uuid.uuid4())
+            scene_shot_ids.append(shot_id)
+            shot_ids.append(shot_id)
+            scene_shots.append(_screenplay_breakdown_item(shot_plan))
+            shots.append({
+                "id": shot_id,
+                "project_id": project_id,
+                "scene_id": scene_id,
+                "name": shot_plan.name,
+                "shot_type": _safe_enum(shot_plan.shot_type, ShotType, ShotType.MEDIUM.value),
+                "status": "draft",
+                "description": shot_plan.description,
+                "notes": None,
+                "script_breakdown_index": shot_index,
+                "hidden": False,
+                "sequence_order": shot_order,
+                "assets": [],
+                "scene_asset_ids": [],
+                "shot_asset_ids": [],
+                "excluded_scene_asset_ids": [],
+                "screenplay_assets": [],
+                "excluded_screenplay_asset_ids": [],
+                "frame_image_path": None,
+                "angle_images": {},
+                "video_clip_path": None,
+                "video_takes": [],
+                "audio_clip_path": None,
+                "last_frame_path": None,
+                "camera_params": None,
+                "camera_movement": shot_plan.camera_movement,
+                "planned_video_duration_seconds": shot_plan.duration_seconds,
+                "generation_recipe": None,
+                "created_at": now,
+                "updated_at": now,
+            })
+            shot_order += 1
+        scene_ids.append(scene_id)
+        scenes.append({
+            "id": scene_id,
+            "project_id": project_id,
+            "name": scene_plan.name,
+            "description": scene_plan.description,
+            "screenplay_location": scene_plan.screenplay_location,
+            "sequence_order": scene_order,
+            "time_of_day": _safe_enum(scene_plan.time_of_day, SceneTimeOfDay, SceneTimeOfDay.DAY.value),
+            "mood": _safe_enum(scene_plan.mood, SceneMood, SceneMood.NEUTRAL.value),
+            "lighting": _safe_enum(scene_plan.lighting, SceneLighting, SceneLighting.NATURAL.value),
+            "defaults": {
+                "aspect_ratio": "16:9",
+                "composition_preset": None,
+                "lighting_mood": None,
+                "hero_cast_id": None,
+                "location_id": None,
+                "prop_id": None,
+            },
+            "reference_assets": [],
+            "establishing_frame_path": None,
+            "shot_ids": scene_shot_ids,
+            "script_breakdown": scene_shots,
+            "created_at": now,
+            "updated_at": now,
+        })
+        scene_order += 1
+    _save_project_list(project_id, "scenes.json", scenes)
+    _save_project_list(project_id, "shots.json", shots)
+    return scene_ids, shot_ids
 
 
 def _fallback_director_reply(session: DirectorSession, content: str, reason: str | None = None) -> DirectorDraft:
@@ -508,6 +834,85 @@ async def create_creative_plan(project_id: str, session_id: str, request: Creati
         session.updated_at = plan.updated_at
         _save_sessions(project_id, sessions)
         return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/creative-plans/{creative_plan_id}/screenplay-plans",
+    response_model=DirectorSession,
+    status_code=201,
+)
+async def create_screenplay_plan(project_id: str, session_id: str, creative_plan_id: str):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        if len(session.screenplay_plans) >= 50:
+            raise HTTPException(status_code=409, detail="Screenplay plan limit reached")
+        creative_plan = _find_creative_plan(session, creative_plan_id)
+        screenplay_plan = _screenplay_to_plan(creative_plan)
+        session.screenplay_plans.append(screenplay_plan)
+        session.updated_at = screenplay_plan.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.put(
+    "/{project_id}/sessions/{session_id}/screenplay-plans/{screenplay_plan_id}",
+    response_model=DirectorSession,
+)
+async def update_screenplay_plan(
+    project_id: str,
+    session_id: str,
+    screenplay_plan_id: str,
+    request: ScreenplayPlanUpdateRequest,
+):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_screenplay_plan(session, screenplay_plan_id)
+        if plan.status != "draft":
+            raise HTTPException(status_code=409, detail="Applied screenplay plans cannot be edited")
+        plan.scenes = request.scenes
+        plan.updated_at = _utc_now()
+        session.updated_at = plan.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/screenplay-plans/{screenplay_plan_id}/apply",
+    response_model=ScreenplayPlanApplyResponse,
+)
+async def apply_screenplay_plan(
+    project_id: str,
+    session_id: str,
+    screenplay_plan_id: str,
+    request: ScreenplayPlanApplyRequest,
+):
+    if not request.confirm:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required before applying the screenplay plan")
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_screenplay_plan(session, screenplay_plan_id)
+        if plan.status != "draft":
+            raise HTTPException(status_code=409, detail="Screenplay plan has already been applied")
+        if not plan.scenes:
+            raise HTTPException(status_code=400, detail="Screenplay plan has no scenes")
+        scene_ids, shot_ids = _apply_screenplay_plan(project_id, plan)
+        now = _utc_now()
+        plan.status = "applied"
+        plan.applied_scene_ids = scene_ids
+        plan.applied_shot_ids = shot_ids
+        plan.updated_at = now
+        session.updated_at = now
+        _save_sessions(project_id, sessions)
+        return ScreenplayPlanApplyResponse(
+            session=session,
+            scenes_created=len(scene_ids),
+            shots_created=len(shot_ids),
+            scene_ids=scene_ids,
+            shot_ids=shot_ids,
+        )
 
 
 @router.post(

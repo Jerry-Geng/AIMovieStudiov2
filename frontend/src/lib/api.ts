@@ -2241,6 +2241,59 @@ export interface CreativePlan {
   updated_at: string;
 }
 
+export type ScreenplayPlanStatus = "draft" | "applied";
+
+export interface ScreenplayShotPlan {
+  id: string;
+  scene_index: number;
+  shot_type: string;
+  name: string;
+  description: string;
+  action: string;
+  action_lines: string[];
+  dialogue: string;
+  dialogue_blocks: Array<Record<string, unknown>>;
+  transition: string | null;
+  visual_direction: string;
+  camera_movement: Record<string, unknown> | null;
+  duration_seconds: number | null;
+  character_asset_ids: string[];
+  prop_asset_ids: string[];
+}
+
+export interface ScreenplayScenePlan {
+  id: string;
+  scene_index: number;
+  scene_number: number;
+  heading: string;
+  name: string;
+  description: string;
+  screenplay_location: string;
+  time_of_day: string;
+  mood: string;
+  lighting: string;
+  shots: ScreenplayShotPlan[];
+}
+
+export interface ScreenplayPlan {
+  id: string;
+  creative_plan_id: string;
+  status: ScreenplayPlanStatus;
+  scenes: ScreenplayScenePlan[];
+  applied_scene_ids: string[];
+  applied_shot_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScreenplayPlanApplyResponse {
+  session: DirectorSession;
+  scenes_created: number;
+  shots_created: number;
+  scene_ids: string[];
+  shot_ids: string[];
+}
+
 export interface DirectorSession {
   id: string;
   project_id: string;
@@ -2249,6 +2302,7 @@ export interface DirectorSession {
   messages: DirectorMessage[];
   cards: DirectorCard[];
   creative_plans: CreativePlan[];
+  screenplay_plans: ScreenplayPlan[];
   created_at: string;
   updated_at: string;
 }
@@ -2400,6 +2454,56 @@ export async function rollbackCreativeBlock(
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(error.detail || `Failed to rollback creative block: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function createScreenplayPlan(
+  projectId: string,
+  sessionId: string,
+  creativePlanId: string,
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/creative-plans/${encodeURIComponent(creativePlanId)}/screenplay-plans`), {
+    method: "POST",
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to create screenplay plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function updateScreenplayPlan(
+  projectId: string,
+  sessionId: string,
+  screenplayPlanId: string,
+  scenes: ScreenplayScenePlan[],
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/screenplay-plans/${encodeURIComponent(screenplayPlanId)}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scenes }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to update screenplay plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function applyScreenplayPlan(
+  projectId: string,
+  sessionId: string,
+  screenplayPlanId: string,
+): Promise<ScreenplayPlanApplyResponse> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/screenplay-plans/${encodeURIComponent(screenplayPlanId)}/apply`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: true }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to apply screenplay plan: ${response.status}`);
   }
   return response.json();
 }

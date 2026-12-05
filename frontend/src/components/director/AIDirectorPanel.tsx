@@ -3,24 +3,30 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bot, Check, Loader2, Plus, RotateCcw, Send, ThumbsDown, X } from "lucide-react";
 import {
+  applyScreenplayPlan,
   createCreativePlan,
   createDirectorSession,
+  createScreenplayPlan,
   decideCreativeBlock,
   decideDirectorCard,
   fetchDirectorSessions,
   rewriteCreativeBlock,
   rollbackCreativeBlock,
   sendDirectorMessage,
+  updateScreenplayPlan,
   updateDirectorSession,
   type CreativeBlock,
   type DirectorContext,
   type DirectorScope,
   type DirectorSession,
+  type ScreenplayPlan,
+  type ScreenplayScenePlan,
 } from "@/lib/api";
 
 interface Props {
   projectId: string;
   onClose: () => void;
+  onProjectChanged?: () => void | Promise<void>;
 }
 
 const EMPTY_CONTEXT: DirectorContext = {
@@ -40,7 +46,7 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
 }
 
-export function AIDirectorPanel({ projectId, onClose }: Props) {
+export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props) {
   const [sessions, setSessions] = useState<DirectorSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [contextDraft, setContextDraft] = useState<DirectorContext>(EMPTY_CONTEXT);
@@ -51,6 +57,7 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
   const [idea, setIdea] = useState("");
   const [creativeBusy, setCreativeBusy] = useState(false);
   const [rewriteDrafts, setRewriteDrafts] = useState<Record<string, string>>({});
+  const [screenplayDraft, setScreenplayDraft] = useState<ScreenplayScenePlan[] | null>(null);
   const [error, setError] = useState("");
 
   const activeSession = useMemo(
@@ -61,6 +68,21 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
     () => activeSession?.creative_plans?.[activeSession.creative_plans.length - 1] || null,
     [activeSession],
   );
+  const activeScreenplayPlan = useMemo(
+    () => activeSession?.screenplay_plans?.slice().reverse().find((plan) => plan.creative_plan_id === activePlan?.id) || null,
+    [activePlan?.id, activeSession],
+  );
+
+  useEffect(() => {
+    if (!activeScreenplayPlan) {
+      setScreenplayDraft(null);
+      return;
+    }
+    setScreenplayDraft(activeScreenplayPlan.scenes.map((scene) => ({
+      ...scene,
+      shots: scene.shots.map((shot) => ({ ...shot })),
+    })));
+  }, [activeScreenplayPlan?.id, activeScreenplayPlan?.updated_at]);
 
   const replaceSession = (next: DirectorSession) => {
     setSessions((current) => {
@@ -209,6 +231,78 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
     }
   };
 
+  const createScreenplay = async (creativePlanId: string) => {
+    if (!activeSession || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await createScreenplayPlan(projectId, activeSession.id, creativePlanId);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "生成场景和镜头计划失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const updateScreenplayScene = (sceneId: string, field: "name" | "description", value: string) => {
+    setScreenplayDraft((current) => current?.map((scene) => scene.id === sceneId ? { ...scene, [field]: value } : scene) || null);
+  };
+
+  const updateScreenplayShot = (
+    sceneId: string,
+    shotId: string,
+    field: "name" | "shot_type" | "description" | "duration_seconds",
+    value: string,
+  ) => {
+    setScreenplayDraft((current) => current?.map((scene) => scene.id !== sceneId ? scene : {
+      ...scene,
+      shots: scene.shots.map((shot) => {
+        if (shot.id !== shotId) return shot;
+        if (field === "duration_seconds") {
+          if (!value.trim()) return { ...shot, duration_seconds: null };
+          const duration = Number(value);
+          if (!Number.isFinite(duration) || duration < 1 || duration > 30) return shot;
+          return { ...shot, duration_seconds: duration };
+        }
+        return { ...shot, [field]: value };
+      }),
+    }) || null);
+  };
+
+  const saveScreenplayDraft = async () => {
+    if (!activeSession || !activeScreenplayPlan || !screenplayDraft || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await updateScreenplayPlan(projectId, activeSession.id, activeScreenplayPlan.id, screenplayDraft);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "保存场景和镜头计划失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const applyScreenplay = async () => {
+    if (!activeSession || !activeScreenplayPlan || activeScreenplayPlan.status !== "draft" || creativeBusy) return;
+    if (!window.confirm("确认将当前场景和镜头计划写入项目分镜？这会创建新的场景和镜头记录。")) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const saved = screenplayDraft
+        ? await updateScreenplayPlan(projectId, activeSession.id, activeScreenplayPlan.id, screenplayDraft)
+        : activeSession;
+      const result = await applyScreenplayPlan(projectId, saved.id, activeScreenplayPlan.id);
+      replaceSession(result.session);
+      await onProjectChanged?.();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "写入项目分镜失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
       <section className="flex h-full max-h-[900px] w-full max-w-[1500px] min-w-0 flex-col overflow-hidden rounded-2xl border border-studio-border bg-studio-bg shadow-2xl">
@@ -344,11 +438,71 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
                           <button type="button" disabled={creativeBusy || !rewriteDrafts[block.id]?.trim()} onClick={() => void rewriteCreative(activePlan.id, block)}
                             className="rounded bg-cyan-500/15 px-1.5 py-1 text-[9px] text-cyan-100 hover:bg-cyan-500/25 disabled:opacity-40">改写</button>
                         </div>
+                        {block.kind === "screenplay" && (
+                          <div className="mt-1.5 border-t border-studio-border pt-1.5">
+                            {activeScreenplayPlan ? (
+                              <p className="text-[9px] text-cyan-200">已生成场景/镜头计划 · {activeScreenplayPlan.status === "draft" ? "待编辑审批" : "已写入分镜"}</p>
+                            ) : (
+                              <button type="button" disabled={creativeBusy} onClick={() => void createScreenplay(activePlan.id)}
+                                className="flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-1 text-[9px] text-violet-200 hover:bg-violet-500/25 disabled:opacity-40">生成场景/镜头计划</button>
+                            )}
+                          </div>
+                        )}
                       </article>
                     ))}
                   </div>
                 )}
               </section>
+              {activeScreenplayPlan && screenplayDraft && (
+                <section className="space-y-2 rounded-lg border border-violet-400/25 bg-violet-950/10 p-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xs font-semibold text-violet-100">场景 / 镜头计划</h3>
+                      <span className="text-[9px] text-studio-muted">{activeScreenplayPlan.status === "draft" ? "草稿" : "已写入分镜"}</span>
+                    </div>
+                    <p className="mt-1 text-[9px] leading-4 text-studio-muted">先编辑并保存；只有显式审批后才会创建项目场景和镜头。</p>
+                  </div>
+                  {screenplayDraft.map((scene) => (
+                    <article key={scene.id} className="space-y-1.5 rounded-md border border-studio-border bg-studio-panel/70 p-2">
+                      <input value={scene.name} disabled={activeScreenplayPlan.status !== "draft"}
+                        onChange={(event) => updateScreenplayScene(scene.id, "name", event.target.value)}
+                        className="w-full rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[10px] font-semibold text-studio-text outline-none focus:border-violet-400 disabled:opacity-60" />
+                      <textarea value={scene.description} disabled={activeScreenplayPlan.status !== "draft"} rows={2}
+                        onChange={(event) => updateScreenplayScene(scene.id, "description", event.target.value)}
+                        placeholder="场景描述"
+                        className="w-full resize-none rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-violet-400 disabled:opacity-60" />
+                      <p className="pt-1 text-[9px] text-studio-muted">{scene.heading || scene.screenplay_location || "未命名场景"} · {scene.shots.length} 个镜头</p>
+                      {scene.shots.map((shot) => (
+                        <div key={shot.id} className="space-y-1 rounded border border-studio-border/70 bg-studio-bg/60 p-1.5">
+                          <div className="flex gap-1">
+                            <input value={shot.name} disabled={activeScreenplayPlan.status !== "draft"}
+                              onChange={(event) => updateScreenplayShot(scene.id, shot.id, "name", event.target.value)}
+                              className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-violet-400 disabled:opacity-60" />
+                            <input value={shot.shot_type} disabled={activeScreenplayPlan.status !== "draft"}
+                              onChange={(event) => updateScreenplayShot(scene.id, shot.id, "shot_type", event.target.value)}
+                              className="w-24 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-violet-400 disabled:opacity-60" title="镜头类型" />
+                            <input type="number" min={1} max={30} step={0.5} value={shot.duration_seconds ?? ""} disabled={activeScreenplayPlan.status !== "draft"}
+                              onChange={(event) => updateScreenplayShot(scene.id, shot.id, "duration_seconds", event.target.value)}
+                              className="w-12 rounded border border-studio-border bg-studio-bg px-1 py-1 text-[9px] text-studio-text outline-none focus:border-violet-400 disabled:opacity-60" title="时长（秒）" />
+                          </div>
+                          <textarea value={shot.description} disabled={activeScreenplayPlan.status !== "draft"} rows={2}
+                            onChange={(event) => updateScreenplayShot(scene.id, shot.id, "description", event.target.value)}
+                            placeholder="镜头动作、对白和环境"
+                            className="w-full resize-none rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-violet-400 disabled:opacity-60" />
+                        </div>
+                      ))}
+                    </article>
+                  ))}
+                  {activeScreenplayPlan.status === "draft" ? (
+                    <div className="flex gap-1.5 pt-1">
+                      <button type="button" disabled={creativeBusy} onClick={() => void saveScreenplayDraft()}
+                        className="flex-1 rounded bg-violet-500/20 px-2 py-1.5 text-[9px] text-violet-100 hover:bg-violet-500/30 disabled:opacity-40">保存计划</button>
+                      <button type="button" disabled={creativeBusy || !screenplayDraft.length} onClick={() => void applyScreenplay()}
+                        className="flex-1 rounded bg-emerald-500/20 px-2 py-1.5 text-[9px] text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-40">审批并写入分镜</button>
+                    </div>
+                  ) : <p className="pt-1 text-[9px] text-emerald-200">已写入项目分镜：{activeScreenplayPlan.applied_scene_ids.length} 个场景，{activeScreenplayPlan.applied_shot_ids.length} 个镜头。</p>}
+                </section>
+              )}
               <div className="border-t border-studio-border pt-2">
                 <div className="mb-2 text-[10px] uppercase tracking-wider text-studio-muted">结构化创作卡片</div>
               {!activeSession?.cards.length && <p className="py-8 text-center text-xs text-studio-muted">导演回复后，候选方案会出现在这里。</p>}

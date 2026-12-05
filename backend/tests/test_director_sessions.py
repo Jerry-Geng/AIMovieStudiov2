@@ -1,4 +1,5 @@
 import os
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -143,6 +144,75 @@ class DirectorSessionTest(unittest.TestCase):
     def test_unknown_project_and_session_are_rejected(self):
         self.assertEqual(self.client.get("/director/missing/sessions").status_code, 404)
         self.assertEqual(self.client.get("/director/demo/sessions/missing").status_code, 404)
+
+    def test_screenplay_plan_can_preview_edit_and_apply_only_after_confirmation(self):
+        session_id = self.client.post("/director/demo/sessions", json={}).json()["id"]
+        creative = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans",
+            json={"idea": "一名修复旧收音机的人收到未来的求救信号"},
+        ).json()
+        creative_plan_id = creative["creative_plans"][0]["id"]
+
+        generated = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{creative_plan_id}/screenplay-plans",
+        )
+        self.assertEqual(generated.status_code, 201, generated.text)
+        screenplay_plan = generated.json()["screenplay_plans"][0]
+        self.assertEqual(screenplay_plan["status"], "draft")
+        self.assertEqual(len(screenplay_plan["scenes"]), 1)
+        self.assertGreaterEqual(len(screenplay_plan["scenes"][0]["shots"]), 1)
+        self.assertFalse((self.project_dir / "scenes.json").exists())
+        self.assertFalse((self.project_dir / "shots.json").exists())
+
+        editable_scenes = generated.json()["screenplay_plans"][0]["scenes"]
+        editable_scenes[0]["name"] = "未来信号·修订场"
+        editable_scenes[0]["shots"][0]["name"] = "收音机特写"
+        editable_scenes[0]["shots"][0]["description"] = "镜头贴近旋钮，指针在静电中停住。"
+        edited = self.client.put(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}",
+            json={"scenes": editable_scenes},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        edited_plan = edited.json()["screenplay_plans"][0]
+        self.assertEqual(edited_plan["scenes"][0]["name"], "未来信号·修订场")
+        self.assertEqual(edited_plan["scenes"][0]["shots"][0]["name"], "收音机特写")
+
+        rejected_without_confirmation = self.client.post(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}/apply",
+            json={"confirm": False},
+        )
+        self.assertEqual(rejected_without_confirmation.status_code, 400)
+        self.assertFalse((self.project_dir / "scenes.json").exists())
+
+        (self.project_dir / "scenes.json").write_text(json.dumps([{"id": "existing-scene"}], ensure_ascii=False), encoding="utf-8")
+        applied = self.client.post(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}/apply",
+            json={"confirm": True},
+        )
+        self.assertEqual(applied.status_code, 200, applied.text)
+        result = applied.json()
+        self.assertEqual(result["scenes_created"], 1)
+        self.assertEqual(result["shots_created"], 1)
+        self.assertEqual(result["session"]["screenplay_plans"][0]["status"], "applied")
+        scenes = json.loads((self.project_dir / "scenes.json").read_text(encoding="utf-8"))
+        shots = json.loads((self.project_dir / "shots.json").read_text(encoding="utf-8"))
+        self.assertEqual(scenes[0]["id"], "existing-scene")
+        self.assertEqual(scenes[1]["name"], "未来信号·修订场")
+        self.assertEqual(scenes[1]["shot_ids"], [shots[0]["id"]])
+        self.assertEqual(shots[0]["name"], "收音机特写")
+        self.assertEqual(shots[0]["scene_id"], scenes[1]["id"])
+        self.assertEqual(shots[0]["script_breakdown_index"], 0)
+
+        repeated = self.client.post(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}/apply",
+            json={"confirm": True},
+        )
+        self.assertEqual(repeated.status_code, 409)
+        edited_after_apply = self.client.put(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}",
+            json={"scenes": editable_scenes},
+        )
+        self.assertEqual(edited_after_apply.status_code, 409)
 
 
 if __name__ == "__main__":
