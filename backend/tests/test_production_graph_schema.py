@@ -63,6 +63,20 @@ class ProductionGraphSchemaTest(unittest.TestCase):
         self.assertEqual(response.json()["graph"], graph)
         self.assertEqual(self.client.get("/canvas/demo").json()["graph"], graph)
 
+    def test_canvas_groups_round_trip_without_changing_graph(self):
+        groups = [{
+            "id": "group-main",
+            "title": "主场景",
+            "node_ids": ["scene:one", "shot:one"],
+            "collapsed": True,
+        }]
+        response = self.client.put("/canvas/demo", json={"groups": groups})
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["groups"], groups)
+        self.assertEqual(payload["graph"]["schema_version"], 1)
+        self.assertEqual(self.client.get("/canvas/demo").json()["groups"], groups)
+
     def test_future_schema_is_rejected_without_overwriting_file(self):
         original = {"schema_version": 99, "nodes": []}
         with self.assertRaises(ValueError):

@@ -429,6 +429,13 @@ export interface CanvasViewport {
   zoom: number;
 }
 
+export interface CanvasGroup {
+  id: string;
+  title: string;
+  node_ids: string[];
+  collapsed: boolean;
+}
+
 export type ProductionPortType =
   | "text" | "screenplay" | "asset" | "image"
   | "video" | "audio" | "shot_plan" | "parameters";
@@ -497,6 +504,7 @@ export interface ProjectCanvasState {
   positions: Record<string, CanvasPosition>;
   notes: CanvasNote[];
   edges: CanvasManualEdge[];
+  groups: CanvasGroup[];
   viewport: CanvasViewport;
 }
 

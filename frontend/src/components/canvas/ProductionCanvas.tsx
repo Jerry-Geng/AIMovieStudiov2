@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import {
   Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow,
   ReactFlowProvider, type Connection, type Edge, type Node, type OnEdgesChange,
-  type NodeProps, type NodeTypes, useNodesState, useReactFlow,
+  SelectionMode, type NodeProps, type NodeTypes, useNodesState, useReactFlow,
 } from "@xyflow/react";
 import { Copy, Download, Plus, StickyNote, Trash2, Upload, X } from "lucide-react";
 import {
@@ -13,7 +13,7 @@ import {
 } from "@/components/canvas/GeneratorGroupPanel";
 import {
   controlProductionNodeRun, fetchCanvasState, fetchShots, runProductionNode, saveCanvasState,
-  type AssetResponse, type CanvasManualEdge,
+  type AssetResponse, type CanvasGroup, type CanvasManualEdge,
   type CanvasPosition, type CanvasViewport, type ProductionGraph, type ProductionNode,
   type ProductionNodeKind, type ProductionNodeRunAction, type ProductionPort, type ProductionPortType,
   type ProductionRun,
@@ -32,6 +32,8 @@ type NodeData = {
   graphInputs?: ProductionPort[];
   graphOutputs?: ProductionPort[];
   latestRun?: ProductionRun;
+  source?: "project" | "manual";
+  sceneId?: string | null;
   text?: string;
   onOpen?: () => void;
   onGraphOpen?: () => void;
@@ -52,7 +54,7 @@ type Props = {
 
 const EMPTY: ProjectCanvasState = {
   graph: { schema_version: 1, nodes: [], connections: [], runs: [], media_references: [] },
-  positions: {}, notes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+  positions: {}, notes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
 };
 
 const GRAPH_NODE_KINDS: ProductionNodeKind[] = [
@@ -366,6 +368,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<CanvasNode>([]);
   const [productionGraph, setProductionGraph] = useState<ProductionGraph>(EMPTY.graph);
   const [manualEdges, setManualEdges] = useState<CanvasManualEdge[]>([]);
+  const [groups, setGroups] = useState<CanvasGroup[]>([]);
   const [viewport, setViewportState] = useState<CanvasViewport>(EMPTY.viewport);
   const [loaded, setLoaded] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -380,11 +383,15 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const [showGeneratorGroupPicker, setShowGeneratorGroupPicker] = useState(false);
   const [generatorGroupKind, setGeneratorGroupKind] = useState<GeneratorGroupKind>("image");
   const [generatorGroupShotIds, setGeneratorGroupShotIds] = useState<string[]>([]);
+  const [filterSceneId, setFilterSceneId] = useState("");
+  const [filterKind, setFilterKind] = useState<"all" | NodeData["kind"]>("all");
+  const [filterStatus, setFilterStatus] = useState<"all" | "active" | "failed" | "succeeded" | "none">("all");
+  const [filterSource, setFilterSource] = useState<"all" | "project" | "manual">("all");
   const importInput = useRef<HTMLInputElement>(null);
   const saved = useRef<ProjectCanvasState>(EMPTY);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveRevision = useRef(0);
-  const { setViewport } = useReactFlow();
+  const { setViewport, fitView } = useReactFlow();
 
   const updateGraph = useCallback((updater: (graph: ProductionGraph) => ProductionGraph) => {
     setProductionGraph((current) => {
@@ -605,12 +612,14 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     setGraphActionError("");
     setNodes([]);
     setManualEdges([]);
+    setGroups([]);
     setViewportState(EMPTY.viewport);
     fetchCanvasState(projectId).then((state) => {
       if (!active) return;
       saved.current = { ...EMPTY, ...state };
       setProductionGraph(saved.current.graph || EMPTY.graph);
       setManualEdges(saved.current.edges || []);
+      setGroups(saved.current.groups || []);
       setViewportState(saved.current.viewport || EMPTY.viewport);
       setViewport(saved.current.viewport || EMPTY.viewport);
     }).catch((error) => {
@@ -620,6 +629,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       setSelectedGraphNodeId(null);
       setGraphActionError("");
       setManualEdges([]);
+      setGroups([]);
       setViewportState(EMPTY.viewport);
       setViewport(EMPTY.viewport);
       setLoadError(error instanceof Error ? error.message : "布局读取失败");
@@ -643,7 +653,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
         const id = "asset:" + asset.id;
         const type = asset.type === "character" ? "角色" : asset.type === "location" ? "地点" : asset.type === "prop" ? "道具" : asset.type;
         result.push({ id, type: "production", position: position(id, { x: 60, y: 70 + index * 205 }),
-          data: { kind: "asset", title: asset.name, subtitle: type, description: asset.description, onOpen: open("asset", asset.id) } });
+          data: { kind: "asset", source: "project", title: asset.name, subtitle: type, description: asset.description, onOpen: open("asset", asset.id) } });
       });
 
       let rowY = 70;
@@ -654,13 +664,13 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
         const sceneNodeId = "scene:" + scene.id;
         const subtitle = ["第" + (scene.sequence_order + 1) + "场", scene.mood, scene.time_of_day].filter(Boolean).join(" · ");
         result.push({ id: sceneNodeId, type: "production", position: position(sceneNodeId, { x: 420, y: rowY }),
-          data: { kind: "scene", title: scene.name, subtitle, description: scene.description, onOpen: open("scene", scene.id) } });
+          data: { kind: "scene", source: "project", sceneId: scene.id, title: scene.name, subtitle, description: scene.description, onOpen: open("scene", scene.id) } });
         sceneShots.forEach((shot, index) => {
           const id = "shot:" + shot.id;
           placed.add(shot.id);
           result.push({ id, type: "production", position: position(id, { x: 800, y: rowY + index * 180 }),
             data: {
-              kind: "shot", title: shot.name,
+              kind: "shot", source: "project", sceneId: scene.id, title: shot.name,
               subtitle: "镜头 " + (shot.sequence_order + 1) + (shot.shot_type ? " · " + shot.shot_type : ""),
               description: shot.description, status: shot.status, onOpen: open("shot", shot.id, scene.id),
             } });
@@ -672,7 +682,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
           const id = "shot:" + shot.id;
           result.push({ id, type: "production", position: position(id, { x: 800, y: rowY + index * 180 }),
             data: {
-              kind: "shot", title: shot.name, subtitle: "未分配场景 · 镜头 " + (shot.sequence_order + 1),
+              kind: "shot", source: "project", sceneId: null, title: shot.name, subtitle: "未分配场景 · 镜头 " + (shot.sequence_order + 1),
               description: shot.description, status: shot.status, onOpen: open("shot", shot.id, null),
             } });
         });
@@ -686,6 +696,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
           position: position(id, { x: 1240, y: 70 + index * 190 }),
           data: {
             kind: "graph",
+            source: "manual",
             productionNodeId: graphNode.id,
             productionKind: graphNode.kind,
             graphInputs: graphNode.inputs,
@@ -707,13 +718,13 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       const currentNotes = current.filter((node) => node.data.kind === "note");
       const noteIds = new Set(currentNotes.map((node) => node.data.noteId));
       const notes: CanvasNode[] = currentNotes.map((node) => ({
-        ...node, data: { ...node.data, onNoteChange: updateNote, onDeleteNote: deleteNote },
+        ...node, data: { ...node.data, source: "manual", onNoteChange: updateNote, onDeleteNote: deleteNote },
       }));
       (saved.current.notes || []).forEach((note, index) => {
         if (noteIds.has(note.id)) return;
         const id = "note:" + note.id;
         notes.push({ id, type: "production", position: positions[id] || { x: 1200, y: 70 + index * 190 },
-          data: { kind: "note", title: "便笺", noteId: note.id, text: note.text, onNoteChange: updateNote, onDeleteNote: deleteNote } });
+          data: { kind: "note", source: "manual", title: "便笺", noteId: note.id, text: note.text, onNoteChange: updateNote, onDeleteNote: deleteNote } });
       });
       return [...result, ...notes];
     });
@@ -829,6 +840,77 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
 
   const moveEnded = useCallback((_event: unknown, next: CanvasViewport) => setViewportState(next), []);
 
+  const selectedNodeIds = useMemo(() => nodes.filter((node) => node.selected).map((node) => node.id), [nodes]);
+
+  const autoLayout = useCallback(() => {
+    const columns: Record<NodeData["kind"], number> = { asset: 0, scene: 1, shot: 2, graph: 3, note: 4 };
+    const counters: Record<NodeData["kind"], number> = { asset: 0, scene: 0, shot: 0, graph: 0, note: 0 };
+    setNodes((current) => current.map((node) => {
+      const kind = node.data.kind;
+      const row = counters[kind]++;
+      return { ...node, position: { x: 80 + columns[kind] * 360, y: 70 + row * 190 } };
+    }));
+    setGraphActionError("");
+  }, [setNodes]);
+
+  const createCanvasGroup = useCallback(() => {
+    if (selectedNodeIds.length < 2) {
+      setGraphActionError("至少框选两个节点才能分组");
+      return;
+    }
+    const group: CanvasGroup = {
+      id: createId("group"),
+      title: `分组 ${groups.length + 1}`,
+      node_ids: selectedNodeIds,
+      collapsed: false,
+    };
+    setGroups((current) => [...current, group]);
+    setGraphActionError("");
+  }, [groups.length, selectedNodeIds]);
+
+  const toggleCanvasGroup = useCallback((groupId: string) => {
+    setGroups((current) => current.map((group) => group.id === groupId
+      ? { ...group, collapsed: !group.collapsed }
+      : group));
+  }, []);
+
+  const deleteCanvasGroup = useCallback((groupId: string) => {
+    setGroups((current) => current.filter((group) => group.id !== groupId));
+  }, []);
+
+  const focusCanvasGroup = useCallback((group: CanvasGroup) => {
+    const ids = new Set(group.node_ids);
+    setNodes((current) => current.map((node) => ({ ...node, selected: ids.has(node.id) })));
+    void fitView({ nodes: group.node_ids.map((id) => ({ id })), padding: 0.2, duration: 300 });
+  }, [fitView, setNodes]);
+
+  const collapsedNodeIds = useMemo(() => new Set(
+    groups.filter((group) => group.collapsed).flatMap((group) => group.node_ids),
+  ), [groups]);
+
+  const visibleNodes = useMemo(() => nodes.filter((node) => {
+    const data = node.data;
+    if (collapsedNodeIds.has(node.id)) return false;
+    if (filterKind !== "all" && data.kind !== filterKind) return false;
+    if (filterSource !== "all" && data.source !== filterSource) return false;
+    if (filterSceneId && data.sceneId !== filterSceneId) return false;
+    if (filterStatus !== "all") {
+      const runStatus = data.latestRun?.status;
+      const status = runStatus || (data.kind === "shot" ? data.status : undefined);
+      if (filterStatus === "none" && status) return false;
+      if (filterStatus === "active" && !["queued", "running", "paused"].includes(status || "")) return false;
+      if (filterStatus === "failed" && status !== "failed") return false;
+      if (filterStatus === "succeeded" && !["succeeded", "skipped", "complete", "frame_generated", "video_generated"].includes(status || "")) return false;
+    }
+    return true;
+  }), [collapsedNodeIds, filterKind, filterSceneId, filterSource, filterStatus, nodes]);
+
+  const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
+  const visibleEdges = useMemo(
+    () => edges.filter((edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)),
+    [edges, visibleNodeIds],
+  );
+
   const addNote = useCallback(() => {
     const id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36);
     const bounds = document.querySelector(".production-canvas-flow")?.getBoundingClientRect();
@@ -838,7 +920,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     };
     setNodes((current) => [...current, {
       id: "note:" + id, type: "production", position,
-      data: { kind: "note", title: "便笺", noteId: id, text: "", onNoteChange: updateNote, onDeleteNote: deleteNote },
+      data: { kind: "note", source: "manual", title: "便笺", noteId: id, text: "", onNoteChange: updateNote, onDeleteNote: deleteNote },
     }]);
   }, [deleteNote, updateNote, setNodes, viewport]);
 
@@ -935,7 +1017,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
         positions: Object.fromEntries(nodes.map((node) => [node.id, node.position])),
         notes: nodes.filter((node) => node.data.kind === "note" && !!node.data.noteId)
           .map((node) => ({ id: node.data.noteId!, text: node.data.text || "" })),
-        edges: manualEdges, viewport,
+        edges: manualEdges, groups, viewport,
       };
       const revision = ++saveRevision.current;
       setSaveStatus("saving");
@@ -952,7 +1034,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       }
     }, 650);
     return () => clearTimeout(timer);
-  }, [loaded, loadError, nodes, manualEdges, viewport, productionGraph, projectId]);
+  }, [loaded, loadError, nodes, manualEdges, groups, viewport, productionGraph, projectId]);
 
   const status = saveStatus === "saving" ? "保存中…" : saveStatus === "saved" ? "已保存" :
     saveStatus === "error" ? "保存失败" : loaded ? "自动保存" : "读取中…";
@@ -999,15 +1081,64 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
           </span>
         ) : <span className="ml-auto text-[10px] text-studio-muted">{status}</span>}
       </div>
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-studio-border bg-studio-panel/30 px-3 py-1">
+        <span className="mr-1 text-[10px] text-studio-muted">筛选</span>
+        <select aria-label="场景筛选" value={filterSceneId} onChange={(event) => setFilterSceneId(event.target.value)}
+          className="h-7 rounded-md border border-studio-border bg-studio-panel px-2 text-[10px] text-studio-text outline-none">
+          <option value="">全部场景</option>
+          {scenes.slice().sort((a, b) => a.sequence_order - b.sequence_order).map((scene) => <option key={scene.id} value={scene.id}>{scene.name}</option>)}
+        </select>
+        <select aria-label="节点类型筛选" value={filterKind} onChange={(event) => setFilterKind(event.target.value as typeof filterKind)}
+          className="h-7 rounded-md border border-studio-border bg-studio-panel px-2 text-[10px] text-studio-text outline-none">
+          <option value="all">全部类型</option>
+          <option value="asset">素材</option><option value="scene">场景</option><option value="shot">镜头</option>
+          <option value="graph">工作节点</option><option value="note">便笺</option>
+        </select>
+        <select aria-label="状态筛选" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value as typeof filterStatus)}
+          className="h-7 rounded-md border border-studio-border bg-studio-panel px-2 text-[10px] text-studio-text outline-none">
+          <option value="all">全部状态</option><option value="active">运行中</option><option value="failed">失败</option><option value="succeeded">完成</option><option value="none">未运行</option>
+        </select>
+        <select aria-label="来源筛选" value={filterSource} onChange={(event) => setFilterSource(event.target.value as typeof filterSource)}
+          className="h-7 rounded-md border border-studio-border bg-studio-panel px-2 text-[10px] text-studio-text outline-none">
+          <option value="all">全部来源</option><option value="project">项目数据</option><option value="manual">画布创建</option>
+        </select>
+        <button type="button" onClick={autoLayout}
+          className="rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent">自动布局</button>
+        <button type="button" onClick={createCanvasGroup} disabled={selectedNodeIds.length < 2}
+          className="rounded-md border border-amber-400/30 px-2 py-1 text-[10px] text-amber-200 hover:border-amber-300/60 disabled:cursor-not-allowed disabled:opacity-40">分组所选（{selectedNodeIds.length}）</button>
+        <span className="ml-auto text-[10px] text-studio-muted">显示 {visibleNodes.length}/{nodes.length} · {groups.length} 个分组</span>
+      </div>
       <div className="relative min-h-0 flex-1">
+        {groups.length > 0 && (
+          <div className="absolute left-3 top-3 z-10 w-64 rounded-lg border border-amber-400/30 bg-studio-panel/95 p-2 shadow-xl backdrop-blur">
+            <div className="mb-1 flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold text-amber-100">画布分组</span>
+              <span className="text-[10px] text-studio-muted">{groups.length}</span>
+            </div>
+            <div className="space-y-1">
+              {groups.map((group) => (
+                <div key={group.id} className="flex items-center gap-1 rounded-md border border-studio-border/70 px-1.5 py-1">
+                  <button type="button" className="nodrag nopan min-w-0 flex-1 truncate text-left text-[10px] text-studio-text hover:text-amber-100"
+                    title="定位到分组" onClick={() => focusCanvasGroup(group)}>
+                    {group.title} <span className="text-studio-muted">({group.node_ids.length})</span>
+                  </button>
+                  <button type="button" className="nodrag nopan rounded px-1 text-[10px] text-studio-muted hover:bg-white/10 hover:text-studio-text"
+                    onClick={() => toggleCanvasGroup(group.id)}>{group.collapsed ? "展开" : "折叠"}</button>
+                  <button type="button" className="nodrag nopan rounded px-1 text-[10px] text-studio-muted hover:bg-red-500/20 hover:text-red-200"
+                    aria-label={`删除${group.title}`} onClick={() => deleteCanvasGroup(group.id)}>×</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <ReactFlow
-          className="production-canvas-flow" nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+          className="production-canvas-flow" nodes={visibleNodes} edges={visibleEdges} nodeTypes={nodeTypes}
           onNodesChange={onNodesChange} onEdgesChange={edgesChanged} onConnect={connect} onMoveEnd={moveEnded}
           onNodeClick={(_event, node) => {
             const data = node.data as NodeData;
             if (data.kind === "graph" && data.productionNodeId) openGraphEditor(data.productionNodeId);
           }}
-          fitView={false} minZoom={0.1} maxZoom={2.5} deleteKeyCode={null} proOptions={{ hideAttribution: false }}
+          selectionOnDrag selectionMode={SelectionMode.Partial} fitView={false} minZoom={0.1} maxZoom={2.5} deleteKeyCode={null} proOptions={{ hideAttribution: false }}
         >
           <Background color="#5b6472" gap={22} size={1} />
           <Controls position="bottom-left" />
@@ -1095,11 +1226,11 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
             </div>
           </aside>
         )}
-        {loaded && nodes.length === 0 && (
+        {loaded && visibleNodes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div className="rounded-xl border border-studio-border bg-studio-panel/90 px-5 py-4 text-center shadow-xl">
-              <p className="text-sm font-medium text-studio-text">画布还是空的</p>
-              <p className="mt-1 text-xs text-studio-muted">导入素材、创建场景、拆分镜头或添加工作节点后，它们会自动出现在这里。</p>
+              <p className="text-sm font-medium text-studio-text">{nodes.length ? "当前没有可见节点" : "画布还是空的"}</p>
+              <p className="mt-1 text-xs text-studio-muted">{nodes.length ? "请调整筛选条件或展开画布分组。" : "导入素材、创建场景、拆分镜头或添加工作节点后，它们会自动出现在这里。"}</p>
             </div>
           </div>
         )}

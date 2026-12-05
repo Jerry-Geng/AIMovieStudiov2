@@ -44,11 +44,19 @@ class CanvasViewport(BaseModel):
     zoom: float = Field(gt=0, le=10)
 
 
+class CanvasGroup(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=256)
+    node_ids: List[str] = Field(default_factory=list, max_length=2_000)
+    collapsed: bool = False
+
+
 class CanvasState(BaseModel):
     graph: ProductionGraph = Field(default_factory=ProductionGraph)
     positions: Dict[str, CanvasPosition] = Field(default_factory=dict)
     notes: List[CanvasNote] = Field(default_factory=list, max_length=500)
     edges: List[CanvasManualEdge] = Field(default_factory=list, max_length=2_000)
+    groups: List[CanvasGroup] = Field(default_factory=list, max_length=500)
     viewport: CanvasViewport = Field(
         default_factory=lambda: CanvasViewport(x=0, y=0, zoom=1)
     )
