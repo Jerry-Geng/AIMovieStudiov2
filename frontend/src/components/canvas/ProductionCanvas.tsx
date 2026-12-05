@@ -23,6 +23,8 @@ type NodeData = {
   noteId?: string;
   productionNodeId?: string;
   productionKind?: ProductionNodeKind;
+  graphInputs?: ProductionPort[];
+  graphOutputs?: ProductionPort[];
   text?: string;
   onOpen?: () => void;
   onGraphOpen?: () => void;
@@ -194,6 +196,20 @@ function graphNodeFromImport(value: unknown): { node: ProductionNode; originalId
   };
 }
 
+function arePortTypesCompatible(source: ProductionPortType, target: ProductionPortType): boolean {
+  const compatible: Record<ProductionPortType, ProductionPortType[]> = {
+    text: ["text"],
+    screenplay: ["screenplay", "shot_plan"],
+    asset: ["asset"],
+    image: ["image"],
+    video: ["video"],
+    audio: ["audio"],
+    shot_plan: ["shot_plan"],
+    parameters: ["parameters"],
+  };
+  return compatible[source].includes(target);
+}
+
 function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
   const note = data.kind === "note";
   const graph = data.kind === "graph";
@@ -207,7 +223,7 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
         (selected ? "border-studio-accent ring-2 ring-studio-accent/20 " : "border-studio-border ") +
         (note ? "w-[260px] border-amber-400/40 bg-amber-950/30" : graph ? "border-cyan-400/40" : "")}
     >
-      <Handle type="target" position={Position.Left} className="!h-3 !w-3 !border-2 !border-studio-bg !bg-studio-accent" />
+      {!graph && <Handle type="target" position={Position.Left} className="!h-3 !w-3 !border-2 !border-studio-bg !bg-studio-accent" />}
       {note ? (
         <>
           <div className="flex items-center gap-2 border-b border-amber-200/10 px-3 py-2">
@@ -231,6 +247,34 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
           <h3 className="line-clamp-2 text-xs font-semibold text-studio-text">{data.title}</h3>
           {data.subtitle && <p className="mt-1 text-[10px] text-studio-muted">{data.subtitle}</p>}
           {data.description && <p className="mt-2 line-clamp-3 text-[10px] leading-4 text-studio-muted/80">{data.description}</p>}
+          {!!data.graphInputs?.length && (
+            <div className="mt-3 border-t border-studio-border/60 pt-2">
+              <p className="mb-1 text-[9px] uppercase tracking-wider text-studio-muted">输入端口</p>
+              <div className="space-y-1">
+                {data.graphInputs.map((port) => (
+                  <div key={port.id} className="relative flex items-center justify-between rounded bg-studio-bg/60 px-2 py-1 text-[9px] text-studio-muted">
+                    <Handle type="target" id={port.id} position={Position.Left} className="!h-2.5 !w-2.5 !border-2 !border-studio-bg !bg-cyan-300" style={{ top: "50%" }} />
+                    <span>{port.name}{port.required ? " *" : ""}</span>
+                    <span className="font-mono text-cyan-200/70">{port.type}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {!!data.graphOutputs?.length && (
+            <div className="mt-2 border-t border-studio-border/60 pt-2">
+              <p className="mb-1 text-[9px] uppercase tracking-wider text-studio-muted">输出端口</p>
+              <div className="space-y-1">
+                {data.graphOutputs.map((port) => (
+                  <div key={port.id} className="relative flex items-center justify-between rounded bg-studio-bg/60 px-2 py-1 text-[9px] text-studio-muted">
+                    <span>{port.name}</span>
+                    <span className="font-mono text-cyan-200/70">{port.type}</span>
+                    <Handle type="source" id={port.id} position={Position.Right} className="!h-2.5 !w-2.5 !border-2 !border-studio-bg !bg-cyan-300" style={{ top: "50%" }} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <button type="button" className="nodrag nopan mt-3 rounded-md border border-cyan-400/30 px-2 py-1 text-[10px] text-cyan-200 hover:border-cyan-300/60 hover:text-cyan-100"
             onClick={(event) => { event.stopPropagation(); data.onGraphOpen?.(); }}>编辑节点</button>
         </div>
@@ -247,7 +291,7 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
             onClick={(event) => { event.stopPropagation(); data.onOpen?.(); }}>打开编辑</button>
         </div>
       )}
-      <Handle type="source" position={Position.Right} className="!h-3 !w-3 !border-2 !border-studio-bg !bg-studio-accent" />
+      {!graph && <Handle type="source" position={Position.Right} className="!h-3 !w-3 !border-2 !border-studio-bg !bg-studio-accent" />}
     </div>
   );
 }
@@ -484,6 +528,8 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
             kind: "graph",
             productionNodeId: graphNode.id,
             productionKind: graphNode.kind,
+            graphInputs: graphNode.inputs,
+            graphOutputs: graphNode.outputs,
             title: graphNode.title,
             subtitle: `${graphNode.inputs.length} 输入 · ${graphNode.outputs.length} 输出`,
             description: definition.description,
@@ -529,25 +575,91 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     return result;
   }, [scenes, shots, nodes]);
 
+  const graphEdges = useMemo<Edge[]>(() => {
+    const ids = new Set(productionGraph.nodes.map((node) => "graph:" + node.id));
+    return productionGraph.connections
+      .filter((connection) => ids.has("graph:" + connection.source_node_id) && ids.has("graph:" + connection.target_node_id))
+      .map((connection) => ({
+        id: "graph:" + connection.id,
+        source: "graph:" + connection.source_node_id,
+        target: "graph:" + connection.target_node_id,
+        sourceHandle: connection.source_port_id,
+        targetHandle: connection.target_port_id,
+        type: "smoothstep" as const,
+        markerEnd: { type: MarkerType.ArrowClosed },
+        style: { stroke: "#22d3ee", strokeWidth: 2 },
+      }));
+  }, [productionGraph.connections, productionGraph.nodes]);
+
   const validIds = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
   const visibleManual = useMemo(() => manualEdges.filter((edge) => validIds.has(edge.source) && validIds.has(edge.target)), [manualEdges, validIds]);
-  const edges = useMemo<Edge[]>(() => [...autoEdges, ...visibleManual.map((edge) => ({
+  const edges = useMemo<Edge[]>(() => [...autoEdges, ...graphEdges, ...visibleManual.map((edge) => ({
     id: "manual:" + edge.id, source: edge.source, target: edge.target, type: "smoothstep" as const,
     markerEnd: { type: MarkerType.ArrowClosed },
     style: { stroke: "#c084fc", strokeWidth: 1.8, strokeDasharray: "6 4" },
-  }))], [autoEdges, visibleManual]);
+  }))], [autoEdges, graphEdges, visibleManual]);
 
   const connect = useCallback((connection: Connection) => {
     if (!connection.source || !connection.target || connection.source === connection.target) return;
+    const sourceIsGraph = connection.source.startsWith("graph:");
+    const targetIsGraph = connection.target.startsWith("graph:");
+    if (sourceIsGraph || targetIsGraph) {
+      if (!sourceIsGraph || !targetIsGraph || !connection.sourceHandle || !connection.targetHandle) {
+        setGraphActionError("工作节点连接必须使用两个类型化端口");
+        return;
+      }
+      const sourceNodeId = connection.source.slice("graph:".length);
+      const targetNodeId = connection.target.slice("graph:".length);
+      const sourceNode = productionGraph.nodes.find((node) => node.id === sourceNodeId);
+      const targetNode = productionGraph.nodes.find((node) => node.id === targetNodeId);
+      const sourcePort = sourceNode?.outputs.find((port) => port.id === connection.sourceHandle);
+      const targetPort = targetNode?.inputs.find((port) => port.id === connection.targetHandle);
+      if (!sourceNode || !targetNode || !sourcePort || !targetPort) {
+        setGraphActionError("连接引用了不存在的节点或端口");
+        return;
+      }
+      if (!arePortTypesCompatible(sourcePort.type, targetPort.type)) {
+        setGraphActionError(`端口类型不兼容：${sourcePort.type} → ${targetPort.type}`);
+        return;
+      }
+      if (productionGraph.connections.some((item) => item.source_node_id === sourceNodeId
+        && item.source_port_id === sourcePort.id && item.target_node_id === targetNodeId
+        && item.target_port_id === targetPort.id)) {
+        return;
+      }
+      if (!targetPort.multiple && productionGraph.connections.some((item) => item.target_node_id === targetNodeId
+        && item.target_port_id === targetPort.id)) {
+        setGraphActionError("目标输入端口不允许多个连接");
+        return;
+      }
+      updateGraph((current) => ({
+        ...current,
+        connections: [...current.connections, {
+          id: createId("connection"),
+          source_node_id: sourceNodeId,
+          source_port_id: sourcePort.id,
+          target_node_id: targetNodeId,
+          target_port_id: targetPort.id,
+        }],
+      }));
+      setGraphActionError("");
+      return;
+    }
     if ([...autoEdges, ...visibleManual].some((edge) => edge.source === connection.source && edge.target === connection.target)) return;
     const id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36);
     setManualEdges((current) => [...current, { id, source: connection.source!, target: connection.target! }]);
-  }, [autoEdges, visibleManual]);
+  }, [autoEdges, productionGraph.connections, productionGraph.nodes, updateGraph, visibleManual]);
 
   const edgesChanged = useCallback<OnEdgesChange<Edge>>((changes) => {
     const removed = new Set(changes.getByType("remove").map((change) => change.id));
-    if (removed.size) setManualEdges((current) => current.filter((edge) => !removed.has("manual:" + edge.id)));
-  }, []);
+    const graphRemoved = new Set([...removed].filter((id) => id.startsWith("graph:")).map((id) => id.slice("graph:".length)));
+    const manualRemoved = new Set([...removed].filter((id) => id.startsWith("manual:")).map((id) => id.slice("manual:".length)));
+    if (graphRemoved.size) updateGraph((current) => ({
+      ...current,
+      connections: current.connections.filter((connection) => !graphRemoved.has(connection.id)),
+    }));
+    if (manualRemoved.size) setManualEdges((current) => current.filter((edge) => !manualRemoved.has(edge.id)));
+  }, [updateGraph]);
 
   const moveEnded = useCallback((_event: unknown, next: CanvasViewport) => setViewportState(next), []);
 

@@ -78,3 +78,79 @@ class ProductionGraphSchemaTest(unittest.TestCase):
             }],
         }})
         self.assertEqual(response.status_code, 422)
+
+    def test_typed_connections_round_trip_and_restore(self):
+        graph = {
+            "schema_version": 1,
+            "nodes": [
+                {
+                    "id": "prompt-source", "kind": "text", "title": "提示词",
+                    "outputs": [{"id": "text", "name": "文本", "type": "text"}],
+                },
+                {
+                    "id": "image-node", "kind": "image", "title": "图片生成",
+                    "inputs": [{"id": "prompt", "name": "提示词", "type": "text"}],
+                    "outputs": [{"id": "image", "name": "图片", "type": "image"}],
+                },
+                {
+                    "id": "video-node", "kind": "video", "title": "视频生成",
+                    "inputs": [{"id": "image", "name": "首帧", "type": "image"}],
+                },
+            ],
+            "connections": [
+                {
+                    "id": "prompt-link", "source_node_id": "prompt-source", "source_port_id": "text",
+                    "target_node_id": "image-node", "target_port_id": "prompt",
+                },
+                {
+                    "id": "image-link", "source_node_id": "image-node", "source_port_id": "image",
+                    "target_node_id": "video-node", "target_port_id": "image",
+                },
+            ],
+        }
+        response = self.client.put("/canvas/demo", json={"graph": graph})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/canvas/demo").json()["graph"]["connections"], graph["connections"])
+
+    def test_incompatible_connection_is_rejected_before_write(self):
+        response = self.client.put("/canvas/demo", json={"graph": {
+            "schema_version": 1,
+            "nodes": [
+                {"id": "source", "kind": "text", "outputs": [{"id": "text", "name": "文本", "type": "text"}]},
+                {"id": "target", "kind": "image", "inputs": [{"id": "reference", "name": "参考", "type": "asset"}]},
+            ],
+            "connections": [{
+                "id": "bad-link", "source_node_id": "source", "source_port_id": "text",
+                "target_node_id": "target", "target_port_id": "reference",
+            }],
+        }})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get("/canvas/demo").json()["graph"]["connections"], [])
+
+    def test_unknown_port_and_duplicate_single_input_are_rejected(self):
+        unknown_port = self.client.put("/canvas/demo", json={"graph": {
+            "schema_version": 1,
+            "nodes": [
+                {"id": "source", "kind": "text", "outputs": [{"id": "text", "name": "文本", "type": "text"}]},
+                {"id": "target", "kind": "image", "inputs": [{"id": "prompt", "name": "提示词", "type": "text"}]},
+            ],
+            "connections": [{
+                "id": "bad-port", "source_node_id": "source", "source_port_id": "missing",
+                "target_node_id": "target", "target_port_id": "prompt",
+            }],
+        }})
+        self.assertEqual(unknown_port.status_code, 422)
+
+        duplicate_input = self.client.put("/canvas/demo", json={"graph": {
+            "schema_version": 1,
+            "nodes": [
+                {"id": "source-a", "kind": "text", "outputs": [{"id": "text", "name": "文本", "type": "text"}]},
+                {"id": "source-b", "kind": "text", "outputs": [{"id": "text", "name": "文本", "type": "text"}]},
+                {"id": "target", "kind": "image", "inputs": [{"id": "prompt", "name": "提示词", "type": "text", "multiple": False}]},
+            ],
+            "connections": [
+                {"id": "first", "source_node_id": "source-a", "source_port_id": "text", "target_node_id": "target", "target_port_id": "prompt"},
+                {"id": "second", "source_node_id": "source-b", "source_port_id": "text", "target_node_id": "target", "target_port_id": "prompt"},
+            ],
+        }})
+        self.assertEqual(duplicate_input.status_code, 422)

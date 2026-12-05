@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 PRODUCTION_GRAPH_SCHEMA_VERSION = 1
@@ -35,6 +35,17 @@ RunStatus = Literal[
     "failed",
     "cancelled",
 ]
+
+PORT_COMPATIBILITY: dict[PortType, set[PortType]] = {
+    "text": {"text"},
+    "screenplay": {"screenplay", "shot_plan"},
+    "asset": {"asset"},
+    "image": {"image"},
+    "video": {"video"},
+    "audio": {"audio"},
+    "shot_plan": {"shot_plan"},
+    "parameters": {"parameters"},
+}
 
 
 class ProductionPort(BaseModel):
@@ -85,6 +96,49 @@ class ProductionGraph(BaseModel):
     connections: list[ProductionConnection] = Field(default_factory=list, max_length=4_000)
     runs: list[ProductionRun] = Field(default_factory=list, max_length=10_000)
     media_references: list[ProductionMediaReference] = Field(default_factory=list, max_length=10_000)
+
+    @model_validator(mode="after")
+    def validate_connections(self) -> "ProductionGraph":
+        _validate_graph_connections(self)
+        return self
+
+
+def _validate_graph_connections(graph: ProductionGraph) -> None:
+    nodes: dict[str, ProductionNode] = {}
+    for node in graph.nodes:
+        if node.id in nodes:
+            raise ValueError(f"Duplicate production node id: {node.id}")
+        nodes[node.id] = node
+        port_ids: set[str] = set()
+        for port in [*node.inputs, *node.outputs]:
+            if port.id in port_ids:
+                raise ValueError(f"Duplicate port id in node {node.id}: {port.id}")
+            port_ids.add(port.id)
+
+    connection_ids: set[str] = set()
+    occupied_inputs: set[tuple[str, str]] = set()
+    for connection in graph.connections:
+        if connection.id in connection_ids:
+            raise ValueError(f"Duplicate production connection id: {connection.id}")
+        connection_ids.add(connection.id)
+        if connection.source_node_id == connection.target_node_id:
+            raise ValueError("Production graph connections cannot point to the same node")
+        source_node = nodes.get(connection.source_node_id)
+        target_node = nodes.get(connection.target_node_id)
+        if source_node is None or target_node is None:
+            raise ValueError("Production connection references an unknown node")
+        source_port = next((port for port in source_node.outputs if port.id == connection.source_port_id), None)
+        target_port = next((port for port in target_node.inputs if port.id == connection.target_port_id), None)
+        if source_port is None or target_port is None:
+            raise ValueError("Production connection references an unknown output or input port")
+        if target_port.type not in PORT_COMPATIBILITY[source_port.type]:
+            raise ValueError(
+                f"Incompatible production port types: {source_port.type} -> {target_port.type}"
+            )
+        target_key = (target_node.id, target_port.id)
+        if not target_port.multiple and target_key in occupied_inputs:
+            raise ValueError(f"Input port does not accept multiple connections: {target_node.id}:{target_port.id}")
+        occupied_inputs.add(target_key)
 
 
 def empty_production_graph() -> ProductionGraph:
