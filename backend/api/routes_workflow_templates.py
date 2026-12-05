@@ -11,6 +11,7 @@ visible instead of failing later during generation.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -37,6 +38,18 @@ _TEMPLATE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
 _MODEL_EXTENSIONS = (".safetensors", ".ckpt", ".pt", ".pth", ".gguf", ".bin")
 
 TemplateKind = Literal["workflow", "prompt", "node_config", "generator_group"]
+SHARE_FORMAT = "ai-movie-studio-workflow-share"
+SHARE_SCHEMA_VERSION = 1
+APP_VERSION = "2.0.0"
+_SHARE_PATH_KEYS = {
+    "path", "paths", "file", "file_path", "file_paths", "asset_path", "asset_paths",
+    "media_path", "media_paths", "source_path", "source_paths", "output_path", "output_paths",
+    "reference_image_paths", "reference_video_paths", "reference_audio_paths", "source_url",
+    "input_video_filename", "reference_audio_filename", "image", "video", "audio", "media",
+}
+_ABSOLUTE_PATH_RE = re.compile(r"(?:file://|(?:[A-Za-z]:[\\/])|/(?:home|mnt|tmp|var|root|assets)(?:[\\/]|$))[^\s\"']*")
+_EMBEDDED_BLOB_KEYS = {"base64", "blob", "image_data", "video_data", "audio_data"}
+MAX_SHARE_PAYLOAD_BYTES = 8 * 1024 * 1024
 
 
 class ResourceInventoryInput(BaseModel):
@@ -75,6 +88,17 @@ class TemplateValidationRequest(BaseModel):
 class TemplateBindingRequest(BaseModel):
     project_id: str = Field(min_length=1, max_length=128)
     alias: str = Field(default="", max_length=256)
+
+
+class SharePreviewRequest(BaseModel):
+    package: dict[str, Any]
+    inventory: ResourceInventoryInput | None = None
+
+
+class ShareImportRequest(SharePreviewRequest):
+    name: str | None = Field(default=None, max_length=256)
+    template_id: str | None = Field(default=None, max_length=128)
+    project_id: str | None = Field(default=None, max_length=128)
 
 
 def _now() -> str:
@@ -558,6 +582,198 @@ def _normalize_import(request: TemplateImportRequest) -> tuple[str, TemplateKind
     return name, kind, description, payload, template_id, sorted(set(project_ids)), metadata, request.inventory
 
 
+def _share_sanitize(value: Any, *, key: str = "", counters: dict[str, int] | None = None) -> Any:
+    """Remove credentials, local paths and embedded media from a share payload."""
+
+    counters = counters if counters is not None else {"paths": 0, "embedded_blobs": 0}
+    normalized_key = key.strip().lower().replace("-", "_")
+    if normalized_key in _EMBEDDED_BLOB_KEYS and isinstance(value, str) and len(value) > 512:
+        counters["embedded_blobs"] += 1
+        return "[MEDIA_OR_BLOB_REDACTED]"
+    if normalized_key in _SHARE_PATH_KEYS or normalized_key.endswith("_path") or normalized_key.endswith("_paths"):
+        counters["paths"] += 1
+        return ["[PATH_REDACTED]"] if isinstance(value, list) else "[PATH_REDACTED]"
+    if isinstance(value, dict):
+        safe = {str(name): _share_sanitize(item, key=str(name), counters=counters) for name, item in value.items()}
+        return redact_sensitive(safe)
+    if isinstance(value, list):
+        return [_share_sanitize(item, key=key, counters=counters) for item in value]
+    if isinstance(value, tuple):
+        return [_share_sanitize(item, key=key, counters=counters) for item in value]
+    if isinstance(value, str):
+        safe = redact_sensitive(value)
+        if isinstance(safe, str) and _ABSOLUTE_PATH_RE.search(safe):
+            counters["paths"] += 1
+            return _ABSOLUTE_PATH_RE.sub("[PATH_REDACTED]", safe)
+        return safe
+    return value
+
+
+def _share_version(value: Any) -> tuple[int, ...]:
+    if not isinstance(value, str):
+        return ()
+    try:
+        return tuple(int(part) for part in value.split(".") if part.isdigit())
+    except ValueError:
+        return ()
+
+
+def _share_hash(package: dict[str, Any]) -> str:
+    canonical = json.dumps(package, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _share_dependencies(kind: TemplateKind, payload: Any, validation: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "node_types": sorted(set(validation.get("node_types", []))),
+        "models": validation.get("model_references", []),
+        "generators": sorted(set(_generator_ids(payload))) if kind == "generator_group" else [],
+        "media_files": [],
+        "media_included": False,
+    }
+
+
+def _build_share_package(template: dict[str, Any]) -> dict[str, Any]:
+    current = next(
+        (version for version in template.get("versions", []) if version.get("version") == template.get("current_version")),
+        None,
+    )
+    if current is None:
+        raise HTTPException(status_code=500, detail="Template has no current version")
+    counters = {"paths": 0, "embedded_blobs": 0}
+    payload = _share_sanitize(current.get("payload"), counters=counters)
+    metadata = _share_sanitize(template.get("metadata", {}), counters=counters)
+    validation = _share_sanitize(current.get("validation", {}), counters=counters)
+    if not isinstance(validation, dict):
+        validation = {}
+    package = {
+        "format": SHARE_FORMAT,
+        "schema_version": SHARE_SCHEMA_VERSION,
+        "exported_at": _now(),
+        "compatibility": {
+            "app_version": APP_VERSION,
+            "min_app_version": APP_VERSION,
+            "template_schema_version": TEMPLATE_SCHEMA_VERSION,
+        },
+        "privacy": {
+            "media_included": False,
+            "credentials_redacted": True,
+            "paths_redacted": True,
+        },
+        "template": {
+            "id": template.get("id"),
+            "name": template.get("name", ""),
+            "kind": template.get("kind"),
+            "description": template.get("description", ""),
+            "version": current.get("version"),
+            "metadata": metadata,
+            "payload": payload,
+            "validation": validation,
+        },
+        "dependencies": {
+            "node_types": validation.get("node_types", []),
+            "models": validation.get("model_references", []),
+            "generators": sorted(set(_generator_ids(payload))) if template.get("kind") == "generator_group" else [],
+            "media_files": [],
+            "media_included": False,
+        },
+        "redaction": counters,
+    }
+    package["package_hash"] = _share_hash(package)
+    return package
+
+
+async def _preview_share_package(package: dict[str, Any], inventory: ResourceInventoryInput | None = None) -> dict[str, Any]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    package_for_hash = dict(package)
+    supplied_hash = package_for_hash.pop("package_hash", None)
+    calculated_hash = _share_hash(package_for_hash)
+    if supplied_hash and supplied_hash != calculated_hash:
+        warnings.append("Share package hash does not match its contents")
+    if package.get("format") != SHARE_FORMAT:
+        errors.append(f"Unsupported share format; expected {SHARE_FORMAT}")
+    if package.get("schema_version") != SHARE_SCHEMA_VERSION:
+        errors.append(f"Unsupported share schema version: {package.get('schema_version')}")
+    compatibility = package.get("compatibility") if isinstance(package.get("compatibility"), dict) else {}
+    if compatibility.get("template_schema_version") != TEMPLATE_SCHEMA_VERSION:
+        errors.append("Workflow template schema version is incompatible")
+    min_app_version = _share_version(compatibility.get("min_app_version"))
+    if min_app_version and min_app_version > _share_version(APP_VERSION):
+        errors.append(f"Share package requires AI Movie Studio {compatibility.get('min_app_version')} or newer")
+    privacy = package.get("privacy") if isinstance(package.get("privacy"), dict) else {}
+    if privacy.get("media_included") is not False:
+        errors.append("Share packages cannot contain media files")
+    if privacy.get("credentials_redacted") is not True:
+        errors.append("Share package credentials are not marked as redacted")
+    if privacy.get("paths_redacted") is not True:
+        errors.append("Share package paths are not marked as redacted")
+
+    template = package.get("template") if isinstance(package.get("template"), dict) else {}
+    name = str(template.get("name") or "").strip()
+    kind = template.get("kind")
+    payload = template.get("payload")
+    if not name:
+        errors.append("Share package template name is required")
+    if kind not in {"workflow", "prompt", "node_config", "generator_group"}:
+        errors.append("Share package template kind is invalid")
+    safe_counters = {"paths": 0, "embedded_blobs": 0}
+    safe_payload = _share_sanitize(payload, counters=safe_counters)
+    payload_size = len(json.dumps(safe_payload, ensure_ascii=False, default=str).encode("utf-8"))
+    if payload_size > MAX_SHARE_PAYLOAD_BYTES:
+        errors.append(f"Share payload exceeds {MAX_SHARE_PAYLOAD_BYTES} bytes")
+    validation: dict[str, Any] = {
+        "status": "invalid", "complete": False, "errors": [], "warnings": [],
+        "node_types": [], "model_references": [], "variables": [],
+        "missing_nodes": [], "missing_models": [], "missing_generators": [],
+        "resource_inventory": {"checked": False, "source": "not-run", "error": None},
+    }
+    if kind in {"workflow", "prompt", "node_config", "generator_group"}:
+        validation = await validate_template_payload(kind, safe_payload, inventory)
+        warnings.extend(validation.get("warnings", []))
+        if validation.get("errors"):
+            errors.extend(validation["errors"])
+    if safe_counters["paths"] or safe_counters["embedded_blobs"]:
+        warnings.append("The preview redacted path or embedded media-like values before import")
+    dependencies = _share_dependencies(kind, safe_payload, validation) if kind in {"workflow", "prompt", "node_config", "generator_group"} else {}
+    compatible = not any("incompatible" in error.lower() or "requires ai movie studio" in error.lower() for error in errors)
+    importable = compatible and not errors
+    status = "invalid" if errors else "incomplete" if validation.get("status") == "incomplete" else "ready"
+    safe_template = {
+        "id": template.get("id"),
+        "name": name,
+        "kind": kind,
+        "description": str(template.get("description") or "")[:2000],
+        "version": template.get("version"),
+        "metadata": _share_sanitize(template.get("metadata", {})),
+        "payload": safe_payload,
+    }
+    safe_package = {
+        "format": package.get("format"),
+        "schema_version": package.get("schema_version"),
+        "compatibility": compatibility,
+        "privacy": privacy,
+        "template": safe_template,
+        "dependencies": dependencies,
+        "package_hash": calculated_hash,
+    }
+    return {
+        "status": status,
+        "compatible": compatible,
+        "importable": importable,
+        "errors": errors,
+        "warnings": warnings,
+        "template": safe_template,
+        "dependencies": dependencies,
+        "validation": validation,
+        "privacy": privacy,
+        "compatibility": compatibility,
+        "redaction": safe_counters,
+        "payload_bytes": payload_size,
+        "package_hash": safe_package["package_hash"],
+    }
+
+
 @router.get("/templates")
 async def list_templates(
     project_id: str | None = Query(default=None),
@@ -676,6 +892,50 @@ async def export_template(template_id: str):
             "validation": current.get("validation", {}),
         },
     }
+
+
+@router.get("/templates/{template_id}/share")
+async def export_share_template(template_id: str):
+    """Export a credential-, path- and media-safe share package."""
+
+    return _build_share_package(_load_template(template_id))
+
+
+@router.post("/templates/share/preview")
+async def preview_share_template(request: SharePreviewRequest):
+    """Validate a share package without writing it to the repository."""
+
+    return await _preview_share_package(request.package, request.inventory)
+
+
+@router.post("/templates/share/import", status_code=201)
+async def import_share_template(request: ShareImportRequest):
+    """Import a previously previewed share package as a new template/version."""
+
+    preview = await _preview_share_package(request.package, request.inventory)
+    if not preview["importable"]:
+        status_code = 409 if not preview["compatible"] else 422
+        raise HTTPException(
+            status_code=status_code,
+            detail={"message": "Share package cannot be imported", "preview": preview},
+        )
+    template = preview["template"]
+    result = await import_template(TemplateImportRequest(
+        name=request.name or template["name"],
+        kind=template["kind"],
+        description=template.get("description", ""),
+        payload=template.get("payload"),
+        template_id=request.template_id,
+        project_id=request.project_id,
+        metadata={
+            "share_package_hash": preview["package_hash"],
+            "share_source_template_id": template.get("id"),
+            "share_privacy": preview["privacy"],
+        },
+        inventory=request.inventory,
+    ))
+    result["share_preview"] = preview
+    return result
 
 
 @router.post("/templates/{template_id}/versions", status_code=201)

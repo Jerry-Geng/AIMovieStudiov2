@@ -1568,6 +1568,94 @@ export async function exportWorkflowTemplate(templateId: string): Promise<Workfl
   return resp.json();
 }
 
+export interface WorkflowSharePackage {
+  format: "ai-movie-studio-workflow-share";
+  schema_version: number;
+  exported_at?: string;
+  compatibility: {
+    app_version?: string;
+    min_app_version?: string;
+    template_schema_version: number;
+  };
+  privacy: {
+    media_included: false;
+    credentials_redacted: true;
+    paths_redacted: true;
+  };
+  template: {
+    id?: string;
+    name: string;
+    kind: WorkflowTemplateKind;
+    description?: string;
+    version?: number;
+    metadata?: Record<string, unknown>;
+    payload: unknown;
+  };
+  dependencies: {
+    node_types: string[];
+    models: WorkflowModelRef[];
+    generators: string[];
+    media_files: string[];
+    media_included: false;
+  };
+  redaction?: { paths: number; embedded_blobs: number };
+  package_hash?: string;
+}
+
+export interface WorkflowSharePreview {
+  status: "ready" | "incomplete" | "invalid";
+  compatible: boolean;
+  importable: boolean;
+  errors: string[];
+  warnings: string[];
+  template: WorkflowSharePackage["template"];
+  dependencies: WorkflowSharePackage["dependencies"];
+  validation: WorkflowTemplateValidation;
+  privacy: WorkflowSharePackage["privacy"];
+  compatibility: WorkflowSharePackage["compatibility"];
+  redaction: { paths: number; embedded_blobs: number };
+  payload_bytes: number;
+  package_hash: string;
+}
+
+export async function exportWorkflowSharePackage(templateId: string): Promise<WorkflowSharePackage> {
+  const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}/share`);
+  if (!resp.ok) throw new Error(`Could not export workflow share package (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function previewWorkflowSharePackage(
+  packageData: WorkflowSharePackage,
+  inventory?: WorkflowTemplateInventory,
+): Promise<WorkflowSharePreview> {
+  const resp = await fetch(`${API_BASE}/settings/templates/share/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ package: packageData, ...(inventory ? { inventory } : {}) }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Share preview failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : err.detail?.message || "Failed to preview workflow share package");
+  }
+  return resp.json();
+}
+
+export async function importWorkflowSharePackage(
+  packageData: WorkflowSharePackage,
+  options: { name?: string; template_id?: string; project_id?: string } = {},
+): Promise<WorkflowTemplateImportResult & { share_preview: WorkflowSharePreview }> {
+  const resp = await fetch(`${API_BASE}/settings/templates/share/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ package: packageData, ...options }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Share import failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : err.detail?.message || "Failed to import workflow share package");
+  }
+  return resp.json();
+}
+
 export async function createWorkflowTemplateVersion(templateId: string, payload: unknown): Promise<{ template: WorkflowTemplate; version: number; validation: WorkflowTemplateValidation }> {
   const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}/versions`, {
     method: "POST",
