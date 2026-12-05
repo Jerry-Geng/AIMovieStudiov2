@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useRef } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { useStudioStore } from "@/lib/store";
 import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget } from "@/lib/api";
 import { AssetLibrary } from "@/components/library/MediaLibrary";
@@ -25,11 +25,14 @@ import { UsagePanel } from "@/components/shared/UsagePanel";
 import { WorkflowSharePanel } from "@/components/shared/WorkflowSharePanel";
 import { ProjectSyncControl } from "@/components/shared/ProjectSyncControl";
 import { ProjectBackupPanel } from "@/components/shared/ProjectBackupPanel";
+import { normalizeWorkspaceStage, WorkspaceStageNav, type WorkspaceStage } from "@/components/workspace/WorkspaceStageNav";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
   const projectId = (params.id as string) || "default";
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeStage = normalizeWorkspaceStage(searchParams.get("stage"));
   const { user, loading: authLoading } = useAuth();
   const {
     setDrivers, setAssets, setShots, setScenes,
@@ -230,6 +233,41 @@ export default function ProjectWorkspacePage() {
     setScenes(nextScenes);
   }, [projectId, setAssets, setScenes, setShots]);
 
+  const selectStage = useCallback((stage: WorkspaceStage) => {
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.set("stage", stage);
+    router.replace(`/project/${encodeURIComponent(projectId)}?${nextParams.toString()}`, { scroll: false });
+  }, [projectId, router, searchParams]);
+
+  useEffect(() => {
+    setShowScreenplayImport(activeStage === "script");
+    if (activeStage === "canvas") {
+      setCanvasOpened(true);
+      setCanvasMode(true);
+      setTimelineDockOpen(false);
+      setStoryboardCollapsed(false);
+      return;
+    }
+
+    setCanvasMode(false);
+    if (activeStage === "timeline" || activeStage === "delivery") {
+      setCanvasOpened(false);
+      openDock("timeline");
+      return;
+    }
+
+    setCanvasOpened(false);
+    setTimelineDockOpen(false);
+    setStoryboardCollapsed(false);
+    if (activeStage === "assets") {
+      setAssetPanelCollapsed(false);
+      setActiveInspector("library");
+    } else if (activeStage === "generate") {
+      setInspectorCollapsed(false);
+      setActiveInspector("generate");
+    }
+  }, [activeStage, setActiveInspector, setTimelineDockOpen]);
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
       {/* Header */}
@@ -369,6 +407,15 @@ export default function ProjectWorkspacePage() {
           <UserMenu />
         </div>
       </header>
+
+      <WorkspaceStageNav
+        activeStage={activeStage}
+        connected={connected}
+        assetsCount={assets.length}
+        scenesCount={scenes.length}
+        shotsCount={shots.length}
+        onSelect={selectStage}
+      />
 
       {/* Main content — 3-pane layout */}
       <div className="flex-1 flex overflow-hidden min-h-0">

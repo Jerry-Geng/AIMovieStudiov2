@@ -75,6 +75,15 @@ if (projects.length > 0) {
   if (project.id !== projectId) {
     throw new Error(`${detailPath}: returned project id does not match the list`);
   }
+
+  for (const stage of ["script", "canvas", "timeline", "delivery"]) {
+    const workspacePath = `/project/${encodeURIComponent(projectId)}?stage=${stage}`;
+    const workspace = await request(workspacePath);
+    const workspaceType = workspace.response.headers.get("content-type") || "";
+    if (!workspaceType.includes("text/html") || !/<html[\s>]/i.test(workspace.body)) {
+      throw new Error(`${workspacePath}: deep link did not return an HTML document`);
+    }
+  }
 }
 
 console.log(
