@@ -11,7 +11,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive } from "lucide-react";
+import { Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -29,6 +29,7 @@ import { TaskCenterPanel } from "@/components/shared/TaskCenterPanel";
 import { DiscoveryPanel } from "@/components/shared/DiscoveryPanel";
 import { useWorkspaceFeedback } from "@/components/shared/WorkspaceFeedback";
 import { normalizeWorkspaceStage, WorkspaceStageNav, type WorkspaceStage } from "@/components/workspace/WorkspaceStageNav";
+import { touchRecentProject } from "@/lib/recentProjects";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -49,6 +50,8 @@ export default function ProjectWorkspacePage() {
 
   const [loaded, setLoaded] = useState(false);
   const [connected, setConnected] = useState(true);
+  const [reloadAttempt, setReloadAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
   const [showDirector, setShowDirector] = useState(false);
@@ -59,6 +62,7 @@ export default function ProjectWorkspacePage() {
   const [showUsage, setShowUsage] = useState(false);
   const [showWorkflowShare, setShowWorkflowShare] = useState(false);
   const [showBackups, setShowBackups] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [canvasDirty, setCanvasDirty] = useState(false);
@@ -69,6 +73,10 @@ export default function ProjectWorkspacePage() {
   const [timelineDockHeight, setTimelineDockHeight] = useState(45); // percentage
   const [dockTab, setDockTab] = useState<"timeline" | "previs">("timeline");
   const dragRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    touchRecentProject(projectId, projectId);
+  }, [projectId]);
 
   // Derive sidebar mode from inspector + dock state
   useEffect(() => {
@@ -212,6 +220,7 @@ export default function ProjectWorkspacePage() {
     // from the store (e.g. PrevisInspector) use the correct project.
     setTimelineProjectId(projectId);
     const init = async () => {
+      if (reloadAttempt > 0) setRetrying(true);
       try {
         const [drivers, assets, shots, scenes] = await Promise.all([
           getDrivers(),
@@ -230,9 +239,10 @@ export default function ProjectWorkspacePage() {
         notify("项目数据加载失败；请检查后端连接后重试", "error");
       }
       setLoaded(true);
+      setRetrying(false);
     };
     init();
-  }, [notify, projectId]);
+  }, [notify, projectId, reloadAttempt, setAssets, setDrivers, setScenes, setShots, setTimelineProjectId]);
 
   const refreshProject = useCallback(async () => {
     const [nextAssets, nextShots, nextScenes] = await Promise.all([fetchAssets(projectId), fetchShots(projectId), fetchScenes(projectId)]);
@@ -324,7 +334,8 @@ export default function ProjectWorkspacePage() {
         return;
       }
       if (event.key !== "Escape") return;
-      if (showDiscovery) setShowDiscovery(false);
+      if (showMoreMenu) setShowMoreMenu(false);
+      else if (showDiscovery) setShowDiscovery(false);
       else if (showTasks) setShowTasks(false);
       else if (showDirector) setShowDirector(false);
       else if (showScreenplayImport) setShowScreenplayImport(false);
@@ -337,7 +348,7 @@ export default function ProjectWorkspacePage() {
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [showBackups, showDirector, showDiscovery, showHistory, showScreenplayImport, showSettings, showSync, showTasks, showUsage, showWorkflowShare]);
+  }, [showBackups, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSync, showTasks, showUsage, showWorkflowShare]);
 
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
@@ -371,17 +382,17 @@ export default function ProjectWorkspacePage() {
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
       {/* Header */}
-      <header className="h-14 bg-studio-panel/80 backdrop-blur-md border-b border-studio-border flex items-center px-4 shrink-0">
+      <header className="min-h-14 bg-studio-panel/80 backdrop-blur-md border-b border-studio-border flex flex-wrap items-center gap-y-1 px-2 py-1 shrink-0 sm:h-14 sm:flex-nowrap sm:px-4 sm:py-0">
         {/* Logo + project name */}
-        <Link href="/" className="flex items-center gap-2.5 group">
+        <Link href="/" className="flex min-w-0 shrink-0 items-center gap-2.5 group">
           <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-studio-accent/10 border border-studio-accent/20 group-hover:bg-studio-accent/20 transition-colors">
             <Film className="w-4 h-4 text-studio-accent" />
           </div>
-          <span className="text-sm font-semibold">{projectId}</span>
+          <span className="max-w-[42vw] truncate text-sm font-semibold sm:max-w-[240px]">{projectId}</span>
         </Link>
 
         {/* Right side */}
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex w-full min-w-0 flex-wrap items-center justify-end gap-1 sm:w-auto sm:flex-nowrap sm:gap-2">
           {/* Connection status */}
           <div className="flex items-center gap-1.5 text-xs">
             <div className={`w-2 h-2 rounded-full ${connected ? "bg-studio-success" : "bg-studio-danger"} ${connected ? "animate-pulse" : ""}`} />
@@ -463,7 +474,7 @@ export default function ProjectWorkspacePage() {
           {/* Screenplay import */}
           <button
             onClick={() => setShowScreenplayImport(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:flex"
             title="Import Fountain screenplay"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -477,7 +488,7 @@ export default function ProjectWorkspacePage() {
           {/* Settings */}
           <button
             onClick={() => setShowHistory(true)}
-            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
             title="Project versions and audit"
           >
             <History className="w-4 h-4" />
@@ -485,7 +496,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowSync(true)}
-            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
             title="Local / NAS material sync"
           >
             <CloudCog className="w-4 h-4" />
@@ -493,7 +504,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowUsage(true)}
-            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
             title="Usage and cost statistics"
           >
             <BarChart3 className="w-4 h-4" />
@@ -501,7 +512,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowWorkflowShare(true)}
-            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
             title="Workflow sharing and import"
           >
             <PackageOpen className="w-4 h-4" />
@@ -509,7 +520,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowBackups(true)}
-            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
             title="Project backups and restore"
           >
             <Archive className="w-4 h-4" />
@@ -517,14 +528,38 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowSettings(true)}
-            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
             title="Settings & API Keys"
           >
             <Settings className="w-4 h-4" />
           </button>
 
-          <LocaleSwitcher />
+          <div className="hidden sm:block"><LocaleSwitcher /></div>
           <UserMenu />
+
+          <div className="relative sm:hidden">
+            <button
+              type="button"
+              onClick={() => setShowMoreMenu((current) => !current)}
+              className="rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text"
+              aria-label="打开更多项目工具"
+              aria-expanded={showMoreMenu}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {showMoreMenu && (
+              <div className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-studio-border bg-studio-panel p-2 shadow-2xl">
+                <button onClick={() => { setShowMoreMenu(false); setShowScreenplayImport(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Upload className="h-3.5 w-3.5" />导入剧本</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowHistory(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><History className="h-3.5 w-3.5" />版本与审计</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowSync(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><CloudCog className="h-3.5 w-3.5" />本地 / NAS 素材同步</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowUsage(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><BarChart3 className="h-3.5 w-3.5" />用量统计</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowWorkflowShare(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><PackageOpen className="h-3.5 w-3.5" />工作流分享</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowBackups(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Archive className="h-3.5 w-3.5" />备份与恢复</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowSettings(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Settings className="h-3.5 w-3.5" />设置</button>
+                <div className="mt-1 border-t border-studio-border pt-1"><LocaleSwitcher /></div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -537,10 +572,29 @@ export default function ProjectWorkspacePage() {
         onSelect={selectStage}
       />
 
+      {loaded && !connected && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-studio-danger/30 bg-studio-danger/10 px-3 py-2 text-xs text-studio-danger sm:px-5">
+          <span>后端暂时不可用，已保留当前已加载的项目状态；媒体文件不会被复制或解码。</span>
+          <button
+            type="button"
+            onClick={() => {
+              setRetrying(true);
+              setReloadAttempt((current) => current + 1);
+              notify("正在重试连接项目服务…", "info");
+            }}
+            disabled={retrying}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-studio-danger/40 px-2.5 py-1 text-[11px] font-medium hover:bg-studio-danger/10 disabled:cursor-wait disabled:opacity-50"
+          >
+            <Loader2 className={`h-3 w-3 ${retrying ? "animate-spin" : "hidden"}`} />
+            {retrying ? "重试中…" : "重试"}
+          </button>
+        </div>
+      )}
+
       {/* Main content — 3-pane layout */}
       <div className="flex-1 flex overflow-hidden min-h-0">
         {/* Far-left pane: Asset Library (collapsible, near scenes) */}
-        {!loaded || !connected ? null : (
+        {!loaded ? null : (
           <aside className={`bg-studio-panel/50 border-r border-studio-border overflow-hidden shrink-0 transition-all duration-200 ${assetPanelCollapsed ? "w-10" : "w-56"} ${canvasMode ? "hidden" : ""}`}>
             {assetPanelCollapsed ? (
               <div className="flex flex-col items-center pt-3 gap-3">
@@ -574,7 +628,7 @@ export default function ProjectWorkspacePage() {
         )}
 
         {/* Left pane: Inspector (collapsible) */}
-        {!loaded || !connected ? null : (
+        {!loaded ? null : (
           <aside className={`shrink-0 overflow-hidden transition-all duration-200 ${inspectorCollapsed ? "w-10" : "w-[420px]"} ${canvasMode ? "hidden" : ""}`}>
             {inspectorCollapsed ? (
               <div className="flex flex-col items-center pt-3 gap-3 bg-studio-panel/30 border-r border-studio-border h-full">
@@ -613,14 +667,6 @@ export default function ProjectWorkspacePage() {
             <div className="flex flex-col items-center justify-center h-full gap-3">
               <Loader2 className="w-8 h-8 animate-spin text-studio-accent" />
               <p className="text-sm text-studio-muted">Loading workspace...</p>
-            </div>
-          ) : !connected ? (
-            <div className="flex flex-col items-center justify-center h-full gap-3">
-              <div className="w-12 h-12 rounded-full bg-studio-danger/10 flex items-center justify-center">
-                <span className="text-2xl">⚠</span>
-              </div>
-              <p className="text-sm text-studio-muted">Cannot connect to backend server</p>
-              <p className="text-xs text-studio-muted/50">Make sure the FastAPI server is running on port 8001</p>
             </div>
           ) : (
             <>

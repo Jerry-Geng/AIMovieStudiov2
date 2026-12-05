@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Film, Plus, Trash2, ArrowRight, FolderOpen, Clock } from "lucide-react";
-import { listProjects, createProject, deleteProject, type ProjectResponse } from "@/lib/api";
+import { listProjects, createProject, deleteProject } from "@/lib/api";
 import { useAuth } from "@/lib/useAuth";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
+import { readRecentProjects, subscribeRecentProjects } from "@/lib/recentProjects";
 
 // Backend returns `id` but we use `project_id` in the frontend for consistency
 interface ProjectItem {
@@ -29,6 +30,25 @@ export default function ProjectsPage() {
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [creating, setCreating] = useState(false);
+  const [recentProjects, setRecentProjects] = useState(() => readRecentProjects());
+
+  useEffect(() => subscribeRecentProjects(() => setRecentProjects(readRecentProjects())), []);
+
+  const recentByProjectId = useMemo(
+    () => new Map(recentProjects.map((item) => [item.project_id, item])),
+    [recentProjects],
+  );
+  const orderedProjects = useMemo(() => [...projects].sort((a, b) => {
+    const aOpened = recentByProjectId.get(a.id)?.opened_at;
+    const bOpened = recentByProjectId.get(b.id)?.opened_at;
+    if (aOpened || bOpened) {
+      if (!aOpened) return 1;
+      if (!bOpened) return -1;
+      const recentOrder = Date.parse(bOpened) - Date.parse(aOpened);
+      if (recentOrder !== 0) return recentOrder;
+    }
+    return Date.parse(b.created_at) - Date.parse(a.created_at);
+  }), [projects, recentByProjectId]);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -85,19 +105,19 @@ export default function ProjectsPage() {
   };
 
   return (
-    <div className="min-h-screen px-8 py-12">
+    <div className="min-h-screen px-4 py-6 sm:px-8 sm:py-12">
       <div className="max-w-5xl mx-auto">
-        <div className="flex items-center justify-between mb-8">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 sm:mb-8">
           <div className="flex items-center gap-3">
             <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-studio-accent/10 border border-studio-accent/20">
               <Film className="w-5 h-5 text-studio-accent" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold">Projects</h1>
+              <h1 className="text-xl font-bold sm:text-2xl">Projects</h1>
               <p className="text-xs text-studio-muted">Manage your AI movie projects</p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <LocaleSwitcher />
             <UserMenu />
             <button
@@ -176,8 +196,10 @@ export default function ProjectsPage() {
             <p className="text-studio-muted/50 text-xs">Click "New Project" to get started</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {projects.map((project) => (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {orderedProjects.map((project) => {
+              const recent = recentByProjectId.get(project.id);
+              return (
               <div
                 key={project.id}
                 className="group p-5 bg-studio-panel hover:bg-studio-panel/80 rounded-xl border border-studio-border hover:border-studio-accent/30 transition-all hover:translate-y-[-2px]"
@@ -189,13 +211,16 @@ export default function ProjectsPage() {
                     </div>
                     <ArrowRight className="w-4 h-4 text-studio-muted opacity-0 group-hover:opacity-100 transition-opacity" />
                   </div>
-                  <h3 className="text-sm font-semibold mb-1 truncate">{project.name}</h3>
+                  <div className="mb-1 flex items-center gap-2">
+                    <h3 className="truncate text-sm font-semibold">{project.name}</h3>
+                    {recent && <span className="shrink-0 rounded-full bg-studio-accent/10 px-1.5 py-0.5 text-[9px] text-studio-accent">最近</span>}
+                  </div>
                   {project.description && (
                     <p className="text-xs text-studio-muted line-clamp-2 mb-3">{project.description}</p>
                   )}
                   <div className="flex items-center gap-1 text-[10px] text-studio-muted/50">
                     <Clock className="w-3 h-3" />
-                    {new Date(project.created_at).toLocaleDateString()}
+                    {recent ? `最近打开 ${new Date(recent.opened_at).toLocaleString()}` : new Date(project.created_at).toLocaleDateString()}
                   </div>
                 </Link>
                 <div className="mt-3 pt-3 border-t border-studio-border/50 flex justify-end">
@@ -211,7 +236,8 @@ export default function ProjectsPage() {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
