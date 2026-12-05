@@ -82,6 +82,12 @@ if (projects.length > 0) {
     throw new Error(`${tasksPath}: expected a project task response`);
   }
 
+  const discoveryPath = `/api/discovery/${encodeURIComponent(projectId)}`;
+  const discovery = parseJson(discoveryPath, (await request(discoveryPath)).body);
+  if (discovery.project_id !== projectId || !Array.isArray(discovery.results)) {
+    throw new Error(`${discoveryPath}: expected a project discovery response`);
+  }
+
   for (const stage of ["script", "canvas", "timeline", "delivery"]) {
     const workspacePath = `/project/${encodeURIComponent(projectId)}?stage=${stage}`;
     const workspace = await request(workspacePath);

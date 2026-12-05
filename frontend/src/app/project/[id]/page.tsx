@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useStudioStore } from "@/lib/store";
-import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget, type ProjectTask } from "@/lib/api";
+import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget, type DiscoveryResult, type ProjectTask } from "@/lib/api";
 import { AssetLibrary } from "@/components/library/MediaLibrary";
 import { ShotComposer } from "@/components/shots/ShotComposer";
 import { InspectorPanel } from "@/components/studio/InspectorPanel";
@@ -11,7 +11,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, Image, Loader2, ListTodo, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive } from "lucide-react";
+import { Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -26,6 +26,7 @@ import { WorkflowSharePanel } from "@/components/shared/WorkflowSharePanel";
 import { ProjectSyncControl } from "@/components/shared/ProjectSyncControl";
 import { ProjectBackupPanel } from "@/components/shared/ProjectBackupPanel";
 import { TaskCenterPanel } from "@/components/shared/TaskCenterPanel";
+import { DiscoveryPanel } from "@/components/shared/DiscoveryPanel";
 import { normalizeWorkspaceStage, WorkspaceStageNav, type WorkspaceStage } from "@/components/workspace/WorkspaceStageNav";
 
 export default function ProjectWorkspacePage() {
@@ -40,7 +41,7 @@ export default function ProjectWorkspacePage() {
     setTimelineProjectId,
     timelineDockOpen, setTimelineDockOpen,
     activeInspector, setSidebarMode, sidebarMode,
-    shots, assets, scenes, selectedShotId, setSelectedShotId, setActiveInspector,
+    shots, assets, scenes, selectedSceneId, selectedShotId, setSelectedShotId, setActiveInspector,
     setSelectedAssetId, setSelectedSceneId,
   } = useStudioStore();
 
@@ -50,6 +51,7 @@ export default function ProjectWorkspacePage() {
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
   const [showDirector, setShowDirector] = useState(false);
   const [showTasks, setShowTasks] = useState(false);
+  const [showDiscovery, setShowDiscovery] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showSync, setShowSync] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
@@ -264,6 +266,25 @@ export default function ProjectWorkspacePage() {
     selectStage("generate");
   }, [selectStage, setActiveInspector, setSelectedSceneId, setSelectedShotId]);
 
+  const openDiscoverySource = useCallback((item: DiscoveryResult) => {
+    setShowDiscovery(false);
+    if (item.kind === "asset" || item.kind === "world_card") {
+      const assetId = typeof item.reference.asset_id === "string"
+        ? item.reference.asset_id
+        : typeof item.reference.linked_asset_id === "string" ? item.reference.linked_asset_id : null;
+      if (assetId) setSelectedAssetId(assetId);
+      setAssetPanelCollapsed(false);
+      setActiveInspector("library");
+      selectStage("assets");
+      return;
+    }
+    if (item.kind === "workflow_template") {
+      setShowSettings(true);
+      return;
+    }
+    setShowSync(true);
+  }, [selectStage, setActiveInspector, setSelectedAssetId]);
+
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
     if (activeStage === "canvas") {
@@ -343,6 +364,16 @@ export default function ProjectWorkspacePage() {
           >
             <ListTodo className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">任务</span>
+          </button>
+
+          {/* Local material and workflow discovery */}
+          <button
+            onClick={() => setShowDiscovery(true)}
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            title="本地素材与工作流发现"
+          >
+            <FolderSearch className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">发现</span>
           </button>
 
           {/* Timeline dock toggle */}
@@ -678,6 +709,7 @@ export default function ProjectWorkspacePage() {
       {showWorkflowShare && <WorkflowSharePanel projectId={projectId} onClose={() => setShowWorkflowShare(false)} />}
       {showBackups && <ProjectBackupPanel projectId={projectId} onClose={() => setShowBackups(false)} onRestored={refreshProject} />}
       {showTasks && <TaskCenterPanel projectId={projectId} onClose={() => setShowTasks(false)} onOpenSource={openTaskSource} />}
+      {showDiscovery && <DiscoveryPanel projectId={projectId} selectedSceneId={selectedSceneId} selectedShotId={selectedShotId} scenes={scenes} shots={shots} onClose={() => setShowDiscovery(false)} onOpenSource={openDiscoverySource} />}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
 
       {/* Screenplay Import Modal */}

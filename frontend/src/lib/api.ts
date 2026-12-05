@@ -5051,6 +5051,102 @@ export async function controlProjectTask(
   return response.json();
 }
 
+// Project-local discovery across assets, world cards, workflow templates, and
+// explicitly configured local/NAS mappings. Search responses contain metadata
+// and traceable references; media files are not opened by the discovery API.
+export type DiscoveryKind = "asset" | "world_card" | "workflow_template" | "mapping" | "file";
+
+export interface DiscoveryResult {
+  id: string;
+  kind: DiscoveryKind | string;
+  title: string;
+  subtitle: string;
+  description: string;
+  project_id: string;
+  path: string | null;
+  size_bytes: number | null;
+  updated_at: string | null;
+  recent_at: string | null;
+  reference: Record<string, unknown>;
+  actions: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface DiscoveryResponse {
+  project_id: string;
+  query: string;
+  kind: string | null;
+  recent_only: boolean;
+  total: number;
+  results: DiscoveryResult[];
+}
+
+export async function fetchProjectDiscovery(
+  projectId: string,
+  options: { query?: string; kind?: string; recentOnly?: boolean; limit?: number } = {},
+): Promise<DiscoveryResponse> {
+  const params = new URLSearchParams();
+  if (options.query) params.set("q", options.query);
+  if (options.kind) params.set("kind", options.kind);
+  if (options.recentOnly) params.set("recent_only", "true");
+  if (options.limit) params.set("limit", String(options.limit));
+  const query = params.toString();
+  const response = await fetch(`${API_BASE}/discovery/${encodeURIComponent(projectId)}${query ? `?${query}` : ""}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Failed to search local materials: ${response.status}`);
+  return response.json();
+}
+
+export async function markDiscoveryRecent(
+  projectId: string,
+  referenceId: string,
+  kind: string,
+  action = "open",
+): Promise<{ status: string; project_id: string; recent: { reference_id: string; kind: string; action: string; used_at: string } }> {
+  const response = await fetch(`${API_BASE}/discovery/${encodeURIComponent(projectId)}/recent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reference_id: referenceId, kind, action }),
+  });
+  if (!response.ok) throw new Error(`Failed to record recent material: ${response.status}`);
+  return response.json();
+}
+
+export async function bindDiscoveryReference(
+  projectId: string,
+  referenceId: string,
+  targetType: "scene" | "shot",
+  targetId: string,
+  retention = "fully_preserved",
+): Promise<Record<string, unknown>> {
+  const response = await fetch(`${API_BASE}/discovery/${encodeURIComponent(projectId)}/references`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reference_id: referenceId, target_type: targetType, target_id: targetId, retention }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to bind material: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function importDiscoveredTemplate(
+  projectId: string,
+  referenceId: string,
+  options: { name?: string; kind?: WorkflowTemplateKind } = {},
+): Promise<Record<string, unknown>> {
+  const response = await fetch(`${API_BASE}/discovery/${encodeURIComponent(projectId)}/templates/import-file`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reference_id: referenceId, ...options }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to import discovered template: ${response.status}`);
+  }
+  return response.json();
+}
+
 // ---------------------------------------------------------------------------
 // Local workstation authentication and project membership
 // ---------------------------------------------------------------------------

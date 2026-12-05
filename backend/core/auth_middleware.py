@@ -20,7 +20,7 @@ _SCOPED_RESOURCES = {
     "shot-groups", "shot-rows", "reference-packages", "continuity-checks",
     "world-cards", "design-sheets", "shot-continuity", "video-reviews",
     "video-edits", "frame-cleanup", "delivery-presets", "director-templates",
-    "comments", "project-history", "sync", "usage", "project-sync", "project-backups", "tasks",
+    "comments", "project-history", "sync", "usage", "project-sync", "project-backups", "tasks", "discovery",
 }
 
 _GENERATION_PREFIXES = (
