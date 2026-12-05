@@ -15,9 +15,10 @@ import {
 import { useStudioStore } from "@/lib/store";
 import { ModelCatalogPanel } from "./ModelCatalogPanel";
 import { DriverConfigPanel } from "./DriverConfigPanel";
+import { WorkflowTemplateRepositoryPanel } from "./WorkflowTemplateRepositoryPanel";
 import {
   X, Key, Upload, Loader2, Check, ExternalLink, Trash2,
-  Plus, Box, ChevronDown, Settings, FileJson, Layers, Server, AlertCircle, Database, Activity,
+  Plus, Box, ChevronDown, Settings, FileJson, Layers, Server, AlertCircle, Database, Activity, Archive,
 } from "lucide-react";
 
 interface SettingsPanelProps {
@@ -1045,6 +1046,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 Add Custom Workflow
               </button>
             )}
+          </CollapsibleSection>
+
+          {/* Versioned workflow/template repository */}
+          <CollapsibleSection icon={Archive} title="Workflow Template Repository" badge="versioned imports">
+            <WorkflowTemplateRepositoryPanel />
           </CollapsibleSection>
         </div>
       </div>

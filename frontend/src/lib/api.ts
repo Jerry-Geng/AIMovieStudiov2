@@ -1354,6 +1354,180 @@ export async function checkWorkflowModels(
   return resp.json();
 }
 
+// Versioned workflow/template repository
+export type WorkflowTemplateKind = "workflow" | "prompt" | "node_config" | "generator_group";
+
+export interface WorkflowTemplateValidation {
+  status: "valid" | "incomplete" | "invalid" | "unchecked";
+  complete: boolean;
+  errors: string[];
+  warnings: string[];
+  resource_inventory: { checked: boolean; source: string; error?: string | null };
+  node_types: string[];
+  model_references: WorkflowModelRef[];
+  variables: string[];
+  missing_nodes: string[];
+  missing_models: WorkflowModelRef[];
+  missing_generators: string[];
+}
+
+export interface WorkflowTemplateBinding {
+  project_id: string;
+  alias: string;
+  bound_at: string;
+  updated_at?: string;
+}
+
+export interface WorkflowTemplateSummary {
+  id: string;
+  name: string;
+  kind: WorkflowTemplateKind;
+  description: string;
+  current_version: number;
+  version_count: number;
+  project_bindings: WorkflowTemplateBinding[];
+  validation: WorkflowTemplateValidation;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowTemplateVersion {
+  version: number;
+  created_at: string;
+  payload: unknown;
+  validation: WorkflowTemplateValidation;
+  source: string;
+}
+
+export interface WorkflowTemplate extends WorkflowTemplateSummary {
+  schema_version: number;
+  metadata: Record<string, unknown>;
+  versions: WorkflowTemplateVersion[];
+}
+
+export interface WorkflowTemplateImportResult {
+  created: boolean;
+  template: WorkflowTemplate;
+  summary: WorkflowTemplateSummary;
+  validation: WorkflowTemplateValidation;
+}
+
+export interface WorkflowTemplateExport {
+  format: "ai-movie-studio-template";
+  schema_version: number;
+  exported_at: string;
+  template: {
+    id: string;
+    name: string;
+    kind: WorkflowTemplateKind;
+    description: string;
+    metadata: Record<string, unknown>;
+    version: number;
+    payload: unknown;
+    validation: WorkflowTemplateValidation;
+  };
+}
+
+export interface WorkflowTemplateInventory {
+  available_nodes: string[];
+  available_models: Record<string, string[]>;
+}
+
+export async function listWorkflowTemplates(
+  projectId?: string,
+  kind?: WorkflowTemplateKind,
+): Promise<{ templates: WorkflowTemplateSummary[] }> {
+  const params = new URLSearchParams();
+  if (projectId) params.set("project_id", projectId);
+  if (kind) params.set("kind", kind);
+  const query = params.toString();
+  const resp = await fetch(`${API_BASE}/settings/templates${query ? `?${query}` : ""}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Could not load workflow templates (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function importWorkflowTemplate(request: {
+  name: string;
+  kind: WorkflowTemplateKind;
+  description?: string;
+  payload: unknown;
+  template_id?: string;
+  project_id?: string;
+  metadata?: Record<string, unknown>;
+}): Promise<WorkflowTemplateImportResult> {
+  const resp = await fetch(`${API_BASE}/settings/templates/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Import failed" }));
+    const detail = typeof err.detail === "string" ? err.detail : err.detail?.message || "Failed to import workflow template";
+    throw new Error(detail);
+  }
+  return resp.json();
+}
+
+export async function validateWorkflowTemplate(
+  kind: WorkflowTemplateKind,
+  payload: unknown,
+): Promise<WorkflowTemplateValidation> {
+  const resp = await fetch(`${API_BASE}/settings/templates/validate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, payload }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Validation failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to validate workflow template");
+  }
+  return resp.json();
+}
+
+export async function exportWorkflowTemplate(templateId: string): Promise<WorkflowTemplateExport> {
+  const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}/export`);
+  if (!resp.ok) throw new Error(`Could not export workflow template (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function createWorkflowTemplateVersion(templateId: string, payload: unknown): Promise<{ template: WorkflowTemplate; version: number; validation: WorkflowTemplateValidation }> {
+  const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}/versions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ payload }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Version creation failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : err.detail?.message || "Failed to create template version");
+  }
+  return resp.json();
+}
+
+export async function bindWorkflowTemplate(templateId: string, projectId: string, alias = ""): Promise<{ template: WorkflowTemplate; binding: WorkflowTemplateBinding }> {
+  const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}/bindings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_id: projectId, alias }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Binding failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to bind workflow template");
+  }
+  return resp.json();
+}
+
+export async function unbindWorkflowTemplate(templateId: string, projectId: string): Promise<{ template: WorkflowTemplate; project_id: string }> {
+  const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}/bindings/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+  if (!resp.ok) throw new Error(`Could not remove template binding (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function deleteWorkflowTemplate(templateId: string): Promise<{ status: string; template_id: string }> {
+  const resp = await fetch(`${API_BASE}/settings/templates/${encodeURIComponent(templateId)}`, { method: "DELETE" });
+  if (!resp.ok) throw new Error(`Could not delete workflow template (HTTP ${resp.status})`);
+  return resp.json();
+}
+
 export async function uploadModelToSubdir(
   subdirectory: string,
   file: File,

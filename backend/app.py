@@ -117,6 +117,7 @@ from api.routes_shot_continuity import router as shot_continuity_router
 from api.routes_video_reviews import router as video_reviews_router
 from api.routes_model_catalog import router as model_catalog_router
 from api.routes_driver_config import router as driver_config_router
+from api.routes_workflow_templates import router as workflow_templates_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -149,3 +150,4 @@ app.include_router(shot_continuity_router, prefix="/api/shot-continuity", tags=[
 app.include_router(video_reviews_router, prefix="/api/video-reviews", tags=["Video Reviews"])
 app.include_router(model_catalog_router, prefix="/api/model-catalog", tags=["Model Catalog"])
 app.include_router(driver_config_router, prefix="/api/driver-config", tags=["Driver Config"])
+app.include_router(workflow_templates_router, prefix="/api/settings", tags=["Workflow Templates"])
