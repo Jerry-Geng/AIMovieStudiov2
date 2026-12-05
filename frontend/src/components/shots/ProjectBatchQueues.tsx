@@ -15,7 +15,7 @@ import {
   type ShotResponse,
 } from "@/lib/api";
 import { getProjectFastDraftReview } from "@/lib/projectQueueReview";
-import { buildStoryboardSheetRows } from "@/lib/storyboardSheet";
+import { buildStoryboardSheetRows, projectSceneReportedFailures } from "@/lib/storyboardSheet";
 import { useStudioStore } from "@/lib/store";
 import { StoryboardSheet } from "./StoryboardSheet";
 import { Clapperboard, Image as ImageIcon, Loader2, Pause, Play, RotateCw } from "lucide-react";
@@ -85,6 +85,7 @@ export function ProjectBatchQueues({
   const currentProjectRef = useRef(projectId);
   currentProjectRef.current = projectId;
   const shotsRequest = useRef(0);
+  const queueRequest = useRef(0);
   const [shotList, setShotList] = useState({
     projectId, shots: null as ShotResponse[] | null, loading: true, error: null as string | null,
   });
@@ -98,6 +99,7 @@ export function ProjectBatchQueues({
   const [resolution, setResolution] = useState<"native" | "fast">("native");
   const [busyKind, setBusyKind] = useState<SceneQueueKind | null>(null);
   const [errors, setErrors] = useState<Record<SceneQueueKind, string>>({ frame: "", video: "" });
+  const [retryFeedback, setRetryFeedback] = useState<{ ok: boolean; detail?: string } | null>(null);
 
   const availableVideoDrivers = useMemo(
     () => videoDrivers.filter((driver) => driver.supported_features?.includes("image_to_video")),
@@ -148,11 +150,12 @@ export function ProjectBatchQueues({
   }, [projectId]);
 
   const refreshQueues = useCallback(async () => {
+    const request = ++queueRequest.current;
     const [frameResult, videoResult] = await Promise.allSettled([
       fetchProjectQueue(projectId, "frame"),
       fetchProjectQueue(projectId, "video"),
     ]);
-    if (currentProjectRef.current !== projectId) return;
+    if (currentProjectRef.current !== projectId || request !== queueRequest.current) return;
     setQueues((current) => ({
       frame: frameResult.status === "fulfilled" ? frameResult.value : current.frame,
       video: videoResult.status === "fulfilled" ? videoResult.value : current.video,
@@ -167,6 +170,7 @@ export function ProjectBatchQueues({
     const shotTimer = window.setInterval(pollShots, 10000);
     return () => {
       shotsRequest.current++;
+      queueRequest.current++;
       window.clearInterval(timer);
       window.clearInterval(shotTimer);
     };
@@ -178,8 +182,14 @@ export function ProjectBatchQueues({
     return status === "running" || status === "paused";
   };
   const anyQueueActive = queueBusy("frame") || queueBusy("video");
+  const canRetryShot = (kind: SceneQueueKind) => {
+    const queue = queues[kind].state;
+    return busyKind === null && !anyQueueActive && queue?.projectId === projectId
+      && (queue.status === "failed" || queue.status === "completed");
+  };
   const setQueueSnapshot = (kind: SceneQueueKind, snapshot: ProjectQueueSnapshot) => {
     if (currentProjectRef.current !== projectId) return;
+    queueRequest.current++;
     setQueues((current) => ({ ...current, [kind]: snapshot }));
   };
 
@@ -220,21 +230,28 @@ export function ProjectBatchQueues({
     }
   };
 
-  const controlQueue = async (kind: SceneQueueKind, action: "pause" | "resume" | "retry") => {
-    if (busyKind) return;
+  const controlQueue = async (
+    kind: SceneQueueKind, action: "pause" | "resume" | "retry",
+    target?: { sceneId: string; shotId: string },
+  ) => {
+    if (busyKind || (target && !canRetryShot(kind))) return;
     setBusyKind(kind);
     setErrors((current) => ({ ...current, [kind]: "" }));
+    if (target) setRetryFeedback(null);
     try {
       const snapshot = action === "pause" ? await pauseProjectQueue(projectId, kind)
         : action === "resume" ? await resumeProjectQueue(projectId, kind)
-          : await retryProjectQueue(projectId, kind);
+          : await retryProjectQueue(projectId, kind, target);
       setQueueSnapshot(kind, snapshot);
+      if (target && currentProjectRef.current === projectId) setRetryFeedback({ ok: true });
       void refreshQueues();
     } catch (error) {
+      const detail = error instanceof Error ? error.message : "队列操作失败";
       setErrors((current) => ({
         ...current,
-        [kind]: error instanceof Error ? error.message : "队列操作失败",
+        [kind]: detail,
       }));
+      if (target && currentProjectRef.current === projectId) setRetryFeedback({ ok: false, detail });
     } finally {
       setBusyKind(null);
     }
@@ -253,8 +270,9 @@ export function ProjectBatchQueues({
         + (activeQueue?.completedShotIds.length || 0)
       : 0;
     const failed = queue
-      ? queue.scenes.reduce((sum, item) => sum + item.failedShots.length, 0)
-        + (activeQueue?.failedShots.length || 0)
+      ? new Set([
+        ...queue.scenes.flatMap(projectSceneReportedFailures), ...(activeQueue?.failedShots ?? []),
+      ].map((item) => item.shotId)).size
       : 0;
     const progress = totalShots ? Math.round(((completed + failed) / totalShots) * 100) : 0;
     const currentSceneName = ordered.find((scene) => scene.id === queue?.currentSceneId)?.name || queue?.currentSceneId;
@@ -370,17 +388,26 @@ export function ProjectBatchQueues({
                       <span className={item.status === "failed" ? "text-studio-danger" : ""}>{queueStatusLabel(item.status)}</span>
                     </div>
                     {item.errorMessage && <p className="text-studio-danger">{item.errorMessage}</p>}
-                    {item.failedShots.length > 0 && (
+                    {projectSceneReportedFailures(item).length > 0 && (
                       <ul className="ml-2 space-y-0.5 border-l border-studio-danger/30 pl-2">
-                        {item.failedShots.map((failure) => (
-                          <li key={failure.shotId}>
+                        {projectSceneReportedFailures(item).map((failure) => (
+                          <li key={failure.shotId} className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => onOpenShot(kind === "video" ? "camera" : "shot", item.sceneId, failure.shotId)}
-                              className="block max-w-full truncate text-left text-studio-danger hover:underline"
+                              className="min-w-0 flex-1 truncate text-left text-studio-danger hover:underline"
                               title={failure.name + ": " + failure.error}
                             >
                               {failure.name}: {failure.error}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { void controlQueue(kind, "retry", { sceneId: item.sceneId, shotId: failure.shotId }); }}
+                              disabled={!canRetryShot(kind)}
+                              className="shrink-0 text-studio-accent hover:underline disabled:opacity-40"
+                              title="仅重试此镜头，沿用原批次设置"
+                            >
+                              只重试
                             </button>
                           </li>
                         ))}
@@ -408,6 +435,9 @@ export function ProjectBatchQueues({
           error={shotList.projectId === projectId ? shotList.error : null}
           onRefresh={() => { void refreshShots().catch(() => {}); void refreshQueues(); }}
           onClose={onCloseStoryboard}
+          retryFeedback={retryFeedback}
+          canRetry={canRetryShot}
+          onRetry={(kind, sceneId, shotId) => { void controlQueue(kind, "retry", { sceneId, shotId }); }}
           onOpenShot={(shot, inspector) => {
             onCloseStoryboard();
             onOpenShot(inspector, shot.scene_id, shot.id);

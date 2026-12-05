@@ -1,5 +1,5 @@
 import type {
-  ProjectQueueSnapshot, SceneQueueKind, SceneResponse, SceneScriptBreakdownShot, ShotResponse,
+  ProjectQueueSceneState, ProjectQueueSnapshot, SceneQueueKind, SceneResponse, SceneScriptBreakdownShot, ShotResponse,
 } from "./api";
 
 export type StoryboardStage = "planned" | "needs_frame" | "needs_video" | "needs_review" | "ready_for_native" | "video_ready";
@@ -34,6 +34,12 @@ function shotStage(shot: ShotResponse): StoryboardStage {
   return shot.frame_image_path ? "needs_video" : "needs_frame";
 }
 
+export function projectSceneReportedFailures(scene: ProjectQueueSceneState) {
+  const retrying = scene.status === "pending" || scene.status === "running"
+    ? new Set(scene.retryShotIds ?? []) : new Set<string>();
+  return scene.failedShots.filter((failure) => !retrying.has(failure.shotId));
+}
+
 function indexQueueActivity(
   projectId: string, queues: Record<SceneQueueKind, ProjectQueueSnapshot>,
 ): Map<string, StoryboardQueueActivity[]> {
@@ -43,7 +49,7 @@ function indexQueueActivity(
     if (state?.projectId !== projectId) continue;
 
     const byShot = new Map<string, StoryboardQueueActivity>();
-    for (const failure of [...state.scenes.flatMap((scene) => scene.failedShots), ...(currentQueue?.failedShots ?? [])]) {
+    for (const failure of [...state.scenes.flatMap(projectSceneReportedFailures), ...(currentQueue?.failedShots ?? [])]) {
       byShot.set(failure.shotId, { kind, error: failure.error });
     }
     if (state.status === "running" && currentQueue?.status === "running" && currentQueue.activeShotId) {

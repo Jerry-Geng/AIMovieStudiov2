@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException
+from pydantic import BaseModel, Field
 
 router = APIRouter()
 STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "scene_queues"
@@ -173,6 +174,35 @@ def _start_project_queue_worker(project_id: str, kind: str) -> None:
     task.add_done_callback(_on_done)
 
 
+class ProjectQueueRetryTarget(BaseModel):
+    sceneId: str = Field(min_length=1, max_length=128)
+    shotId: str = Field(min_length=1, max_length=256)
+
+
+def _record_project_child_result(entry: dict, child: dict) -> None:
+    """Merge the completed attempt into the scene's full batch history."""
+    failures = {
+        item["shotId"]: item for item in entry.get("failedShots", [])
+        if isinstance(item, dict) and item.get("shotId")
+    }
+    for shot_id in [*child.get("shotIds", []), *child.get("completedShotIds", [])]:
+        failures.pop(shot_id, None)
+    for item in child.get("failedShots", []):
+        if isinstance(item, dict) and item.get("shotId"):
+            failures[item["shotId"]] = item
+
+    entry["completedShotIds"] = [
+        shot_id for shot_id in dict.fromkeys([
+            *entry.get("completedShotIds", []),
+            *child.get("completedShotIds", []),
+        ]) if shot_id not in failures
+    ]
+    entry["failedShots"] = list(failures.values())
+    entry["status"] = "failed" if failures or child.get("status") == "failed" else "completed"
+    entry.pop("retryShotIds", None)
+    entry.pop("errorMessage", None)
+
+
 async def _run_project_queue_worker(project_id: str, kind: str) -> None:
     lock = _project_queue_lock(project_id)
     try:
@@ -215,14 +245,7 @@ async def _run_project_queue_worker(project_id: str, kind: str) -> None:
                         await _save_project_queue(project_id, kind, state)
                         return
                     elif child_status in {"completed", "failed"}:
-                        entry["status"] = child_status
-                        entry["completedShotIds"] = list(dict.fromkeys([
-                            *entry.get("completedShotIds", []),
-                            *child.get("completedShotIds", []),
-                        ]))
-                        entry["failedShots"] = child.get("failedShots", [])
-                        entry.pop("retryShotIds", None)
-                        entry.pop("errorMessage", None)
+                        _record_project_child_result(entry, child)
                         state["currentSceneId"] = None
                         await _save_project_queue(project_id, kind, state)
                         continue
@@ -972,64 +995,50 @@ async def get_project_queue(project_id: str, kind: str):
     _validate_identity(project_id)
     if kind not in _ALLOWED_KINDS:
         raise HTTPException(status_code=404, detail="Unknown queue kind")
-    state = await _load_project_queue(project_id, kind)
-    if not state:
-        return {"state": None, "currentQueue": None}
+    async with _project_queue_lock(project_id):
+        state = await _load_project_queue(project_id, kind)
+        if not state:
+            return {"state": None, "currentQueue": None}
 
-    changed = False
-    if state.get("status") in {"failed", "completed"}:
-        for item in state.get("scenes", []):
-            if item.get("status") != "failed":
-                continue
-            child = await _load_checkpoint(_queue_path(project_id, item["sceneId"], kind))
-            if (
-                not child
-                or child.get("batchId") != state.get("batchId")
-                or child.get("status") not in {"completed", "failed"}
-            ):
-                continue
+        changed = False
+        if state.get("status") in {"failed", "completed"}:
+            for item in state.get("scenes", []):
+                if item.get("status") != "failed":
+                    continue
+                child = await _load_checkpoint(_queue_path(project_id, item["sceneId"], kind))
+                if (
+                    not child
+                    or child.get("batchId") != state.get("batchId")
+                    or child.get("status") not in {"completed", "failed"}
+                ):
+                    continue
+                before = dict(item)
+                _record_project_child_result(item, child)
+                changed = changed or item != before
 
-            merged_completed_ids = list(dict.fromkeys([
-                *item.get("completedShotIds", []),
-                *child.get("completedShotIds", []),
-            ]))
-            child_failures = child.get("failedShots", [])
-            if item.get("completedShotIds", []) != merged_completed_ids:
-                item["completedShotIds"] = merged_completed_ids
-                changed = True
-            if item.get("failedShots", []) != child_failures:
-                item["failedShots"] = child_failures
-                changed = True
-            if child.get("status") == "completed" and not child_failures:
-                if item.get("status") != "completed":
-                    item["status"] = "completed"
-                    changed = True
-                if item.pop("errorMessage", None) is not None:
-                    changed = True
+            if changed:
+                if not any(item.get("status") in {"pending", "running"} for item in state.get("scenes", [])):
+                    state["currentSceneId"] = None
+                    state["status"] = (
+                        "failed"
+                        if any(item.get("status") == "failed" for item in state.get("scenes", []))
+                        else "completed"
+                    )
+                await _save_project_queue(project_id, kind, state)
 
-        if changed:
-            if not any(item.get("status") in {"pending", "running"} for item in state.get("scenes", [])):
-                state["currentSceneId"] = None
-                state["status"] = (
-                    "failed"
-                    if any(item.get("status") == "failed" for item in state.get("scenes", []))
-                    else "completed"
-                )
-            await _save_project_queue(project_id, kind, state)
-
-    current_queue = None
-    current_scene_id = state.get("currentSceneId")
-    if current_scene_id:
-        child = await _load_checkpoint(_queue_path(project_id, current_scene_id, kind))
-        if child and child.get("batchId") == state.get("batchId"):
-            current_queue = {
-                "status": child.get("status"),
-                "shotIds": child.get("shotIds", []),
-                "completedShotIds": child.get("completedShotIds", []),
-                "failedShots": child.get("failedShots", []),
-                "activeShotId": child.get("activeShotId"),
-            }
-    return {"state": state, "currentQueue": current_queue}
+        current_queue = None
+        current_scene_id = state.get("currentSceneId")
+        if current_scene_id:
+            child = await _load_checkpoint(_queue_path(project_id, current_scene_id, kind))
+            if child and child.get("batchId") == state.get("batchId"):
+                current_queue = {
+                    "status": child.get("status"),
+                    "shotIds": child.get("shotIds", []),
+                    "completedShotIds": child.get("completedShotIds", []),
+                    "failedShots": child.get("failedShots", []),
+                    "activeShotId": child.get("activeShotId"),
+                }
+        return {"state": state, "currentQueue": current_queue}
 
 
 @router.post("/projects/{project_id}/batch/{kind}/start")
@@ -1097,8 +1106,10 @@ async def resume_project_queue(project_id: str, kind: str):
 
 
 @router.post("/projects/{project_id}/batch/{kind}/retry")
-async def retry_project_queue(project_id: str, kind: str):
-    _validate_identity(project_id)
+async def retry_project_queue(
+    project_id: str, kind: str, target: Optional[ProjectQueueRetryTarget] = Body(default=None),
+):
+    _validate_identity(project_id, target.sceneId if target else None)
     if kind not in _ALLOWED_KINDS:
         raise HTTPException(status_code=404, detail="Unknown queue kind")
     lock = _project_queue_lock(project_id)
@@ -1106,51 +1117,39 @@ async def retry_project_queue(project_id: str, kind: str):
         state = await _load_project_queue(project_id, kind)
         if not state or state.get("status") not in {"failed", "completed"}:
             raise HTTPException(status_code=409, detail="Project queue has no retryable failures")
+        for other_kind in _ALLOWED_KINDS - {kind}:
+            other = await _load_project_queue(project_id, other_kind)
+            if other and other.get("status") in {"running", "paused"}:
+                raise HTTPException(status_code=409, detail="Another project generation queue is active")
 
         retry_count = 0
         for item in state.get("scenes", []):
+            scene_id = item["sceneId"]
+            if item.get("status") != "failed" or (target and scene_id != target.sceneId):
+                continue
+
+            child = await _load_checkpoint(_queue_path(project_id, scene_id, kind))
+            if child and child.get("status") in {"running", "paused"}:
+                raise HTTPException(status_code=409, detail=f"Scene queue is still active for scene {scene_id}")
+            if child and child.get("batchId") == state.get("batchId") and child.get("status") in {"completed", "failed"}:
+                _record_project_child_result(item, child)
             if item.get("status") != "failed":
                 continue
 
-            child = await _load_checkpoint(_queue_path(project_id, item["sceneId"], kind))
-            matching_child = child and child.get("batchId") == state.get("batchId")
-            if matching_child and child.get("status") in {"running", "paused"}:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Scene queue is still active for scene {item['sceneId']}",
-                )
-
-            if matching_child and child.get("status") == "completed" and not child.get("failedShots"):
-                item["completedShotIds"] = list(dict.fromkeys([
-                    *item.get("completedShotIds", []),
-                    *child.get("completedShotIds", []),
-                ]))
-                item["status"] = "completed"
-                item["failedShots"] = []
-                item.pop("retryShotIds", None)
-                item.pop("errorMessage", None)
-                continue
-
-            child_failed_ids = []
-            if matching_child:
-                child_failed_ids = [
-                    failed.get("shotId")
-                    for failed in child.get("failedShots", [])
-                    if isinstance(failed, dict)
-                    and isinstance(failed.get("shotId"), str)
-                    and failed.get("shotId")
-                ]
-
-            if child_failed_ids:
-                retry_ids = list(dict.fromkeys(child_failed_ids))
-                item["failedShots"] = child.get("failedShots", [])
+            failures = {
+                failed["shotId"] for failed in item.get("failedShots", [])
+                if isinstance(failed, dict) and failed.get("shotId")
+            }
+            if target:
+                if target.shotId not in failures or target.shotId not in item.get("shotIds", []):
+                    raise HTTPException(status_code=409, detail="This shot has no retryable failure in the project queue")
+                retry_ids = [target.shotId]
             else:
-                completed_ids = set(item.get("completedShotIds", []))
-                if matching_child:
-                    completed_ids.update(child.get("completedShotIds", []))
+                # Scene startup failures may have no per-shot errors yet.
+                completed = set(item.get("completedShotIds", []))
                 retry_ids = [
                     shot_id for shot_id in item.get("shotIds", [])
-                    if shot_id not in completed_ids
+                    if shot_id not in completed and (not failures or shot_id in failures)
                 ]
 
             if not retry_ids:
@@ -1162,11 +1161,14 @@ async def retry_project_queue(project_id: str, kind: str):
 
             item["retryShotIds"] = retry_ids
             item["status"] = "pending"
-            item["failedShots"] = []
+            # Keep old failures on disk until an attempt actually completes.
+            # The UI hides the old errors for the shots currently being retried.
             item.pop("errorMessage", None)
             retry_count += 1
 
         if not retry_count:
+            if target:
+                raise HTTPException(status_code=409, detail="This shot has no retryable failure in the project queue")
             state["currentSceneId"] = None
             state["status"] = (
                 "failed"

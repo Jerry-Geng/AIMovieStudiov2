@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { useStudioLocale } from "@/components/LocaleProvider";
-import type { SceneResponse, ShotResponse } from "@/lib/api";
+import type { SceneQueueKind, SceneResponse, ShotResponse } from "@/lib/api";
 import { filterStoryboardSheetRows, type StoryboardSheetRow, type StoryboardStage } from "@/lib/storyboardSheet";
 
 const stages: Record<StoryboardStage, { zh: string; en: string; color: string }> = {
@@ -40,7 +40,7 @@ const movements: Record<string, string> = {
 const fieldClass = "rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-xs text-studio-text";
 
 export function StoryboardSheet({
-  rows, scenes, loading, error, onRefresh, onClose, onOpenShot, onOpenPlan,
+  rows, scenes, loading, error, onRefresh, onClose, onOpenShot, onOpenPlan, canRetry, onRetry, retryFeedback,
 }: {
   rows: StoryboardSheetRow[];
   scenes: SceneResponse[];
@@ -50,6 +50,9 @@ export function StoryboardSheet({
   onClose: () => void;
   onOpenShot: (shot: ShotResponse, inspector: "shot" | "camera") => void;
   onOpenPlan: (sceneId: string, index: number) => void;
+  canRetry: (kind: SceneQueueKind) => boolean;
+  onRetry: (kind: SceneQueueKind, sceneId: string, shotId: string) => void;
+  retryFeedback: { ok: boolean; detail?: string } | null;
 }) {
   const zh = useStudioLocale() === "zh-CN";
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -117,6 +120,13 @@ export function StoryboardSheet({
         {error && <p role="alert" className="px-5 py-3 text-xs text-studio-danger">
           {zh ? "读取镜头失败" : "Could not load shots"} · {error}
         </p>}
+        {retryFeedback && (
+          <p role={retryFeedback.ok ? "status" : "alert"}
+            className={"border-b border-studio-border px-5 py-2 text-xs " + (retryFeedback.ok ? "text-studio-accent" : "text-studio-danger")}>
+            {retryFeedback.ok ? (zh ? "已重新排队此镜头" : "Shot queued for retry")
+              : ((zh ? "无法重试镜头" : "Could not retry shot") + " · " + retryFeedback.detail)}
+          </p>
+        )}
         {visibleRows.length ? (
           <div className="min-h-0 overflow-auto">
             <table className="w-full min-w-[44rem] border-separate border-spacing-0 text-left text-xs">
@@ -174,6 +184,13 @@ export function StoryboardSheet({
                           {openPlan && <button type="button" className={actionClass} onClick={openPlan}>
                             {zh ? "计划" : "Plan"}
                           </button>}
+                          {shot && sceneId && row.queue.filter((item) => !item.active).map(({ kind }) => (
+                            <button key={kind} type="button" className={actionClass + " disabled:opacity-40"}
+                              disabled={!canRetry(kind)} onClick={() => onRetry(kind, sceneId, shot.id)}
+                              title={zh ? "仅重试此镜头，沿用原批次设置" : "Retry this shot with the original batch settings"}>
+                              {kind === "video" ? (zh ? "重试视频" : "Retry video") : (zh ? "重试分镜帧" : "Retry frame")}
+                            </button>
+                          ))}
                         </div>
                       </td>
                     </tr>

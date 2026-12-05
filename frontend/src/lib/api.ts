@@ -96,6 +96,7 @@ export interface ProjectQueueSceneState extends ProjectQueueScenePlan {
   status: "pending" | "running" | "completed" | "failed";
   completedShotIds: string[];
   failedShots: { shotId: string; name: string; error: string }[];
+  retryShotIds?: string[];
   errorMessage?: string;
 }
 export interface ProjectQueueState {
@@ -175,8 +176,10 @@ export function resumeProjectQueue(projectId: string, kind: SceneQueueKind): Pro
   return postProjectQueueAction(projectId, kind, "resume");
 }
 
-export function retryProjectQueue(projectId: string, kind: SceneQueueKind): Promise<ProjectQueueSnapshot> {
-  return postProjectQueueAction(projectId, kind, "retry");
+export function retryProjectQueue(
+  projectId: string, kind: SceneQueueKind, target?: { sceneId: string; shotId: string },
+): Promise<ProjectQueueSnapshot> {
+  return postProjectQueueAction(projectId, kind, "retry", target);
 }
 
 export async function fetchRecoverableSceneQueue(projectId: string): Promise<RecoverableSceneQueue | null> {
