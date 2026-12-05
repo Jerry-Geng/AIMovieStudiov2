@@ -11,6 +11,7 @@ import {
   buildGeneratorGroup, GeneratorGroupPanel, parseGeneratorGroup,
   type GeneratorGroupConfig, type GeneratorGroupKind,
 } from "@/components/canvas/GeneratorGroupPanel";
+import { DirectorTemplateControls } from "@/components/canvas/DirectorTemplateControls";
 import {
   controlProductionNodeRun, fetchCanvasState, fetchProductionNodeRuns, fetchShots, runProductionNode, saveCanvasState,
   type AssetResponse, type CanvasGroup, type CanvasManualEdge,
@@ -1144,6 +1145,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
           className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent">
           <Upload className="h-3 w-3" />导入
         </button>
+        <DirectorTemplateControls projectId={projectId} hasNodes={productionGraph.nodes.length > 0} />
         <input ref={importInput} type="file" accept="application/json,.json" className="hidden" onChange={importGraph} />
         {graphActionError && <span className="max-w-52 truncate text-[10px] text-studio-danger" title={graphActionError}>{graphActionError}</span>}
         {loadError ? (

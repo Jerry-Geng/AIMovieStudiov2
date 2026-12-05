@@ -4043,6 +4043,116 @@ export async function saveCanvasState(
   return response.json();
 }
 
+// Reusable director templates. Templates are snapshots; instantiation creates
+// new graph/reference ids in the target project and never links live state.
+export interface DirectorTemplateSummary {
+  id: string;
+  name: string;
+  description: string;
+  current_version: number;
+  version_count: number;
+  source_project_id: string;
+  asset_reference_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DirectorTemplateAssetReference {
+  template_ref_id: string;
+  source_asset_id: string;
+  asset: Record<string, unknown>;
+}
+
+export interface DirectorTemplateVersion {
+  version: number;
+  created_at: string;
+  source_project_id: string;
+  snapshot: {
+    source_project_id: string;
+    source_project_name: string;
+    canvas: ProjectCanvasState;
+    asset_references: DirectorTemplateAssetReference[];
+    created_at: string;
+  };
+}
+
+export interface DirectorTemplate extends DirectorTemplateSummary {
+  schema_version: number;
+  versions: DirectorTemplateVersion[];
+}
+
+export interface DirectorTemplateInstance {
+  id: string;
+  template_id: string;
+  template_version: number;
+  target_project_id: string;
+  created_at: string;
+  asset_mapping: Record<string, string>;
+  shot_mapping: Record<string, string>;
+  unresolved_references: Array<{ kind: string; source_id: string; placeholder: string; reason: string }>;
+  node_ids: string[];
+}
+
+export async function listDirectorTemplates(): Promise<{ templates: DirectorTemplateSummary[] }> {
+  const response = await fetch(`${API_BASE}/director-templates`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Failed to load director templates: ${response.status}`);
+  return response.json();
+}
+
+export async function createDirectorTemplate(
+  name: string,
+  sourceProjectId: string,
+  description = "",
+  nodeIds: string[] = [],
+  assetIds: string[] = [],
+): Promise<{ template: DirectorTemplate; summary: DirectorTemplateSummary }> {
+  const response = await fetch(`${API_BASE}/director-templates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description, source_project_id: sourceProjectId, node_ids: nodeIds, asset_ids: assetIds }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to create director template: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function addDirectorTemplateVersion(
+  templateId: string,
+  sourceProjectId: string,
+  description?: string,
+  nodeIds: string[] = [],
+  assetIds: string[] = [],
+): Promise<{ template: DirectorTemplate; summary: DirectorTemplateSummary; version: number }> {
+  const response = await fetch(`${API_BASE}/director-templates/${encodeURIComponent(templateId)}/versions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source_project_id: sourceProjectId, description, node_ids: nodeIds, asset_ids: assetIds }),
+  });
+  if (!response.ok) throw new Error(`Failed to create director template version: ${response.status}`);
+  return response.json();
+}
+
+export async function instantiateDirectorTemplate(
+  templateId: string,
+  targetProjectId: string,
+  assetMapping: Record<string, string> = {},
+  shotMapping: Record<string, string> = {},
+  version?: number,
+): Promise<{ instance: DirectorTemplateInstance; canvas: ProjectCanvasState; summary: { nodes_added: number; connections_added: number; unresolved_references: number } }> {
+  const response = await fetch(`${API_BASE}/director-templates/${encodeURIComponent(templateId)}/instantiate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_project_id: targetProjectId, asset_mapping: assetMapping, shot_mapping: shotMapping, ...(version ? { version } : {}) }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to instantiate director template: ${response.status}`);
+  }
+  return response.json();
+}
+
 export type ProductionNodeRunScope = "single" | "downstream";
 export type ProductionNodeRunAction = "pause" | "resume" | "stop" | "retry" | "skip";
 
