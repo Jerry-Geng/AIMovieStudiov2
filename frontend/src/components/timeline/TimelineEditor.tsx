@@ -54,7 +54,7 @@ import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api"
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { DissolvePreview } from "./DissolvePreview";
 import { planStoryboardPreview } from "@/lib/storyboardPreview";
-import { planShotTimelineImports, type ExistingShotTimelineClip } from "@/lib/shotTimelineImport";
+import { applyShotTimelineImports, planShotTimelineImports, timelinePictureEnd } from "@/lib/shotTimelineImport";
 import {
   getTimelineAudioTiming, getTimelinePlaybackTracks, hasLinkedTimelineAudio,
   stopTimelineAudio, syncTimelineAudio,
@@ -280,197 +280,66 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     scopeLabel: string,
     orderLabel: string,
   ) => {
-    const readyShots = shots
-      .filter((shot) => !shot.hidden)
-      .map((shot) => {
-        const take = shot.video_takes?.find((item) => item.selected) || shot.video_takes?.[0];
-        const path = shot.video_clip_path || take?.path;
-        return path
-          ? {
-              shot,
-              path,
-              sourceId: take ? shot.id + "_" + take.id : shot.id,
-              name: take ? shot.name + " (Take " + take.id + ")" : shot.name,
-            }
-          : null;
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-
-    if (readyShots.length === 0) {
+    const sources = shots.flatMap((shot) => {
+      if (shot.hidden) return [];
+      const takes = shot.video_takes ?? [];
+      const path = shot.video_clip_path
+        || takes.find((take) => take.selected && take.path)?.path
+        || takes.find((take) => take.path)?.path;
+      if (!path) return [];
+      const take = takes.find((item) => item.path === path && item.selected)
+        ?? takes.find((item) => item.path === path);
+      return [{
+        shotId: shot.id,
+        sourceId: take ? shot.id + "_" + take.id : shot.id,
+        sourceUrl: path,
+        name: take ? shot.name + " (Take " + take.id + ")" : shot.name,
+      }];
+    });
+    if (!sources.length) {
       setSceneImportMessage(scopeLabel + "没有已生成视频");
       return;
     }
 
-    const currentTimeline = useStudioStore.getState().timeline;
-    if (currentTimeline.projectId !== projectId) {
+    const initial = useStudioStore.getState().timeline;
+    if (initial.projectId !== projectId) {
       throw new Error("时间线项目尚未加载完成，请稍后重试");
     }
-    const existingVideoClips = currentTimeline.videoTracks.flatMap((track) => track.clips);
-    const plan = planShotTimelineImports(
-      readyShots.map(({ shot, sourceId, path, name }) => ({
-        shotId: shot.id,
-        sourceId,
-        sourceUrl: path,
-        name,
-      })),
-      existingVideoClips,
-    );
-    if (plan.toAppend.length === 0 && plan.toUpdate.length === 0) {
-      setSceneImportMessage(scopeLabel + "的 " + plan.unchangedCount + " 段视频都已是最新版本");
-      return;
+    const initialPlan = planShotTimelineImports(sources, initial.videoTracks.flatMap((track) => track.clips));
+    const urls = [...new Set([
+      ...initialPlan.toAppend.map((source) => source.sourceUrl),
+      ...initialPlan.toUpdate.map(({ source }) => source.sourceUrl),
+    ])];
+    const durations = new Map<string, number | null>();
+    for (let index = 0; index < urls.length; index += 4) {
+      await Promise.all(urls.slice(index, index + 4).map(async (url) => {
+        durations.set(url, await readVideoDuration(url));
+      }));
     }
 
-    const shotById = new Map(readyShots.map((item) => [item.shot.id, item.shot]));
-    const changes = [
-      ...plan.toAppend.map((source) => ({ source, replacementClip: null as ExistingShotTimelineClip | null })),
-      ...plan.toUpdate.map(({ source, clip }) => ({ source, replacementClip: clip })),
-    ];
-    const clipsWithDuration: Array<(typeof changes)[number] & { duration: number | null }> = [];
-    for (let index = 0; index < changes.length; index += 4) {
-      const batch = await Promise.all(changes.slice(index, index + 4).map(async (item) => ({
-        ...item,
-        duration: await readVideoDuration(item.source.sourceUrl),
-      })));
-      clipsWithDuration.push(...batch);
-    }
-
-    const latestTimeline = useStudioStore.getState().timeline;
-    if (latestTimeline.projectId !== projectId) {
+    // Edits made while media metadata was loading must be part of the import base.
+    const current = useStudioStore.getState();
+    if (current.timeline.projectId !== projectId) {
       throw new Error("当前项目已切换，未修改时间线");
     }
-    let cursor = latestTimeline.videoTracks
-      .flatMap((track) => track.clips)
-      .reduce((max, clip) => {
-        const trimIn = clip.trimInSeconds ?? 0;
-        const duration = typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > trimIn
-          ? clip.trimOutSeconds - trimIn
-          : typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
-            ? clip.mediaDurationSeconds
-            : 5;
-        return Math.max(max, clip.startTime + duration);
-      }, 0);
-
-    const linkedAudioFor = (clip: ExistingShotTimelineClip) =>
-      latestTimeline.audioTracks.flatMap((track) => track.clips).filter((audioClip) =>
-        audioClip.sourceType === "shot"
-        && ((clip.groupId && audioClip.groupId === clip.groupId) || audioClip.sourceId === clip.sourceId),
-      );
-    const needsAudioTrack = clipsWithDuration.some((item) =>
-      !item.replacementClip || linkedAudioFor(item.replacementClip).length === 0,
+    const plan = planShotTimelineImports(sources, current.timeline.videoTracks.flatMap((track) => track.clips));
+    const result = applyShotTimelineImports(
+      current.timeline, plan, durations, () => `cut_${Date.now()}_${Math.random().toString(16).slice(2)}`,
     );
+    current.applyTimelineImport(result.timeline);
 
-    setTimelineProjectId(projectId);
-    pushUndoSnapshot();
-    let audioTrackId = latestTimeline.audioTracks.find((track) => track.clips.length === 0)?.id;
-    if (needsAudioTrack && !audioTrackId) {
-      addAudioTrack();
-      const current = useStudioStore.getState();
-      audioTrackId = current.activeAudioTrackId || current.timeline.audioTracks.at(-1)?.id;
-    }
-
-    for (const item of clipsWithDuration) {
-      const { source, replacementClip, duration } = item;
-      const clipDuration = duration && duration > 0 ? duration : null;
-      const groupId = replacementClip?.groupId
-        || "scene_" + (shotById.get(source.shotId)?.scene_id ?? "unassigned") + "_" + source.shotId + "_" + Date.now() + "_" + Math.random().toString(16).slice(2);
-
-      if (replacementClip) {
-        const trimIn = replacementClip.trimInSeconds ?? 0;
-        const trimOut = replacementClip.trimOutSeconds;
-        const safeTrimIn = clipDuration
-          ? Math.min(trimIn, Math.max(0, clipDuration - 0.01))
-          : trimIn;
-        const replacementTrimOut = clipDuration
-          ? typeof trimOut === "number" && trimOut > trimIn
-            ? Math.max(safeTrimIn + 0.01, Math.min(trimOut, clipDuration))
-            : clipDuration
-          : trimOut;
-        const trimPatch = clipDuration
-          ? { trimInSeconds: safeTrimIn, trimOutSeconds: replacementTrimOut }
-          : {};
-        updateTimelineClip("video", replacementClip.id, {
-          ...trimPatch,
-          sourceType: "shot",
-          sourceId: source.sourceId,
-          name: source.name,
-          sourceUrl: source.sourceUrl,
-          mediaDurationSeconds: clipDuration ?? replacementClip.mediaDurationSeconds ?? null,
-          groupId,
-        });
-
-        const linkedAudio = linkedAudioFor(replacementClip);
-        if (linkedAudio.length > 0) {
-          for (const audioClip of linkedAudio) {
-            updateTimelineClip("audio", audioClip.id, {
-              sourceType: "shot",
-              sourceId: source.sourceId,
-              name: source.name + " (Audio)",
-              sourceUrl: source.sourceUrl,
-              trimInSeconds: clipDuration ? safeTrimIn : audioClip.trimInSeconds ?? 0,
-              trimOutSeconds: clipDuration ? replacementTrimOut : audioClip.trimOutSeconds,
-              mediaDurationSeconds: clipDuration ?? audioClip.mediaDurationSeconds ?? null,
-              groupId,
-            });
-          }
-        } else if (audioTrackId) {
-          addTimelineClip("audio", {
-            sourceType: "shot",
-            sourceId: source.sourceId,
-            name: source.name + " (Audio)",
-            sourceUrl: source.sourceUrl,
-            trimInSeconds: clipDuration ? safeTrimIn : replacementClip.trimInSeconds ?? 0,
-            trimOutSeconds: clipDuration ? replacementTrimOut : replacementClip.trimOutSeconds,
-            startTime: replacementClip.startTime,
-            mediaDurationSeconds: clipDuration,
-            groupId,
-          }, audioTrackId);
-        }
-        continue;
-      }
-
-      const name = source.name;
-      addTimelineClip("video", {
-        sourceType: "shot",
-        sourceId: source.sourceId,
-        name,
-        sourceUrl: source.sourceUrl,
-        trimInSeconds: 0,
-        trimOutSeconds: clipDuration,
-        startTime: cursor,
-        mediaDurationSeconds: clipDuration,
-        groupId,
-      });
-      if (audioTrackId) {
-        addTimelineClip("audio", {
-          sourceType: "shot",
-          sourceId: source.sourceId,
-          name: name + " (Audio)",
-          sourceUrl: source.sourceUrl,
-          trimInSeconds: 0,
-          trimOutSeconds: clipDuration,
-          startTime: cursor,
-          mediaDurationSeconds: clipDuration,
-          groupId,
-        }, audioTrackId);
-      }
-      cursor += clipDuration ?? 5;
-    }
-
-    const unknownDurationCount = clipsWithDuration.filter((item) => !item.duration || item.duration <= 0).length;
-    const appendedCount = plan.toAppend.length;
-    const updatedCount = plan.toUpdate.length;
-    const skipped = plan.unchangedCount ? "，跳过 " + plan.unchangedCount + " 段未变化视频" : "";
-    const durationNote = unknownDurationCount ? "，" + unknownDurationCount + " 段时长暂按 5 秒排布" : "";
-    const refreshed = updatedCount ? "，更新 " + updatedCount + " 段已入轨镜头到当前 take" : "";
-    setSceneImportMessage("已按" + orderLabel + "追加 " + appendedCount + " 段视频" + refreshed + skipped + durationNote);
-  }, [
-    addAudioTrack,
-    addTimelineClip,
-    projectId,
-    pushUndoSnapshot,
-    setTimelineProjectId,
-    updateTimelineClip,
-  ]);
+    const { counts } = result;
+    const details = [
+      counts.appended ? "按" + orderLabel + "追加 " + counts.appended + " 段" : "",
+      counts.updated ? "原位更新 " + counts.updated + " 段" : "",
+      plan.unchangedCount ? plan.unchangedCount + " 段已是当前 take" : "",
+      plan.pinnedCount ? "保留 " + plan.pinnedCount + " 段指定 take" : "",
+      counts.shortened ? counts.shortened + " 段因新素材较短而缩短" : "",
+      counts.outOfRange ? counts.outOfRange + " 段的入点超出新素材，已保留原片段" : "",
+      counts.unknownDuration ? counts.unknownDuration + " 段的新素材时长暂无法确认" : "",
+    ].filter(Boolean);
+    setSceneImportMessage(scopeLabel + "粗剪同步：" + details.join("，"));
+  }, [projectId]);
 
   const handleImportSceneVideos = useCallback(async () => {
     if (!selectedSceneId || !timelineReady || sceneImporting || sceneImportLockRef.current) return;
@@ -565,7 +434,10 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
         return;
       }
       if (plan.toAppend.length === 0 && plan.toRefresh.length === 0) {
-        setSceneImportMessage("全剧的 " + plan.unchangedCount + " 格分镜都已是最新状态");
+        setSceneImportMessage(
+          "分镜预演无需更新，" + plan.unchangedCount + " 格静帧已是最新，"
+          + plan.coveredByVideoCount + " 个镜头已有视频",
+        );
         return;
       }
 
@@ -573,25 +445,14 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
       if (latestTimeline.projectId !== projectId) {
         throw new Error("当前项目已切换，未修改时间线");
       }
-      let cursor = latestTimeline.videoTracks
-        .flatMap((track) => track.clips)
-        .reduce((max, clip) => {
-          const trimIn = clip.trimInSeconds ?? 0;
-          const duration =
-            typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > trimIn
-              ? clip.trimOutSeconds - trimIn
-              : typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
-                ? clip.mediaDurationSeconds
-                : 5;
-          return Math.max(max, clip.startTime + duration);
-        }, 0);
+      let cursor = timelinePictureEnd(latestTimeline.videoTracks);
 
       setTimelineProjectId(projectId);
       pushUndoSnapshot();
       for (const item of plan.toRefresh) {
         updateTimelineClip("video", item.clip.id, {
           sourceUrl: item.shot.frame_image_path,
-          name: item.shot.name + " (Storyboard)",
+          name: item.name,
         });
       }
       for (const { shot, durationSeconds } of plan.toAppend) {
@@ -610,8 +471,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
       const skipped = plan.unchangedCount ? "，跳过 " + plan.unchangedCount + " 格未变化分镜" : "";
       const refreshed = plan.toRefresh.length ? "，更新 " + plan.toRefresh.length + " 格已有分镜" : "";
+      const covered = plan.coveredByVideoCount ? "，保留 " + plan.coveredByVideoCount + " 个已入轨视频镜头" : "";
       setSceneImportMessage(
-        "已按场次和镜头顺序追加 " + plan.toAppend.length + " 格分镜预演" + refreshed + skipped,
+        "已按场次和镜头顺序追加 " + plan.toAppend.length + " 格分镜预演" + refreshed + skipped + covered,
       );
     } catch (error) {
       setSceneImportMessage(error instanceof Error ? error.message : "生成分镜预演失败");

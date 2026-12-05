@@ -1334,7 +1334,8 @@ export function CameraDirector({ projectId }: { projectId: string }) {
 
     addTimelineClip("video", {
       sourceType: "shot",
-      sourceId: selectedShot.id,
+      sourceId: `${selectedShot.id}_${take.id}`,
+      followShotTake: false,
       name: `${selectedShot.name} (Take ${take.id})`,
       sourceUrl: url,
       trimInSeconds: 0,
@@ -1359,7 +1360,8 @@ export function CameraDirector({ projectId }: { projectId: string }) {
     }
     addTimelineClip("audio", {
       sourceType: "shot",
-      sourceId: selectedShot.id,
+      sourceId: `${selectedShot.id}_${take.id}`,
+      followShotTake: false,
       name: `${selectedShot.name} (Take ${take.id}) (Audio)`,
       sourceUrl: url,
       trimInSeconds: 0,

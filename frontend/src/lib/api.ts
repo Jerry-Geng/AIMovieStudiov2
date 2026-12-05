@@ -1408,6 +1408,7 @@ export interface TimelineClip {
   sourceId: string;
   name: string;
   sourceUrl: string;
+  followShotTake?: boolean;
   trimInSeconds: number;
   trimOutSeconds: number | null;
   startTime: number;

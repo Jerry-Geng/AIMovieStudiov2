@@ -428,7 +428,7 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
     sourceId: string,
     sourceType: "shot" | "asset_image" | "audio",
     duration: number | null,
-    options?: { placeAudioTrack?: boolean; isImage?: boolean }
+    options?: { placeAudioTrack?: boolean; isImage?: boolean; pinTake?: boolean }
   ) => {
     setTimelineProjectId(projectId);
     const groupId = `grp_${Date.now()}_${Math.random().toString(16).slice(2)}`;
@@ -447,6 +447,7 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
     addTimelineClip("video", {
       sourceType,
       sourceId,
+      followShotTake: options?.pinTake ? false : undefined,
       name,
       sourceUrl: url,
       trimInSeconds: 0,
@@ -472,6 +473,7 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
       addTimelineClip("audio", {
         sourceType,
         sourceId,
+        followShotTake: options?.pinTake ? false : undefined,
         name: `${name} (Audio)`,
         sourceUrl: url,
         trimInSeconds: 0,
@@ -497,7 +499,7 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
       const duration = await getMediaDurationSeconds(videoUrl);
       addMediaToTimeline(videoUrl, shot.name, shot.id, "shot", duration, { placeAudioTrack: true });
     } else if (imageUrl) {
-      addMediaToTimeline(imageUrl, shot.name, shot.id, "asset_image", null, { isImage: true });
+      addMediaToTimeline(imageUrl, `${shot.name} (Storyboard)`, `storyboard:${shot.id}`, "asset_image", null, { isImage: true });
     }
   };
 
@@ -528,7 +530,9 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
   // Send a specific take to the timeline
   const handleAddTakeToTimeline = async (shot: ShotResponse, take: VideoTake) => {
     const duration = await getMediaDurationSeconds(take.path);
-    addMediaToTimeline(take.path, `${shot.name} (Take ${take.id})`, `${shot.id}_${take.id}`, "shot", duration, { placeAudioTrack: true });
+    addMediaToTimeline(take.path, `${shot.name} (Take ${take.id})`, `${shot.id}_${take.id}`, "shot", duration, {
+      placeAudioTrack: true, pinTake: true,
+    });
   };
 
   // Select a take as the shot's active video

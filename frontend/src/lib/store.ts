@@ -95,6 +95,7 @@ interface StudioState {
   canUndo: () => boolean;
   canRedo: () => boolean;
   pushUndoSnapshot: () => void;
+  applyTimelineImport: (timeline: TimelineState) => void;
   splitClipAtPlayhead: (trackType: "video" | "audio", clipId: string, splitTime: number) => void;
 
   // Markers
@@ -432,6 +433,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         sourceId: clip.sourceId ?? "",
         name: clip.name ?? "Untitled",
         sourceUrl: clip.sourceUrl ?? "",
+        followShotTake: clip.followShotTake,
         trimInSeconds: typeof clip.trimInSeconds === "number" ? clip.trimInSeconds : 0,
         trimOutSeconds: typeof clip.trimOutSeconds === "number" ? clip.trimOutSeconds : null,
         startTime: typeof clip.startTime === "number" ? clip.startTime : lastClipEnd,
@@ -673,6 +675,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const { timeline, undoStack } = get();
     set({ undoStack: [...undoStack, timeline].slice(-50), redoStack: [] });
   },
+
+  applyTimelineImport: (timeline) =>
+    set((state) => {
+      if (timeline === state.timeline || timeline.projectId !== state.timeline.projectId) return state;
+      return {
+        timeline,
+        undoStack: [...state.undoStack, state.timeline].slice(-50),
+        redoStack: [],
+      };
+    }),
 
   splitClipAtPlayhead: (trackType, clipId, splitTime) =>
     set((state) => {

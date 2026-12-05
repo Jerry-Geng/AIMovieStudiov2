@@ -1,3 +1,5 @@
+import { belongsToTimelineShot } from "./shotTimelineImport";
+
 export const STORYBOARD_FRAME_DURATION_SECONDS = 5;
 
 export interface StoryboardSceneOrder {
@@ -31,8 +33,9 @@ export type StoryboardFrameShot = StoryboardShotFrame & {
 export interface StoryboardPreviewPlan {
   orderedShots: StoryboardFrameShot[];
   toAppend: Array<{ shot: StoryboardFrameShot; durationSeconds: number }>;
-  toRefresh: Array<{ shot: StoryboardFrameShot; clip: ExistingStoryboardClip }>;
+  toRefresh: Array<{ shot: StoryboardFrameShot; clip: ExistingStoryboardClip; name: string }>;
   unchangedCount: number;
+  coveredByVideoCount: number;
 }
 
 export function planStoryboardPreview(
@@ -65,19 +68,20 @@ export function planStoryboardPreview(
     )
     .map(({ shot }) => shot);
 
-  const existingBySourceId = new Map(
-    existingClips
-      .filter((clip) => clip.sourceType === "asset_image" && clip.sourceId.startsWith("storyboard:"))
-      .map((clip) => [clip.sourceId, clip]),
-  );
+  const existingVideos = existingClips.filter((clip) => clip.sourceType === "shot");
+  const existingStills = existingClips.filter((clip) => clip.sourceType === "asset_image");
   const toAppend: StoryboardPreviewPlan["toAppend"] = [];
   const toRefresh: StoryboardPreviewPlan["toRefresh"] = [];
   let unchangedCount = 0;
+  let coveredByVideoCount = 0;
 
   for (const shot of orderedShots) {
-    const sourceId = "storyboard:" + shot.id;
-    const existing = existingBySourceId.get(sourceId);
-    if (!existing) {
+    if (existingVideos.some((clip) => belongsToTimelineShot(clip, shot.id))) {
+      coveredByVideoCount++;
+      continue;
+    }
+    const existing = existingStills.filter((clip) => belongsToTimelineShot(clip, shot.id));
+    if (!existing.length) {
       const planned = shot.planned_video_duration_seconds;
       const durationSeconds = typeof planned === "number" && planned >= 1 && planned <= 30
         ? planned
@@ -87,12 +91,15 @@ export function planStoryboardPreview(
     }
 
     const currentName = shot.name + " (Storyboard)";
-    if (existing.sourceUrl !== shot.frame_image_path || existing.name !== currentName) {
-      toRefresh.push({ shot, clip: existing });
-    } else {
-      unchangedCount += 1;
+    for (const clip of existing) {
+      const name = clip.name.endsWith(" (Storyboard)") ? currentName : clip.name;
+      if (clip.sourceUrl !== shot.frame_image_path || clip.name !== name) {
+        toRefresh.push({ shot, clip, name });
+      } else {
+        unchangedCount += 1;
+      }
     }
   }
 
-  return { orderedShots, toAppend, toRefresh, unchangedCount };
+  return { orderedShots, toAppend, toRefresh, unchangedCount, coveredByVideoCount };
 }
