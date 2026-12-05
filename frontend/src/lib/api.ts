@@ -217,6 +217,13 @@ export interface DriversList {
   audio: DriverInfo[];
 }
 
+export interface PrimaryImageVersion {
+  version: number;
+  image_url: string;
+  created_at?: string | null;
+  generation_prompt?: string | null;
+}
+
 export interface AssetResponse {
   id: string;
   project_id: string;
@@ -225,6 +232,8 @@ export interface AssetResponse {
   version: number;
   status: string;
   primary_image: string | null;
+  primary_image_versions?: PrimaryImageVersion[];
+  active_primary_version?: number | null;
   character_sheet_path?: string | null;
   use_character_sheet_for_generation?: boolean;
   thumbnail: string | null;
@@ -694,6 +703,28 @@ export async function saveGeneratedToAsset(
     }),
   });
   return resp.json();
+}
+
+async function postPrimaryImageVersion(
+  projectId: string, assetId: string, action: string, body?: FormData,
+): Promise<AssetResponse> {
+  const prefix = `${API_BASE}/assets/${encodeURIComponent(projectId)}/${encodeURIComponent(assetId)}/primary-image/versions`;
+  const response = await fetch(prefix + action, { method: "POST", body });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(typeof payload.detail === "string" ? payload.detail : `Could not update primary image (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export function uploadPrimaryImageVersion(projectId: string, assetId: string, file: File): Promise<AssetResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  return postPrimaryImageVersion(projectId, assetId, "", form);
+}
+
+export function activatePrimaryImageVersion(projectId: string, assetId: string, version: number): Promise<AssetResponse> {
+  return postPrimaryImageVersion(projectId, assetId, `/${version}/activate`);
 }
 
 export async function uploadAsset(projectId: string, name: string, type: string, file: File, description?: string): Promise<AssetResponse> {

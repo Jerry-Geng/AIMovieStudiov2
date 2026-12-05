@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
+import { AssetPrimaryVersions } from "./AssetPrimaryVersions";
 import {
   generateAssetSheet, generateTurnaroundSheet, checkGenerationStatus, saveGeneratedToAsset, fetchAssets,
   analyzeCharacter, checkAnalysisStatus, updateAsset,
@@ -426,6 +427,17 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
               </div>
             </div>
           )}
+
+          <AssetPrimaryVersions
+            key={asset.id}
+            projectId={projectId}
+            asset={asset}
+            onChange={(updated) => useStudioStore.setState((state) => ({
+              assets: state.assets.map((item) =>
+                item.id === updated.id && item.project_id === updated.project_id ? updated : item),
+            }))}
+            onPreview={setLightboxUrl}
+          />
 
           {/* Generation metadata */}
           {asset.generation_prompt && (

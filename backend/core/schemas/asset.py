@@ -67,6 +67,13 @@ class EffectData(BaseModel):
     pass
 
 
+class PrimaryImageVersion(BaseModel):
+    version: int
+    image_url: str
+    created_at: Optional[datetime] = None
+    generation_prompt: Optional[str] = None
+
+
 class Asset(BaseModel):
     """Core asset model stored in the Vault."""
     id: str = Field(..., description="UUID identifier")
@@ -76,6 +83,7 @@ class Asset(BaseModel):
     version: int = Field(default=1)
     status: AssetStatus = AssetStatus.DRAFT
     primary_image: Optional[str] = None
+    primary_image_versions: List[PrimaryImageVersion] = Field(default_factory=list)
     character_sheet_path: Optional[str] = None
     use_character_sheet_for_generation: bool = False
     thumbnail: Optional[str] = None
@@ -126,6 +134,8 @@ class AssetResponse(BaseModel):
     version: int
     status: AssetStatus
     primary_image: Optional[str] = None
+    primary_image_versions: List[PrimaryImageVersion] = Field(default_factory=list)
+    active_primary_version: Optional[int] = None
     character_sheet_path: Optional[str] = None
     use_character_sheet_for_generation: bool = False
     thumbnail: Optional[str] = None

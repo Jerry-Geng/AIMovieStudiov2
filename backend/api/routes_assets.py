@@ -5,9 +5,12 @@ All assets are stored in the Vault as JSON + media files.
 """
 
 import json
+import os
 import uuid
 import shutil
 import asyncio
+import tempfile
+from io import BytesIO
 from pathlib import Path
 from typing import List, Optional
 from datetime import datetime
@@ -16,6 +19,7 @@ from urllib.parse import unquote
 import httpx
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Query
 from fastapi.responses import JSONResponse, FileResponse
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
 from core.schemas.asset import (
@@ -26,6 +30,10 @@ from core.schemas.asset import (
 router = APIRouter()
 
 VAULT_DIR = Path(__file__).parent.parent / "assets"
+_PRIMARY_IMAGE_EXTENSIONS = {
+    "PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif", "BMP": ".bmp", "TIFF": ".tiff",
+}
+_MAX_PRIMARY_IMAGE_BYTES = 64 * 1024 * 1024
 
 
 def _project_dir(project_id: str) -> Path:
@@ -47,9 +55,22 @@ def _load_assets(project_id: str) -> List[dict]:
 
 
 def _save_assets(project_id: str, assets: List[dict]):
-    idx = _assets_index(project_id)
-    with open(idx, "w") as f:
-        json.dump(assets, f, indent=2, default=str)
+    idx = _assets_index(project_id).resolve()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=idx.parent, delete=False) as f:
+            temporary = Path(f.name)
+            json.dump(assets, f, indent=2, default=str)
+            f.flush()
+            os.fsync(f.fileno())
+        if idx.exists():
+            shutil.copymode(idx, temporary)
+        else:
+            temporary.chmod(0o644)
+        temporary.replace(idx)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _find_asset(project_id: str, asset_id: str) -> Optional[dict]:
@@ -59,7 +80,22 @@ def _find_asset(project_id: str, asset_id: str) -> Optional[dict]:
     return None
 
 
+def _primary_image_versions(asset: dict) -> list[dict]:
+    versions = list(asset.get("primary_image_versions") or [])
+    current = asset.get("primary_image")
+    # Existing assets keep their original URL and become the first known version.
+    if current and not any(item["image_url"] == current for item in versions):
+        versions.append({
+            "version": max((item["version"] for item in versions), default=0) + 1,
+            "image_url": current,
+            "created_at": asset.get("updated_at") or asset.get("created_at"),
+            "generation_prompt": asset.get("generation_prompt"),
+        })
+    return versions
+
+
 def _asset_to_response(a: dict) -> dict:
+    versions = _primary_image_versions(a)
     return {
         "id": a["id"],
         "project_id": a["project_id"],
@@ -68,6 +104,10 @@ def _asset_to_response(a: dict) -> dict:
         "version": a.get("version", 1),
         "status": a.get("status", "draft"),
         "primary_image": a.get("primary_image"),
+        "primary_image_versions": versions,
+        "active_primary_version": next(
+            (item["version"] for item in versions if item["image_url"] == a.get("primary_image")), None,
+        ),
         "character_sheet_path": a.get("character_sheet_path"),
         "use_character_sheet_for_generation": a.get("use_character_sheet_for_generation", False),
         "thumbnail": a.get("thumbnail"),
@@ -80,6 +120,76 @@ def _asset_to_response(a: dict) -> dict:
         "created_at": a.get("created_at"),
         "updated_at": a.get("updated_at"),
     }
+
+
+def _version_asset_folder(project_id: str, asset_id: str) -> Path:
+    for part in (project_id, asset_id):
+        if not part or part in {".", ".."} or "/" in part or "\\" in part or "\0" in part:
+            raise HTTPException(status_code=400, detail="Invalid asset location")
+    vault = VAULT_DIR.resolve()
+    project = (vault / project_id).resolve()
+    folder = (project / asset_id).resolve()
+    if project != vault / project_id or folder != project / asset_id:
+        raise HTTPException(status_code=400, detail="Invalid asset location")
+    return folder
+
+
+def _verified_image_extension(data: bytes) -> str:
+    if len(data) > _MAX_PRIMARY_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Primary reference image exceeds 64 MiB")
+    try:
+        with Image.open(BytesIO(data)) as image:
+            extension = _PRIMARY_IMAGE_EXTENSIONS.get(image.format)
+            image.verify()
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as e:
+        raise HTTPException(status_code=422, detail="Invalid primary reference image") from e
+    if not extension:
+        raise HTTPException(status_code=422, detail="Unsupported primary reference image format")
+    return extension
+
+
+def _activate_primary_version(asset: dict, version: dict) -> None:
+    image_url = version["image_url"]
+    asset.update(
+        primary_image=image_url,
+        thumbnail=image_url,
+        generation_prompt=version.get("generation_prompt"),
+        status=AssetStatus.READY.value,
+        updated_at=datetime.utcnow().isoformat(),
+    )
+
+
+def _publish_primary_version(
+    project_id: str, asset: dict, assets: list[dict], image_data: bytes, extension: str,
+    generation_prompt: Optional[str] = None,
+) -> dict:
+    versions = _primary_image_versions(asset)
+    version_number = max((item["version"] for item in versions), default=0) + 1
+    folder = _version_asset_folder(project_id, asset["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    filename = f"primary-v{version_number}-{uuid.uuid4().hex}{extension}"
+    path = folder / filename
+    version = {
+        "version": version_number,
+        "image_url": f"/assets/{project_id}/{asset['id']}/{filename}",
+        "created_at": datetime.utcnow().isoformat(),
+        "generation_prompt": generation_prompt,
+    }
+    # Reserve a new file, then publish its pointer and history together.
+    output = path.open("xb")
+    try:
+        with output:
+            output.write(image_data)
+            output.flush()
+            os.fsync(output.fileno())
+        asset["primary_image_versions"] = [*versions, version]
+        asset["folder_path"] = str(folder)
+        _activate_primary_version(asset, version)
+        _save_assets(project_id, assets)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return _asset_to_response(asset)
 
 
 # =============================================================================
@@ -398,11 +508,53 @@ async def update_asset(project_id: str, asset_id: str, updates: dict):
     assets = _load_assets(project_id)
     for a in assets:
         if a["id"] == asset_id:
+            managed = {"primary_image", "primary_image_versions", "active_primary_version"}
+            if managed.intersection(updates):
+                current = _asset_to_response(a)
+                if any(updates[key] != current[key] for key in managed.intersection(updates)):
+                    raise HTTPException(status_code=422, detail="Use the primary image version endpoints")
+            updates = {key: value for key, value in updates.items() if key not in managed}
             a.update(updates)
             a["updated_at"] = datetime.utcnow().isoformat()
             _save_assets(project_id, assets)
             return _asset_to_response(a)
     raise HTTPException(status_code=404, detail="Asset not found")
+
+
+@router.post("/{project_id}/{asset_id}/primary-image/versions")
+async def upload_primary_image_version(project_id: str, asset_id: str, file: UploadFile = File(...)):
+    _version_asset_folder(project_id, asset_id)
+    if not _find_asset(project_id, asset_id):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    data = await file.read(_MAX_PRIMARY_IMAGE_BYTES + 1)
+    extension = await asyncio.to_thread(_verified_image_extension, data)
+    assets = _load_assets(project_id)
+    asset = next((item for item in assets if item["id"] == asset_id), None)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return _publish_primary_version(project_id, asset, assets, data, extension)
+
+
+@router.post("/{project_id}/{asset_id}/primary-image/versions/{version_number}/activate")
+async def activate_primary_image_version(project_id: str, asset_id: str, version_number: int):
+    folder = _version_asset_folder(project_id, asset_id)
+    assets = _load_assets(project_id)
+    asset = next((item for item in assets if item["id"] == asset_id), None)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    versions = _primary_image_versions(asset)
+    version = next((item for item in versions if item["version"] == version_number), None)
+    if not version:
+        raise HTTPException(status_code=404, detail="Primary image version not found")
+    prefix = f"/assets/{project_id}/"
+    path = (folder.parent / unquote(version["image_url"].removeprefix(prefix))).resolve()
+    if not version["image_url"].startswith(prefix) or not path.is_relative_to(folder.parent) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Primary image file is missing from the project")
+    if asset.get("primary_image") != version["image_url"]:
+        asset["primary_image_versions"] = versions
+        _activate_primary_version(asset, version)
+        _save_assets(project_id, assets)
+    return _asset_to_response(asset)
 
 
 @router.delete("/{project_id}/{asset_id}")
@@ -474,142 +626,66 @@ class SaveGeneratedRequest(BaseModel):
 
 @router.post("/save-generated")
 async def save_generated_image(req: SaveGeneratedRequest):
-    """Download a generated image from a URL (ComfyUI or cloud) and save it to the Vault.
-
-    Creates a new asset or updates an existing one with the downloaded image
-    as primary_image and thumbnail.
-    """
+    """Save a generated image as a new primary image version."""
     asset_id = req.asset_id or str(uuid.uuid4())
-    asset_folder = _project_dir(req.project_id) / asset_id
-    asset_folder.mkdir(parents=True, exist_ok=True)
-
-    # Download the image
-    image_bytes = None
-    content_type = ""
+    _version_asset_folder(req.project_id, asset_id)
+    if req.asset_id and not _find_asset(req.project_id, asset_id):
+        raise HTTPException(status_code=404, detail="Asset not found")
 
     if req.image_url.startswith("/assets/"):
-        # Relative URL — read directly from Vault
-        local_path = VAULT_DIR / req.image_url[len("/assets/"):]
-        if not local_path.exists():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Image not found in Vault: {req.image_url}",
-            )
-        image_bytes = local_path.read_bytes()
-        # Guess content type from extension
-        ext = local_path.suffix.lower()
-        if ext == ".png":
-            content_type = "image/png"
-        elif ext == ".webp":
-            content_type = "image/webp"
-        elif ext in (".jpg", ".jpeg"):
-            content_type = "image/jpeg"
-        else:
-            content_type = "image/png"
+        local_path = (VAULT_DIR / unquote(req.image_url.split("?", 1)[0][len("/assets/"):])).resolve()
+        if not local_path.is_relative_to(VAULT_DIR.resolve()) or not local_path.is_file():
+            raise HTTPException(status_code=404, detail="Image not found in Vault")
+
+        def read_image():
+            with local_path.open("rb") as source:
+                return source.read(_MAX_PRIMARY_IMAGE_BYTES + 1)
+
+        image_data = await asyncio.to_thread(read_image)
     else:
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.get(req.image_url)
-                if resp.status_code != 200:
-                    raise HTTPException(
-                        status_code=502,
-                        detail=f"Failed to download image: HTTP {resp.status_code}",
-                    )
-                image_bytes = resp.content
-                content_type = resp.headers.get("content-type", "")
+                async with client.stream("GET", req.image_url) as response:
+                    if response.status_code != 200:
+                        raise HTTPException(
+                            status_code=502, detail=f"Failed to download image: HTTP {response.status_code}",
+                        )
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > _MAX_PRIMARY_IMAGE_BYTES:
+                            raise HTTPException(status_code=413, detail="Primary reference image exceeds 64 MiB")
+                        data.extend(chunk)
+                    image_data = bytes(data)
         except httpx.RequestError as e:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Failed to download image: {str(e)}",
-            )
+            raise HTTPException(status_code=502, detail="Failed to download image") from e
 
-    # Determine extension from content-type or URL
-    if "png" in content_type:
-        ext = ".png"
-    elif "webp" in content_type:
-        ext = ".webp"
-    elif "jpeg" in content_type or "jpg" in content_type:
-        ext = ".jpg"
-    else:
-        # Try to extract from URL
-        url_path = req.image_url.split("?")[0]
-        if "." in url_path.split("/")[-1]:
-            ext = "." + url_path.split("/")[-1].rsplit(".", 1)[-1]
-        else:
-            ext = ".png"
-
-    filename = f"primary{ext}"
-    filepath = asset_folder / filename
-    await asyncio.to_thread(filepath.write_bytes, image_bytes)
-
-    # Also save a copy of the prompt as metadata
-    if req.prompt:
-        meta_path = asset_folder / "generation_meta.json"
-        with open(meta_path, "w") as f:
-            json.dump({
-                "prompt": req.prompt,
-                "source_url": req.image_url,
-                "saved_at": datetime.utcnow().isoformat(),
-            }, f, indent=2)
-
-    image_url = f"/assets/{req.project_id}/{asset_id}/{filename}"
-    now = datetime.utcnow().isoformat()
-
+    extension = await asyncio.to_thread(_verified_image_extension, image_data)
+    # Reload after all I/O that yields, so another asset edit is not overwritten.
     assets = _load_assets(req.project_id)
-
     if req.asset_id:
-        # Update existing asset
-        found = False
-        for a in assets:
-            if a["id"] == asset_id:
-                a["primary_image"] = image_url
-                a["thumbnail"] = image_url
-                a["folder_path"] = str(asset_folder)
-                a["status"] = AssetStatus.READY.value
-                a["updated_at"] = now
-                if req.prompt:
-                    a["generation_prompt"] = req.prompt
-                if req.prompt and not a.get("description"):
-                    a["description"] = req.prompt
-                found = True
-                break
-        if not found:
+        asset = next((item for item in assets if item["id"] == asset_id), None)
+        if not asset:
             raise HTTPException(status_code=404, detail="Asset not found")
+        if req.prompt and not asset.get("description"):
+            asset["description"] = req.prompt
     else:
-        # Create new asset
         asset = {
             "id": asset_id,
             "project_id": req.project_id,
             "type": req.asset_type,
             "name": req.name,
             "version": 1,
-            "status": AssetStatus.READY.value,
-            "primary_image": image_url,
-            "thumbnail": image_url,
-            "folder_path": str(asset_folder),
             "tags": [],
             "description": req.description or req.prompt,
-            "generation_prompt": req.prompt,
             "character_data": None,
             "location_data": None,
-            "created_at": now,
-            "updated_at": now,
+            "created_at": datetime.utcnow().isoformat(),
         }
         assets.append(asset)
 
-    _save_assets(req.project_id, assets)
-
-    # Auto-analyze asset with VLM to generate a rich text description
-    # This runs in the background so the API response isn't delayed
-    asset = next((a for a in assets if a["id"] == asset_id), None)
-    if asset and asset.get("primary_image"):
-        asyncio.create_task(_auto_analyze_asset(req.project_id, asset_id, asset["primary_image"]))
-
-    # Return the asset
-    for a in assets:
-        if a["id"] == asset_id:
-            return _asset_to_response(a)
-    raise HTTPException(status_code=500, detail="Failed to save asset")
+    result = _publish_primary_version(req.project_id, asset, assets, image_data, extension, req.prompt)
+    asyncio.create_task(_auto_analyze_asset(req.project_id, asset_id, result["primary_image"]))
+    return result
 
 
 async def _auto_analyze_asset(project_id: str, asset_id: str, image_path: str):
@@ -640,10 +716,11 @@ async def _auto_analyze_asset(project_id: str, asset_id: str, image_path: str):
             if status_resp.status == "completed":
                 desc = (status_resp.metadata or {}).get("description", "")
                 if desc:
-                    print(f"[auto-analyze] got description for {asset_id}: {desc[:100]}...")
                     assets = _load_assets(project_id)
                     for a in assets:
                         if a["id"] == asset_id:
+                            if a.get("primary_image") != image_path:
+                                return
                             a["description"] = desc
                             a["updated_at"] = datetime.utcnow().isoformat()
                             _save_assets(project_id, assets)
