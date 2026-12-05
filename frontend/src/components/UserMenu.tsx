@@ -3,14 +3,14 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { LogOut, User as UserIcon, FolderOpen } from "lucide-react";
-import { useAuth, AUTH_ENABLED } from "@/lib/useAuth";
+import { useAuth } from "@/lib/useAuth";
 
 export function UserMenu() {
-  const { user, signOut } = useAuth();
+  const { user, authEnabled, signOut } = useAuth();
   const router = useRouter();
   const [open, setOpen] = useState(false);
 
-  if (!AUTH_ENABLED || !user) return null;
+  if (!authEnabled || !user) return null;
 
   return (
     <div className="relative">
@@ -43,7 +43,7 @@ export function UserMenu() {
             </button>
             <button
               onClick={() => {
-                signOut();
+                void signOut();
                 setOpen(false);
                 router.push("/");
               }}

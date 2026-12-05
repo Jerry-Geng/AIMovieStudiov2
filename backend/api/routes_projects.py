@@ -11,8 +11,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import List
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
+from core import auth
 
 router = APIRouter()
 
@@ -85,16 +87,20 @@ def _count_shots(project_dir: Path) -> int:
 # happens to be on the same machine as the backend.
 @router.get("", response_model=List[ProjectResponse], include_in_schema=False)
 @router.get("/", response_model=List[ProjectResponse])
-async def list_projects():
+async def list_projects(request: Request):
     """List all projects in the Vault."""
     projects = []
     if not VAULT_DIR.exists():
         return projects
 
+    current_user = getattr(request.state, "auth_user", None)
+    accessible_ids = auth.accessible_project_ids(current_user) if auth.auth_enabled() else None
     for entry in sorted(VAULT_DIR.iterdir()):
         if not entry.is_dir():
             continue
         if entry.name.startswith("__") or entry.name.startswith("."):
+            continue
+        if accessible_ids is not None and entry.name not in accessible_ids:
             continue
 
         meta = _read_project_meta(entry)
@@ -117,7 +123,7 @@ async def list_projects():
 # happens to be on the same machine as the backend.
 @router.post("", response_model=ProjectResponse, include_in_schema=False)
 @router.post("/", response_model=ProjectResponse)
-async def create_project(body: ProjectCreate):
+async def create_project(body: ProjectCreate, request: Request):
     """Create a new project directory in the Vault."""
     project_id = _slugify(body.name)
 
@@ -134,6 +140,9 @@ async def create_project(body: ProjectCreate):
         "created_at": datetime.utcnow().isoformat(),
     }
     _write_project_meta(project_dir, meta)
+    if auth.auth_enabled():
+        current_user = getattr(request.state, "auth_user", None)
+        auth.ensure_project_owner(project_id, current_user.get("id") if current_user else None)
 
     return ProjectResponse(
         id=project_id,

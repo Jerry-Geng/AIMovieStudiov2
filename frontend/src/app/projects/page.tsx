@@ -50,8 +50,9 @@ export default function ProjectsPage() {
   };
 
   useEffect(() => {
+    if (authLoading || !user) return;
     loadProjects();
-  }, []);
+  }, [authLoading, user]);
 
   const handleCreate = async () => {
     if (!newName.trim()) {

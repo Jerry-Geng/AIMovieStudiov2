@@ -1,8 +1,16 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  bootstrapAuth,
+  getAuthMe,
+  getAuthStatus,
+  loginAuth,
+  logoutAuth,
+  type AuthUser,
+} from "@/lib/api";
 
-export const AUTH_ENABLED = false;
+const TOKEN_KEY = "aims2_auth_token";
 
 const DISABLED_USER: User = {
   id: "local",
@@ -16,157 +24,163 @@ export interface User {
   username: string;
   email: string;
   createdAt: string;
+  role?: string;
 }
 
-interface StoredUser extends User {
-  passwordHash: string;
+interface AuthResult {
+  success: boolean;
+  error?: string;
 }
 
-const STORAGE_KEY = "aims2_users";
-const SESSION_KEY = "aims2_session";
-
-function hashPassword(password: string): string {
-  let hash = 0;
-  for (let i = 0; i < password.length; i++) {
-    const char = password.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash |= 0;
-  }
-  return hash.toString(36);
+interface AuthContextValue {
+  user: User | null;
+  loading: boolean;
+  authEnabled: boolean;
+  bootstrapRequired: boolean;
+  signUp: (username: string, email: string, password: string) => Promise<AuthResult>;
+  signIn: (identifier: string, password: string) => Promise<AuthResult>;
+  signOut: () => Promise<void>;
 }
 
-function getStoredUsers(): StoredUser[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+function toUser(user: AuthUser): User {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email || "",
+    createdAt: user.created_at,
+    role: user.role,
+  };
 }
 
-function saveStoredUsers(users: StoredUser[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(users));
+function installAuthFetchInterceptor() {
+  if (typeof window === "undefined") return () => {};
+  const current = window.fetch as typeof window.fetch & { __aims2AuthWrapped?: boolean };
+  if (current.__aims2AuthWrapped) return () => {};
+  const original = current.bind(window);
+  const wrapped = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    if (token && (url.startsWith("/api") || url.startsWith("/assets"))) {
+      const headers = new Headers(input instanceof Request ? input.headers : undefined);
+      new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+      if (!headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+      return original(input, { ...init, headers });
+    }
+    return original(input, init);
+  }) as typeof window.fetch & { __aims2AuthWrapped?: boolean };
+  wrapped.__aims2AuthWrapped = true;
+  window.fetch = wrapped;
+  return () => {
+    if (window.fetch === wrapped) window.fetch = original;
+  };
 }
 
-function getStoredSession(): User | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveStoredSession(user: User | null) {
-  if (user) {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(user));
-  } else {
-    localStorage.removeItem(SESSION_KEY);
-  }
-}
-
-export function useAuth() {
+export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authEnabled, setAuthEnabled] = useState(false);
+  const [bootstrapRequired, setBootstrapRequired] = useState(false);
+
+  useEffect(() => installAuthFetchInterceptor(), []);
 
   useEffect(() => {
-    if (!AUTH_ENABLED) {
-      setUser(DISABLED_USER);
-      setLoading(false);
-      return;
+    let active = true;
+    (async () => {
+      try {
+        const status = await getAuthStatus();
+        if (!active) return;
+        setAuthEnabled(status.enabled);
+        setBootstrapRequired(status.bootstrap_required);
+        if (!status.enabled) {
+          setUser(DISABLED_USER);
+          return;
+        }
+        if (status.bootstrap_required) {
+          setUser(null);
+          return;
+        }
+        try {
+          const session = await getAuthMe();
+          if (active) setUser(toUser(session.user));
+        } catch {
+          if (active) {
+            window.localStorage.removeItem(TOKEN_KEY);
+            setUser(null);
+          }
+        }
+      } catch {
+        // A local backend without auth remains usable if the status endpoint
+        // is temporarily unavailable during frontend startup.
+        if (active) {
+          setAuthEnabled(false);
+          setUser(DISABLED_USER);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const signUp = useCallback(async (username: string, email: string, password: string): Promise<AuthResult> => {
+    if (!authEnabled) return { success: true };
+    try {
+      const session = await bootstrapAuth(username, password, email);
+      window.localStorage.setItem(TOKEN_KEY, session.token);
+      setUser(toUser(session.user));
+      setBootstrapRequired(false);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : "Sign up failed" };
     }
-    setUser(getStoredSession());
-    setLoading(false);
-  }, []);
+  }, [authEnabled]);
 
-  const signUp = useCallback(
-    (username: string, email: string, password: string): { success: boolean; error?: string } => {
-      if (!AUTH_ENABLED) return { success: true };
-      const trimmedUsername = username.trim();
-      const trimmedEmail = email.trim().toLowerCase();
-
-      if (trimmedUsername.length < 3) {
-        return { success: false, error: "Username must be at least 3 characters" };
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-        return { success: false, error: "Please enter a valid email address" };
-      }
-      if (password.length < 6) {
-        return { success: false, error: "Password must be at least 6 characters" };
-      }
-
-      const users = getStoredUsers();
-      if (users.some((u) => u.username.toLowerCase() === trimmedUsername.toLowerCase())) {
-        return { success: false, error: "Username already taken" };
-      }
-      if (users.some((u) => u.email === trimmedEmail)) {
-        return { success: false, error: "Email already registered" };
-      }
-
-      const newUser: StoredUser = {
-        id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        username: trimmedUsername,
-        email: trimmedEmail,
-        createdAt: new Date().toISOString(),
-        passwordHash: hashPassword(password),
-      };
-
-      users.push(newUser);
-      saveStoredUsers(users);
-
-      const sessionUser: User = {
-        id: newUser.id,
-        username: newUser.username,
-        email: newUser.email,
-        createdAt: newUser.createdAt,
-      };
-      saveStoredSession(sessionUser);
-      setUser(sessionUser);
+  const signIn = useCallback(async (identifier: string, password: string): Promise<AuthResult> => {
+    if (!authEnabled) return { success: true };
+    try {
+      const session = await loginAuth(identifier, password);
+      window.localStorage.setItem(TOKEN_KEY, session.token);
+      setUser(toUser(session.user));
       return { success: true };
-    },
-    []
-  );
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : "Sign in failed" };
+    }
+  }, [authEnabled]);
 
-  const signIn = useCallback(
-    (identifier: string, password: string): { success: boolean; error?: string } => {
-      if (!AUTH_ENABLED) return { success: true };
-      const trimmed = identifier.trim().toLowerCase();
-      if (!trimmed || !password) {
-        return { success: false, error: "Please enter your credentials" };
+  const signOut = useCallback(async () => {
+    window.localStorage.removeItem(TOKEN_KEY);
+    if (authEnabled) {
+      try {
+        await logoutAuth();
+      } catch {
+        // The local session is already removed; a stopped backend should not
+        // prevent the user from leaving the browser session.
       }
+      setUser(null);
+    } else {
+      setUser(DISABLED_USER);
+    }
+  }, [authEnabled]);
 
-      const users = getStoredUsers();
-      const found = users.find(
-        (u) => u.username.toLowerCase() === trimmed || u.email === trimmed
-      );
+  const value = useMemo(() => ({
+    user,
+    loading,
+    authEnabled,
+    bootstrapRequired,
+    signUp,
+    signIn,
+    signOut,
+  }), [user, loading, authEnabled, bootstrapRequired, signUp, signIn, signOut]);
 
-      if (!found) {
-        return { success: false, error: "Account not found. Please sign up first." };
-      }
-      if (found.passwordHash !== hashPassword(password)) {
-        return { success: false, error: "Incorrect password" };
-      }
+  return createElement(AuthContext.Provider, { value }, children);
+}
 
-      const sessionUser: User = {
-        id: found.id,
-        username: found.username,
-        email: found.email,
-        createdAt: found.createdAt,
-      };
-      saveStoredSession(sessionUser);
-      setUser(sessionUser);
-      return { success: true };
-    },
-    []
-  );
-
-  const signOut = useCallback(() => {
-    if (!AUTH_ENABLED) return;
-    saveStoredSession(null);
-    setUser(null);
-  }, []);
-
-  return { user, loading, signUp, signIn, signOut };
+export function useAuth(): AuthContextValue {
+  const context = useContext(AuthContext);
+  if (!context) throw new Error("useAuth must be used inside AuthProvider");
+  return context;
 }

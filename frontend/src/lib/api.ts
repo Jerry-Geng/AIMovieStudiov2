@@ -4882,3 +4882,107 @@ export async function controlProductionNodeRun(
   }
   return response.json();
 }
+
+// ---------------------------------------------------------------------------
+// Local workstation authentication and project membership
+// ---------------------------------------------------------------------------
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  created_at: string;
+  disabled?: boolean;
+  role?: string;
+}
+
+export interface AuthStatus {
+  enabled: boolean;
+  bootstrap_required: boolean;
+  token_ttl_seconds: number;
+}
+
+export interface AuthSession {
+  token: string;
+  expires_at: string;
+  user: AuthUser;
+}
+
+export interface ProjectMember extends AuthUser {
+  role: "owner" | "editor" | "generator" | "reviewer" | "viewer";
+}
+
+async function authJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, credentials: "include" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Authentication request failed (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export function getAuthStatus(): Promise<AuthStatus> {
+  return authJson<AuthStatus>(`${API_BASE}/auth/status`, { cache: "no-store" });
+}
+
+export function bootstrapAuth(username: string, password: string, email = ""): Promise<AuthSession> {
+  return authJson<AuthSession>(`${API_BASE}/auth/bootstrap`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password, email }),
+  });
+}
+
+export function loginAuth(identifier: string, password: string): Promise<AuthSession> {
+  return authJson<AuthSession>(`${API_BASE}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identifier, password }),
+  });
+}
+
+export function logoutAuth(): Promise<{ status: string }> {
+  return authJson<{ status: string }>(`${API_BASE}/auth/logout`, { method: "POST" });
+}
+
+export function getAuthMe(): Promise<{ user: AuthUser }> {
+  return authJson<{ user: AuthUser }>(`${API_BASE}/auth/me`, { cache: "no-store" });
+}
+
+export function listAuthUsers(): Promise<{ users: AuthUser[] }> {
+  return authJson<{ users: AuthUser[] }>(`${API_BASE}/auth/users`, { cache: "no-store" });
+}
+
+export function createAuthUser(username: string, password: string, email = ""): Promise<{ user: AuthUser }> {
+  return authJson<{ user: AuthUser }>(`${API_BASE}/auth/users`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password, email }),
+  });
+}
+
+export function listProjectMembers(projectId: string): Promise<{ project_id: string; members: ProjectMember[]; roles: string[] }> {
+  return authJson(`${API_BASE}/projects/${encodeURIComponent(projectId)}/members`, { cache: "no-store" });
+}
+
+export function addProjectMember(projectId: string, username: string, role: ProjectMember["role"]) {
+  return authJson<{ project_id: string; member: ProjectMember }>(`${API_BASE}/projects/${encodeURIComponent(projectId)}/members`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, role }),
+  });
+}
+
+export function updateProjectMember(projectId: string, userId: string, role: ProjectMember["role"]) {
+  return authJson<{ project_id: string; member: ProjectMember }>(`${API_BASE}/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role }),
+  });
+}
+
+export function removeProjectMember(projectId: string, userId: string) {
+  return authJson<{ project_id: string; user_id: string; status: string }>(`${API_BASE}/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+  });
+}

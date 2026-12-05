@@ -24,27 +24,29 @@ export function AuthModal({ mode: initialMode, onClose, onSuccess }: AuthModalPr
     setError(null);
   }, [mode]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
 
-    if (mode === "signup") {
-      const result = signUp(username, email, password);
-      setSubmitting(false);
-      if (result.success) {
-        onSuccess();
+    try {
+      if (mode === "signup") {
+        const result = await signUp(username, email, password);
+        if (result.success) {
+          onSuccess();
+        } else {
+          setError(result.error || "Sign up failed");
+        }
       } else {
-        setError(result.error || "Sign up failed");
+        const result = await signIn(identifier, password);
+        if (result.success) {
+          onSuccess();
+        } else {
+          setError(result.error || "Sign in failed");
+        }
       }
-    } else {
-      const result = signIn(identifier, password);
+    } finally {
       setSubmitting(false);
-      if (result.success) {
-        onSuccess();
-      } else {
-        setError(result.error || "Sign in failed");
-      }
     }
   };
 
@@ -150,7 +152,7 @@ export function AuthModal({ mode: initialMode, onClose, onSuccess }: AuthModalPr
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full bg-studio-bg border border-studio-border rounded-lg pl-10 pr-3 py-2.5 text-sm text-white placeholder-studio-muted/50 focus:border-studio-accent/50 focus:outline-none transition-colors"
-                placeholder={mode === "signup" ? "At least 6 characters" : "Enter your password"}
+                placeholder={mode === "signup" ? "At least 8 characters" : "Enter your password"}
                 autoComplete={mode === "signup" ? "new-password" : "current-password"}
                 required
               />
