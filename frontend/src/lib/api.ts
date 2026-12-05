@@ -2324,6 +2324,159 @@ export async function generateTargetedShotEdit(req: TargetedEditRequest): Promis
   return resp.json();
 }
 
+export type FrameCleanupKind = "subtitle" | "watermark" | "object" | "blemish" | "custom";
+
+export interface FrameCleanupRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FrameCleanupRequestInput {
+  kind: FrameCleanupKind;
+  instruction?: string;
+  auto_detect: boolean;
+  region?: FrameCleanupRegion;
+  model_id: string;
+  source_frame_path?: string;
+  source_frame_version?: number;
+  negative_prompt?: string;
+  width?: number;
+  height?: number;
+  seed?: number;
+  denoise?: number;
+  extra_params?: Record<string, any>;
+}
+
+export interface FrameCleanupRecord {
+  id: string;
+  project_id: string;
+  shot_id: string;
+  kind: FrameCleanupKind;
+  instruction: string;
+  auto_detect: boolean;
+  region?: FrameCleanupRegion | null;
+  model_id: string;
+  source_frame_path: string;
+  source_frame_version: number;
+  negative_prompt?: string | null;
+  width: number;
+  height: number;
+  seed?: number | null;
+  denoise?: number | null;
+  extra_params?: Record<string, any>;
+  compiled_prompt: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  job_id?: string | null;
+  output_paths?: string[];
+  preview_path?: string | null;
+  error?: string | null;
+  completed_at?: string | null;
+  accepted_at?: string | null;
+  accepted_frame_version?: number | null;
+  previous_frame_path?: string | null;
+  previous_frame_version?: number | null;
+  rejected_at?: string | null;
+  rolled_back_at?: string | null;
+  replace_timeline?: boolean;
+  timeline_clip_ids?: string[];
+  rollback_timeline_clip_ids?: string[];
+}
+
+export interface FrameCleanupListResponse {
+  project_id: string;
+  shot_id: string;
+  requests: FrameCleanupRecord[];
+}
+
+export interface FrameCleanupResponse {
+  request: FrameCleanupRecord;
+  generation?: GenerationResponse | null;
+  timeline?: { updated_clip_ids: string[]; changes?: Record<string, any> };
+}
+
+export async function createFrameCleanupRequest(
+  projectId: string,
+  shotId: string,
+  request: FrameCleanupRequestInput,
+): Promise<FrameCleanupResponse> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to submit frame cleanup");
+  }
+  return resp.json();
+}
+
+export async function listFrameCleanupRequests(projectId: string, shotId: string): Promise<FrameCleanupListResponse> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests`);
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to load frame cleanup requests");
+  }
+  return resp.json();
+}
+
+export async function pollFrameCleanupRequest(projectId: string, shotId: string, requestId: string): Promise<FrameCleanupResponse> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests/${encodeURIComponent(requestId)}`);
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to poll frame cleanup");
+  }
+  return resp.json();
+}
+
+export async function registerFrameCleanupPreview(projectId: string, shotId: string, requestId: string, previewPath: string): Promise<FrameCleanupRecord> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests/${encodeURIComponent(requestId)}/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preview_path: previewPath }),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to register cleanup preview");
+  }
+  return resp.json();
+}
+
+export async function acceptFrameCleanupRequest(projectId: string, shotId: string, requestId: string, replaceTimeline = true): Promise<FrameCleanupResponse> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests/${encodeURIComponent(requestId)}/accept`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ replace_timeline: replaceTimeline }),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to accept frame cleanup");
+  }
+  return resp.json();
+}
+
+export async function rejectFrameCleanupRequest(projectId: string, shotId: string, requestId: string): Promise<FrameCleanupRecord> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests/${encodeURIComponent(requestId)}/reject`, { method: "POST" });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to reject frame cleanup");
+  }
+  return resp.json();
+}
+
+export async function rollbackFrameCleanupRequest(projectId: string, shotId: string, requestId: string): Promise<FrameCleanupResponse> {
+  const resp = await fetch(`${API_BASE}/frame-cleanup/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/cleanup-requests/${encodeURIComponent(requestId)}/rollback`, { method: "POST" });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to roll back frame cleanup");
+  }
+  return resp.json();
+}
+
 export async function checkShotFrameStatus(jobId: string, modelId: string): Promise<GenerationResponse> {
   const resp = await fetch(`${API_BASE}/shots/status/${jobId}?model_id=${modelId}`);
   if (!resp.ok) throw new Error(`Shot frame status check failed (HTTP ${resp.status})`);

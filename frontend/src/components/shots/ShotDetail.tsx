@@ -26,6 +26,7 @@ import { TargetedEditPanel } from "./TargetedEditPanel";
 import { RetakePanel } from "./RetakePanel";
 import { VideoReviewPanel } from "./VideoReviewPanel";
 import { VideoEditPanel } from "./VideoEditPanel";
+import { FrameCleanupPanel } from "./FrameCleanupPanel";
 import { ReferencePackagePanel } from "./ReferencePackagePanel";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 
@@ -491,6 +492,9 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
           {/* Targeted subject / region edit */}
           {shot.frame_image_path && (
             <TargetedEditPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
+          )}
+          {shot.frame_image_path && (
+            <FrameCleanupPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
           )}
 
           {/* Last frame continuity */}
