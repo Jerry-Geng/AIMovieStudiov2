@@ -11,6 +11,7 @@ import asyncio
 from copy import deepcopy
 import json
 import os
+import re
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -35,6 +36,9 @@ DirectorCardStatus = Literal["proposed", "accepted", "rejected", "superseded"]
 CreativeBlockKind = Literal["theme", "characters", "world", "scene_outline", "screenplay"]
 CreativeBlockStatus = Literal["proposed", "accepted", "rejected"]
 ScreenplayPlanStatus = Literal["draft", "applied"]
+AssetEntityKind = Literal["character", "location", "prop", "wardrobe", "style"]
+AssetMatchType = Literal["exact", "candidate", "new"]
+AssetDecision = Literal["pending", "accepted", "rejected"]
 
 
 class DirectorContext(BaseModel):
@@ -73,6 +77,7 @@ class DirectorSession(BaseModel):
     cards: List[DirectorCard] = Field(default_factory=list, max_length=500)
     creative_plans: List["CreativePlan"] = Field(default_factory=list, max_length=50)
     screenplay_plans: List["ScreenplayPlan"] = Field(default_factory=list, max_length=50)
+    asset_plans: List["AssetPlan"] = Field(default_factory=list, max_length=50)
     created_at: str = ""
     updated_at: str = ""
 
@@ -199,6 +204,38 @@ class ScreenplayPlan(BaseModel):
     updated_at: str = ""
 
 
+class AssetMatchCandidate(BaseModel):
+    asset_id: str = Field(min_length=1, max_length=128)
+    asset_type: str = Field(min_length=1, max_length=64)
+    asset_name: str = Field(min_length=1, max_length=256)
+    score: float = Field(ge=0.0, le=1.0)
+    reason: str = Field(min_length=1, max_length=2_000)
+    conflicts: List[str] = Field(default_factory=list, max_length=32)
+
+
+class AssetPlanItem(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    kind: AssetEntityKind
+    name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=20_000)
+    source_refs: List[str] = Field(default_factory=list, max_length=256)
+    match_type: AssetMatchType
+    candidates: List[AssetMatchCandidate] = Field(default_factory=list, max_length=10)
+    proposed_asset: Dict[str, Any] = Field(default_factory=dict)
+    reasons: List[str] = Field(default_factory=list, max_length=32)
+    conflicts: List[str] = Field(default_factory=list, max_length=32)
+    needs_confirmation: bool = True
+    decision: AssetDecision = "pending"
+
+
+class AssetPlan(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    screenplay_plan_id: str = Field(min_length=1, max_length=128)
+    items: List[AssetPlanItem] = Field(default_factory=list, max_length=1_000)
+    created_at: str = ""
+    updated_at: str = ""
+
+
 class ScreenplayPlanUpdateRequest(BaseModel):
     scenes: List[ScreenplayScenePlan] = Field(max_length=100)
 
@@ -298,6 +335,13 @@ def _find_screenplay_plan(session: DirectorSession, plan_id: str) -> ScreenplayP
     plan = next((item for item in session.screenplay_plans if item.id == plan_id), None)
     if plan is None:
         raise HTTPException(status_code=404, detail="Screenplay plan not found")
+    return plan
+
+
+def _find_asset_plan(session: DirectorSession, plan_id: str) -> AssetPlan:
+    plan = next((item for item in session.asset_plans if item.id == plan_id), None)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Asset plan not found")
     return plan
 
 
@@ -503,6 +547,206 @@ def _screenplay_to_plan(creative_plan: CreativePlan) -> ScreenplayPlan:
         id=f"screenplay-plan-{uuid.uuid4().hex}",
         creative_plan_id=creative_plan.id,
         scenes=scenes,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _asset_name_key(value: Any) -> str:
+    normalized = re.sub(r"[^\w\u4e00-\u9fff]+", " ", _text(value).casefold())
+    return " ".join(normalized.split())
+
+
+def _is_placeholder(value: Any) -> bool:
+    return _asset_name_key(value) in {"", "待定", "未知", "unknown", "tbd", "n a"}
+
+
+def _asset_kind_types(kind: str) -> set[str]:
+    return {
+        "character": {"character"},
+        "location": {"location"},
+        "prop": {"prop", "vehicle"},
+        "wardrobe": {"character", "prop", "style"},
+        "style": {"style", "effect"},
+    }.get(kind, set())
+
+
+def _asset_plan_mentions(
+    creative_plan: CreativePlan,
+    screenplay_plan: ScreenplayPlan,
+    assets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    by_id = {asset.get("id"): asset for asset in assets if asset.get("id")}
+    mentions: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def add(kind: str, name: Any, description: Any, source_ref: str, explicit_asset_id: str | None = None) -> None:
+        normalized_name = _text(name)
+        if _is_placeholder(normalized_name):
+            if explicit_asset_id and explicit_asset_id in by_id:
+                normalized_name = _text(by_id[explicit_asset_id].get("name"))
+            if _is_placeholder(normalized_name):
+                return
+        key = (kind, _asset_name_key(normalized_name))
+        item = mentions.setdefault(key, {
+            "kind": kind,
+            "name": normalized_name,
+            "description": _text(description),
+            "source_refs": [],
+            "explicit_asset_ids": [],
+        })
+        if source_ref and source_ref not in item["source_refs"]:
+            item["source_refs"].append(source_ref)
+        if explicit_asset_id and explicit_asset_id not in item["explicit_asset_ids"]:
+            item["explicit_asset_ids"].append(explicit_asset_id)
+        if not item["description"] and _text(description):
+            item["description"] = _text(description)
+
+    characters_block = next((block for block in creative_plan.blocks if block.kind == "characters"), None)
+    if characters_block and isinstance(characters_block.content, list):
+        for character in characters_block.content:
+            if not isinstance(character, dict):
+                continue
+            name = character.get("name") or character.get("character")
+            add("character", name, character.get("description") or character.get("traits"), f"creative:{characters_block.id}", character.get("asset_id"))
+            wardrobe = character.get("wardrobe") or character.get("costume") or character.get("clothing")
+            if isinstance(wardrobe, list):
+                for item in wardrobe:
+                    add("wardrobe", item.get("name") if isinstance(item, dict) else item, item.get("description") if isinstance(item, dict) else "", f"creative:{characters_block.id}")
+            else:
+                add("wardrobe", wardrobe, f"{_text(name)} 的服装", f"creative:{characters_block.id}")
+
+    world_block = next((block for block in creative_plan.blocks if block.kind == "world"), None)
+    if world_block and isinstance(world_block.content, dict):
+        world = world_block.content
+        add("location", world.get("setting"), world.get("setting_description"), f"creative:{world_block.id}")
+        for field, kind in (("locations", "location"), ("props", "prop"), ("wardrobe", "wardrobe"), ("costumes", "wardrobe"), ("styles", "style")):
+            values = world.get(field)
+            if not isinstance(values, list):
+                values = [values] if values is not None else []
+            for value in values:
+                add(kind, value.get("name") if isinstance(value, dict) else value, value.get("description") if isinstance(value, dict) else "", f"creative:{world_block.id}")
+        add("style", world.get("visual_style") or world.get("style"), "世界观视觉风格", f"creative:{world_block.id}")
+
+    for scene in screenplay_plan.scenes:
+        scene_ref = f"screenplay:{screenplay_plan.id}:scene:{scene.id}"
+        add("location", scene.screenplay_location or scene.name, scene.description, scene_ref)
+        for shot in scene.shots:
+            shot_ref = f"{scene_ref}:shot:{shot.id}"
+            for line in shot.dialogue_blocks:
+                if isinstance(line, dict):
+                    add("character", line.get("character"), "对白角色", shot_ref)
+            for asset_id in shot.character_asset_ids:
+                asset = by_id.get(asset_id)
+                add("character", asset.get("name") if asset else asset_id, asset.get("description") if asset else "镜头计划显式引用", shot_ref, asset_id)
+            for asset_id in shot.prop_asset_ids:
+                asset = by_id.get(asset_id)
+                add("prop", asset.get("name") if asset else asset_id, asset.get("description") if asset else "镜头计划显式引用", shot_ref, asset_id)
+    return list(mentions.values())
+
+
+def _build_asset_plan(
+    creative_plan: CreativePlan,
+    screenplay_plan: ScreenplayPlan,
+    assets: list[dict[str, Any]],
+) -> AssetPlan:
+    items: list[AssetPlanItem] = []
+    for mention in _asset_plan_mentions(creative_plan, screenplay_plan, assets):
+        kind = mention["kind"]
+        name = mention["name"]
+        name_key = _asset_name_key(name)
+        compatible_types = _asset_kind_types(kind)
+        exact = [
+            asset for asset in assets
+            if asset.get("type") in compatible_types and _asset_name_key(asset.get("name")) == name_key
+        ]
+        candidates_with_score: list[tuple[float, dict[str, Any], str]] = []
+        name_tokens = set(name_key.split())
+        for asset in assets:
+            if asset.get("type") not in compatible_types:
+                continue
+            candidate_key = _asset_name_key(asset.get("name"))
+            if not candidate_key:
+                continue
+            if candidate_key == name_key:
+                score = 1.0
+                reason = "名称完全一致且资产类型兼容"
+            else:
+                candidate_tokens = set(candidate_key.split())
+                overlap = len(name_tokens & candidate_tokens) / max(len(name_tokens | candidate_tokens), 1)
+                containment = 0.7 if name_key in candidate_key or candidate_key in name_key else 0.0
+                score = max(overlap, containment)
+                reason = "名称存在部分重合，建议人工确认"
+            if score >= 0.35:
+                candidates_with_score.append((score, asset, reason))
+        candidates_with_score.sort(key=lambda item: (-item[0], _text(item[1].get("name"))))
+        candidates = candidates_with_score[:10]
+        conflicts: list[str] = []
+        reasons: list[str] = []
+        same_name_other_types = sorted({
+            _text(asset.get("type")) for asset in assets
+            if _asset_name_key(asset.get("name")) == name_key and asset.get("type") not in compatible_types
+        })
+        if same_name_other_types:
+            conflicts.append(f"存在同名但类型不兼容的资产卡：{', '.join(same_name_other_types)}")
+        if len(exact) > 1:
+            conflicts.append(f"存在 {len(exact)} 张同名资产卡，需要人工选择")
+        if len(candidates) > 1 and not exact:
+            conflicts.append("存在多个相似候选，自动匹配可能不稳定")
+        candidate_models: list[AssetMatchCandidate] = []
+        for score, asset, reason in candidates:
+            candidate_conflicts = []
+            if not asset.get("primary_image"):
+                candidate_conflicts.append("资产卡尚未有主图")
+            candidate_models.append(AssetMatchCandidate(
+                asset_id=_text(asset.get("id")),
+                asset_type=_text(asset.get("type")),
+                asset_name=_text(asset.get("name")),
+                score=round(score, 3),
+                reason=reason,
+                conflicts=candidate_conflicts,
+            ))
+        explicit_ids = set(mention["explicit_asset_ids"])
+        explicit_candidates = [item for item in candidate_models if item.asset_id in explicit_ids]
+        if explicit_candidates:
+            match_type: AssetMatchType = "exact"
+            reasons.append("镜头计划显式引用了这张资产卡")
+        elif len(exact) == 1:
+            match_type = "exact"
+            reasons.append("找到唯一同名且类型兼容的资产卡")
+        elif candidates:
+            match_type = "candidate"
+            reasons.append("找到相似资产卡候选")
+        else:
+            match_type = "new"
+            reasons.append("未找到可复用的兼容资产卡，将作为新建草稿")
+        if not (asset_plan_image := any(asset.get("primary_image") for asset in assets if _asset_name_key(asset.get("name")) == name_key)):
+            if match_type == "exact":
+                conflicts.append("匹配资产卡没有可用主图，生成前需要补齐")
+        proposed_type = {"wardrobe": "prop"}.get(kind, kind)
+        items.append(AssetPlanItem(
+            id=f"asset-plan-item-{uuid.uuid4().hex}",
+            kind=kind,
+            name=name,
+            description=mention["description"],
+            source_refs=mention["source_refs"],
+            match_type=match_type,
+            candidates=candidate_models,
+            proposed_asset={
+                "type": proposed_type,
+                "name": name,
+                "description": mention["description"],
+                "tags": ["director-draft", kind],
+                "safe_to_create": False,
+            },
+            reasons=reasons,
+            conflicts=conflicts,
+            needs_confirmation=match_type != "exact" or bool(conflicts),
+        ))
+    now = _utc_now()
+    return AssetPlan(
+        id=f"asset-plan-{uuid.uuid4().hex}",
+        screenplay_plan_id=screenplay_plan.id,
+        items=items,
         created_at=now,
         updated_at=now,
     )
@@ -851,6 +1095,30 @@ async def create_screenplay_plan(project_id: str, session_id: str, creative_plan
         screenplay_plan = _screenplay_to_plan(creative_plan)
         session.screenplay_plans.append(screenplay_plan)
         session.updated_at = screenplay_plan.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/screenplay-plans/{screenplay_plan_id}/asset-plans",
+    response_model=DirectorSession,
+    status_code=201,
+)
+async def create_asset_plan(project_id: str, session_id: str, screenplay_plan_id: str):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        screenplay_plan = _find_screenplay_plan(session, screenplay_plan_id)
+        if len(session.asset_plans) >= 50:
+            raise HTTPException(status_code=409, detail="Asset plan limit reached")
+        creative_plan = _find_creative_plan(session, screenplay_plan.creative_plan_id)
+        asset_plan = _build_asset_plan(
+            creative_plan,
+            screenplay_plan,
+            _load_project_list(project_id, "assets.json"),
+        )
+        session.asset_plans.append(asset_plan)
+        session.updated_at = asset_plan.updated_at
         _save_sessions(project_id, sessions)
         return session
 

@@ -214,6 +214,77 @@ class DirectorSessionTest(unittest.TestCase):
         )
         self.assertEqual(edited_after_apply.status_code, 409)
 
+    def test_asset_plan_exposes_exact_candidates_new_drafts_and_conflicts_without_mutation(self):
+        assets = [
+            {"id": "character-ada-1", "type": "character", "name": "Ada", "primary_image": "/assets/demo/ada-1.png"},
+            {"id": "character-ada-2", "type": "character", "name": "Ada", "primary_image": "/assets/demo/ada-2.png"},
+            {"id": "location-station", "type": "location", "name": "车站大厅", "primary_image": "/assets/demo/station.png"},
+            {"id": "prop-radio", "type": "prop", "name": "旧收音机", "primary_image": None},
+        ]
+        assets_path = self.project_dir / "assets.json"
+        assets_path.write_text(json.dumps(assets, ensure_ascii=False, indent=2), encoding="utf-8")
+        original_assets = assets_path.read_text(encoding="utf-8")
+
+        session_id = self.client.post("/director/demo/sessions", json={}).json()["id"]
+        creative = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans",
+            json={"idea": "收音机收到来自未来的求救信号"},
+        ).json()
+        creative_plan = creative["creative_plans"][0]
+        session_file = self.project_dir / "director_sessions.json"
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        blocks = next(item for item in session_data[0]["creative_plans"] if item["id"] == creative_plan["id"])["blocks"]
+        next(block for block in blocks if block["kind"] == "characters")["content"] = [{"name": "Ada", "wardrobe": "红色外套"}]
+        next(block for block in blocks if block["kind"] == "world")["content"] = {
+            "setting": "车站大厅",
+            "visual_style": "胶片写实",
+            "props": ["旧收音机"],
+        }
+        next(block for block in blocks if block["kind"] == "screenplay")["content"] = {
+            "scenes": [{
+                "scene_number": 1,
+                "heading": "INT. 车站大厅 - NIGHT",
+                "location": "车站大厅",
+                "shots": [{
+                    "name": "收音机特写",
+                    "shot_type": "close_up",
+                    "description": "Ada 转动旧收音机旋钮。",
+                    "dialogue_blocks": [{"character": "Ada", "text": "你能听见我吗？"}],
+                }],
+            }],
+        }
+        session_file.write_text(json.dumps(session_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        screenplay = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{creative_plan['id']}/screenplay-plans",
+        )
+        self.assertEqual(screenplay.status_code, 201, screenplay.text)
+        screenplay_plan = screenplay.json()["screenplay_plans"][0]
+        extracted = self.client.post(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}/asset-plans",
+        )
+        self.assertEqual(extracted.status_code, 201, extracted.text)
+        asset_plan = extracted.json()["asset_plans"][0]
+        by_kind_name = {(item["kind"], item["name"]): item for item in asset_plan["items"]}
+
+        ada = by_kind_name[("character", "Ada")]
+        self.assertEqual(ada["match_type"], "candidate")
+        self.assertTrue(any("同名" in conflict for conflict in ada["conflicts"]))
+        self.assertEqual(len(ada["candidates"]), 2)
+        station = by_kind_name[("location", "车站大厅")]
+        self.assertEqual(station["match_type"], "exact")
+        self.assertIn("唯一同名", station["reasons"][0])
+        radio = by_kind_name[("prop", "旧收音机")]
+        self.assertEqual(radio["match_type"], "exact")
+        self.assertTrue(any("主图" in conflict for conflict in radio["conflicts"]))
+        wardrobe = by_kind_name[("wardrobe", "红色外套")]
+        self.assertEqual(wardrobe["match_type"], "new")
+        self.assertFalse(wardrobe["proposed_asset"]["safe_to_create"])
+        style = by_kind_name[("style", "胶片写实")]
+        self.assertEqual(style["match_type"], "new")
+        self.assertTrue(all(item["decision"] == "pending" for item in asset_plan["items"]))
+        self.assertEqual(assets_path.read_text(encoding="utf-8"), original_assets)
+
 
 if __name__ == "__main__":
     unittest.main()

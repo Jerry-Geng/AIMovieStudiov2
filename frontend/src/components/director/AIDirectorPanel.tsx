@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Bot, Check, Loader2, Plus, RotateCcw, Send, ThumbsDown, X } from "lucide-react";
 import {
   applyScreenplayPlan,
+  createAssetPlan,
   createCreativePlan,
   createDirectorSession,
   createScreenplayPlan,
@@ -71,6 +72,10 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
   const activeScreenplayPlan = useMemo(
     () => activeSession?.screenplay_plans?.slice().reverse().find((plan) => plan.creative_plan_id === activePlan?.id) || null,
     [activePlan?.id, activeSession],
+  );
+  const activeAssetPlan = useMemo(
+    () => activeSession?.asset_plans?.slice().reverse().find((plan) => plan.screenplay_plan_id === activeScreenplayPlan?.id) || null,
+    [activeScreenplayPlan?.id, activeSession],
   );
 
   useEffect(() => {
@@ -240,6 +245,20 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
       replaceSession(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "生成场景和镜头计划失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const createAssetMatchingPlan = async () => {
+    if (!activeSession || !activeScreenplayPlan || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await createAssetPlan(projectId, activeSession.id, activeScreenplayPlan.id);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "提取资产匹配计划失败");
     } finally {
       setCreativeBusy(false);
     }
@@ -459,6 +478,8 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                     <div className="flex items-center gap-2">
                       <h3 className="text-xs font-semibold text-violet-100">场景 / 镜头计划</h3>
                       <span className="text-[9px] text-studio-muted">{activeScreenplayPlan.status === "draft" ? "草稿" : "已写入分镜"}</span>
+                      <button type="button" disabled={creativeBusy} onClick={() => void createAssetMatchingPlan()}
+                        className="ml-auto rounded bg-amber-500/15 px-1.5 py-1 text-[9px] text-amber-200 hover:bg-amber-500/25 disabled:opacity-40">{activeAssetPlan ? "重新提取资产" : "提取资产匹配"}</button>
                     </div>
                     <p className="mt-1 text-[9px] leading-4 text-studio-muted">先编辑并保存；只有显式审批后才会创建项目场景和镜头。</p>
                   </div>
@@ -501,6 +522,26 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                         className="flex-1 rounded bg-emerald-500/20 px-2 py-1.5 text-[9px] text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-40">审批并写入分镜</button>
                     </div>
                   ) : <p className="pt-1 text-[9px] text-emerald-200">已写入项目分镜：{activeScreenplayPlan.applied_scene_ids.length} 个场景，{activeScreenplayPlan.applied_shot_ids.length} 个镜头。</p>}
+                  {activeAssetPlan && (
+                    <div className="space-y-1.5 border-t border-amber-400/20 pt-2">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-[10px] font-semibold text-amber-100">资产关联分析</h4>
+                        <span className="text-[9px] text-studio-muted">{activeAssetPlan.items.length} 项 · 仅建议</span>
+                      </div>
+                      {activeAssetPlan.items.length ? activeAssetPlan.items.map((item) => (
+                        <article key={item.id} className="rounded border border-studio-border bg-studio-bg/60 p-1.5">
+                          <div className="flex items-center gap-1">
+                            <span className="min-w-0 flex-1 truncate text-[9px] text-studio-text">{item.name}</span>
+                            <span className={`rounded px-1 py-0.5 text-[8px] ${item.match_type === "exact" ? "bg-emerald-500/15 text-emerald-200" : item.match_type === "candidate" ? "bg-amber-500/15 text-amber-200" : "bg-violet-500/15 text-violet-200"}`}>{item.kind} · {item.match_type === "exact" ? "唯一匹配" : item.match_type === "candidate" ? "候选匹配" : "新建草稿"}</span>
+                          </div>
+                          <p className="mt-1 text-[8px] leading-3.5 text-studio-muted">理由：{item.reasons.join("；") || "待补充"}</p>
+                          {item.conflicts.length > 0 && <p className="mt-1 text-[8px] leading-3.5 text-red-200">冲突：{item.conflicts.join("；")}</p>}
+                          {item.candidates.length > 0 && <p className="mt-1 text-[8px] leading-3.5 text-cyan-200">候选：{item.candidates.map((candidate) => `${candidate.asset_name} (${Math.round(candidate.score * 100)}%)`).join("、")}</p>}
+                          {item.match_type === "new" && <pre className="mt-1 max-h-20 overflow-auto rounded bg-studio-panel/80 p-1 font-mono text-[8px] leading-3 text-studio-muted">{JSON.stringify(item.proposed_asset, null, 2)}</pre>}
+                        </article>
+                      )) : <p className="text-[9px] text-studio-muted">没有从当前草稿提取到可匹配实体。</p>}
+                    </div>
+                  )}
                 </section>
               )}
               <div className="border-t border-studio-border pt-2">

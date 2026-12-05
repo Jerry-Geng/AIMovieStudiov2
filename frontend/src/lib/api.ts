@@ -2294,6 +2294,42 @@ export interface ScreenplayPlanApplyResponse {
   shot_ids: string[];
 }
 
+export type AssetEntityKind = "character" | "location" | "prop" | "wardrobe" | "style";
+export type AssetMatchType = "exact" | "candidate" | "new";
+export type AssetDecision = "pending" | "accepted" | "rejected";
+
+export interface AssetMatchCandidate {
+  asset_id: string;
+  asset_type: string;
+  asset_name: string;
+  score: number;
+  reason: string;
+  conflicts: string[];
+}
+
+export interface AssetPlanItem {
+  id: string;
+  kind: AssetEntityKind;
+  name: string;
+  description: string;
+  source_refs: string[];
+  match_type: AssetMatchType;
+  candidates: AssetMatchCandidate[];
+  proposed_asset: Record<string, unknown>;
+  reasons: string[];
+  conflicts: string[];
+  needs_confirmation: boolean;
+  decision: AssetDecision;
+}
+
+export interface AssetPlan {
+  id: string;
+  screenplay_plan_id: string;
+  items: AssetPlanItem[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DirectorSession {
   id: string;
   project_id: string;
@@ -2303,6 +2339,7 @@ export interface DirectorSession {
   cards: DirectorCard[];
   creative_plans: CreativePlan[];
   screenplay_plans: ScreenplayPlan[];
+  asset_plans: AssetPlan[];
   created_at: string;
   updated_at: string;
 }
@@ -2469,6 +2506,21 @@ export async function createScreenplayPlan(
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(error.detail || `Failed to create screenplay plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function createAssetPlan(
+  projectId: string,
+  sessionId: string,
+  screenplayPlanId: string,
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/screenplay-plans/${encodeURIComponent(screenplayPlanId)}/asset-plans`), {
+    method: "POST",
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to create asset plan: ${response.status}`);
   }
   return response.json();
 }
