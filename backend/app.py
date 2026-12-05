@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from dotenv import load_dotenv
 from core.auth_middleware import AuthMiddleware
+from core.audit_middleware import AuditMiddleware
 
 load_dotenv()
 
@@ -66,6 +67,7 @@ app.add_middleware(
     expose_headers=["*"],
 )
 app.add_middleware(AuthMiddleware)
+app.add_middleware(AuditMiddleware)
 
 # Serve static asset files (images, videos, audio)
 app.mount("/assets", StaticFiles(directory=str(VAULT_DIR)), name="assets")
@@ -128,6 +130,7 @@ from api.routes_workflow_templates import router as workflow_templates_router
 from api.routes_director_templates import router as director_templates_router
 from api.routes_auth import router as auth_router
 from api.routes_comments import router as comments_router
+from api.routes_project_history import router as project_history_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -169,3 +172,4 @@ app.include_router(workflow_templates_router, prefix="/api/settings", tags=["Wor
 app.include_router(director_templates_router, prefix="/api/director-templates", tags=["Director Templates"])
 app.include_router(auth_router, prefix="/api", tags=["Auth"])
 app.include_router(comments_router, prefix="/api/comments", tags=["Comments"])
+app.include_router(project_history_router, prefix="/api/project-history", tags=["Project History"])

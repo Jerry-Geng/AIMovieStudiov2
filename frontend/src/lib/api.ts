@@ -5101,3 +5101,103 @@ async function updateCommentStatus(projectId: string, commentId: string, action:
   if (!response.ok) throw new Error(`Failed to ${action} comment: ${response.status}`);
   return response.json();
 }
+
+export interface ProjectSnapshot {
+  schema_version: number;
+  id: string;
+  label: string;
+  note: string;
+  created_at: string;
+  actor: { id: string; username: string };
+  state_hash: string;
+  files: Array<{ path: string; sha256: string; bytes: number }>;
+  media_policy: "metadata_only";
+}
+
+export interface SnapshotCompareResponse {
+  snapshot_id: string;
+  snapshot_state_hash: string;
+  current_state_hash: string;
+  matches: boolean;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  media_policy: "metadata_only";
+}
+
+export interface ProjectAuditEvent {
+  id: string;
+  created_at: string;
+  action: string;
+  method: string;
+  path: string;
+  resource_type?: string | null;
+  resource_id?: string | null;
+  status_code?: number | null;
+  actor: { id: string; username: string };
+  metadata: Record<string, any>;
+}
+
+export interface ProjectCostResponse {
+  project_id: string;
+  totals: {
+    jobs: number;
+    completed: number;
+    failed: number;
+    wall_clock_seconds: number;
+    compute_seconds: number;
+  };
+  jobs: Array<{
+    job_type: string;
+    job_id: string;
+    status: string;
+    created_at?: string;
+    updated_at?: string;
+    estimate?: Record<string, any> | null;
+    actual?: Record<string, any> | null;
+    wall_clock_seconds?: number | null;
+    compute_seconds?: number | null;
+    cost?: Record<string, any> | null;
+  }>;
+}
+
+async function projectHistoryJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, credentials: "include" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Project history request failed (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export function listProjectSnapshots(projectId: string): Promise<{ project_id: string; snapshots: ProjectSnapshot[]; current_state_hash: string; media_policy: "metadata_only" }> {
+  return projectHistoryJson<{ project_id: string; snapshots: ProjectSnapshot[]; current_state_hash: string; media_policy: "metadata_only" }>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/snapshots`, { cache: "no-store" });
+}
+
+export function createProjectSnapshot(projectId: string, label = "", note = ""): Promise<ProjectSnapshot> {
+  return projectHistoryJson<ProjectSnapshot>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/snapshots`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label, note }),
+  });
+}
+
+export function compareProjectSnapshot(projectId: string, snapshotId: string): Promise<SnapshotCompareResponse> {
+  return projectHistoryJson<SnapshotCompareResponse>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/compare`, { cache: "no-store" });
+}
+
+export function restoreProjectSnapshot(projectId: string, snapshotId: string, expectedStateHash?: string): Promise<Record<string, any>> {
+  return projectHistoryJson<Record<string, any>>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_state_hash: expectedStateHash }),
+  });
+}
+
+export function listProjectAudit(projectId: string, limit = 50): Promise<{ project_id: string; events: ProjectAuditEvent[] }> {
+  return projectHistoryJson<{ project_id: string; events: ProjectAuditEvent[] }>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/audit?limit=${limit}`, { cache: "no-store" });
+}
+
+export function fetchProjectCosts(projectId: string): Promise<ProjectCostResponse> {
+  return projectHistoryJson<ProjectCostResponse>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/costs`, { cache: "no-store" });
+}

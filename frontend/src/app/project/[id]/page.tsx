@@ -11,7 +11,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, Image, Loader2, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d } from "lucide-react";
+import { Film, Image, Loader2, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -19,6 +19,7 @@ import { SettingsPanel } from "@/components/shared/SettingsPanel";
 import { ScreenplayImportModal } from "@/components/studio/ScreenplayImportModal";
 import { ProductionCanvas } from "@/components/canvas/ProductionCanvas";
 import { AIDirectorPanel } from "@/components/director/AIDirectorPanel";
+import { ProjectHistoryPanel } from "@/components/shared/ProjectHistoryPanel";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -39,6 +40,7 @@ export default function ProjectWorkspacePage() {
   const [showSettings, setShowSettings] = useState(false);
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
   const [showDirector, setShowDirector] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [assetPanelCollapsed, setAssetPanelCollapsed] = useState(false);
@@ -304,6 +306,14 @@ export default function ProjectWorkspacePage() {
 
           {/* Settings */}
           <button
+            onClick={() => setShowHistory(true)}
+            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            title="Project versions and audit"
+          >
+            <History className="w-4 h-4" />
+          </button>
+
+          <button
             onClick={() => setShowSettings(true)}
             className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
             title="Settings & API Keys"
@@ -536,6 +546,7 @@ export default function ProjectWorkspacePage() {
       </div>
 
       {/* Settings Modal */}
+      {showHistory && <ProjectHistoryPanel projectId={projectId} onClose={() => setShowHistory(false)} />}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
 
       {/* Screenplay Import Modal */}

@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from core import auth
+from core import project_history
 
 router = APIRouter()
 
@@ -143,6 +144,15 @@ async def create_project(body: ProjectCreate, request: Request):
     if auth.auth_enabled():
         current_user = getattr(request.state, "auth_user", None)
         auth.ensure_project_owner(project_id, current_user.get("id") if current_user else None)
+    project_history.record_audit_event(
+        project_dir,
+        action="project.create",
+        method="POST",
+        path="/api/projects",
+        resource_type="project",
+        resource_id=project_id,
+        actor=getattr(request.state, "auth_user", None),
+    )
 
     return ProjectResponse(
         id=project_id,
