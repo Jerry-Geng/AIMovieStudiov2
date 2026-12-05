@@ -154,7 +154,7 @@
 - [x] LTV-80 项目级可恢复备份与恢复。覆盖当前项目中的结构化 schema、媒体引用、节点图和时间线字段，并可选纳入媒体字节与任务账本；归档带逐文件 SHA-256 manifest，可恢复到干净目录，非空目标必须显式允许覆盖，恢复任务使用新的历史 job ID。已完成，代码提交 `1297082`，验证为备份专项 4 项、远程后端完整回归 150 项、OpenAPI 4 条备份路径检查、前端生产构建和 `git diff --check`。
 - [x] LTV-81 合成端到端制作样例。准备 `examples/e2e-synthetic/synthetic_short.fountain` 和可重复测试，使用临时目录中的合成 PNG/MP4/WAV，不调用云端或真实生成模型；流程覆盖剧本、资产、分镜、图片、视频、音频、时间线和 MP4/EDL/XML 导出，失败镜头可单独重试，重复导入默认阻止并支持显式复制。已完成，代码提交 `427f97f`，验证为合成端到端专项 2 项、远程后端完整回归 152 项、前端生产构建和 `git diff --check`。
 - [x] LTV-82 前后端回归和浏览器验收。为每个已完成项目保留后端测试、前端类型检查、生产构建和关键交互 smoke test；新增 `scripts/run-acceptance.sh` 一键执行全量后端回归、前端生产构建、OpenAPI 契约检查和 Next 同源入口代理 smoke。已完成，代码提交 `ffd35c4`，验证为远程后端回归 152 项、前端生产构建、17 条关键 OpenAPI 路径/方法检查、浏览器入口 HTML 与 `/api` 代理 smoke、`git diff --check`。
-- [ ] LTV-83 性能与资源边界。验证大项目、长时间队列、并发请求、断网、服务重启和磁盘不足场景。验收要求是任务状态一致，错误可恢复，资源占用有明确上限。
+- [x] LTV-83 性能与资源边界。新增统一资源守门中间件，限制并发请求、请求体大小和低磁盘写入；队列创建、checkpoint 校验和失败重试统一使用可配置的场景/镜头上限；新增资源状态接口。已有任务账本、队列 checkpoint、网络失败记录、备用模型重试和服务重启恢复继续作为一致性链路。已完成，代码提交 `4d92e1a`，验证为资源边界专项 6 项、队列恢复专项 4 项、远程后端回归 158 项、前端生产构建、18 条 OpenAPI 路径/方法检查、同源入口 smoke 和 `git diff --check`。
 
 ### 每项功能的开发流程
 
@@ -173,7 +173,7 @@
 LTV-XX [x] 功能名称，commit abcdef0，验证 测试命令
 ```
 
-当前优先顺序是 LTV-83。这些项目继续把批量参数、连续性检查、单主体修订、可复用角色资产、3D 预演、视角素材、统一模型能力目录、资源预估、失败恢复、凭据隔离、版本化工作流、导演模板快照、可恢复备份和端到端验收连接成一条可审核、可恢复的生产主线。
+LTV 对标清单中的 LTV-80～LTV-83 已全部完成。后续以真实项目试用、资源参数按设备调整和针对性维护为主，不再有未勾选的稳定性验收条目。
 
 ### 模型资源预估使用说明
 
@@ -343,6 +343,28 @@ bash scripts/run-acceptance.sh
 脚本按固定顺序执行：后端全部 `unittest`、前端 `next build`、`scripts/check_openapi_contract.py`，然后为临时 loopback 后端和 Next 服务分配空闲端口。构建阶段会把同一个 `BACKEND_URL` 注入 Next rewrite，避免生产构建仍指向默认端口；服务启动后由 `scripts/browser_entry_smoke.mjs` 从前端同源地址检查 HTML、`/api/projects/` 代理、认证状态入口，以及存在项目时的项目详情回读。验收结束会自动停止临时服务并清理日志目录。
 
 该 smoke 只读取结构化 JSON 和 HTML，不请求或解码生成图片、视频、音频，也不会调用真实生成驱动。当前 V100 环境没有 Chromium/Playwright，因此这里验证的是浏览器将要访问的同源入口和 Next 代理链路，而不是依赖图形浏览器的点击回放；后续若部署浏览器运行时，可在同一临时服务上追加真正的无头浏览器检查。OpenAPI 检查只导入应用，不启动服务，覆盖 17 条工作台关键路径及其核心 HTTP 方法。
+
+### 性能与资源边界使用说明
+
+后端默认使用以下保护值，可由部署环境覆盖，不写入项目状态或任务账本：
+
+```bash
+AI_MOVIE_STUDIO_MAX_CONCURRENT_REQUESTS=32
+AI_MOVIE_STUDIO_MAX_REQUEST_BYTES=4GiB
+AI_MOVIE_STUDIO_MIN_FREE_BYTES=2GiB
+AI_MOVIE_STUDIO_MAX_QUEUE_SCENES=500
+AI_MOVIE_STUDIO_MAX_QUEUE_SHOTS=5000
+```
+
+`POST`、`PUT` 和 `PATCH` 请求在进入业务路由前检查并发预算、`Content-Length` 和存储余量；超限返回 `413`，低磁盘或无法检查存储返回 `507`，并发耗尽返回 `503` 与 `Retry-After`。`DELETE` 不因低磁盘被拦截，便于前辈在磁盘告警时先清理内容。没有 `Content-Length` 的流式请求仍受低磁盘守门保护；默认值足够容纳当前 V100 上的正常素材/模型请求，较小设备可通过环境变量收紧。
+
+`GET /api/resource-status` 返回 `status`、活动请求数、当前限制和所在存储卷的总量/已用/可用字节，只读取文件系统 `stat`，不读取或解码生成媒体。队列规模超限会在持久化前拒绝；已写入的队列 checkpoint 和任务账本仍由现有恢复器在服务重启后继续处理，驱动网络异常会保留失败原因并可按原镜头单独重试或切换备用模型。
+
+资源边界专项命令为：
+
+```bash
+PYTHONPATH=backend /mnt/v100-ssd/apps/ai-movie-studio-2/.venv/bin/python -m unittest backend.tests.test_resource_limits backend.tests.test_project_queue_retry -v
+```
 
 导演模板 API 位于 `/api/director-templates`：`POST` 从项目画布创建模板，`POST /{id}/versions` 从项目追加版本，`POST /{id}/instantiate` 将指定版本复制到目标项目，`GET` 列表/详情，`DELETE` 删除模板。每次实例化会把模板 ID、版本、映射和未解析引用写入目标项目的 `director_template_instances.json`，用于追溯而不形成实时依赖。
 
