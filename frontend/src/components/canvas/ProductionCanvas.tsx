@@ -1,26 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow,
   ReactFlowProvider, type Connection, type Edge, type Node, type OnEdgesChange,
   type NodeProps, type NodeTypes, useNodesState, useReactFlow,
 } from "@xyflow/react";
-import { StickyNote, Trash2 } from "lucide-react";
+import { Copy, Download, Plus, StickyNote, Trash2, Upload, X } from "lucide-react";
 import {
   fetchCanvasState, fetchShots, saveCanvasState, type AssetResponse, type CanvasManualEdge,
-  type CanvasViewport, type ProjectCanvasState, type SceneResponse, type ShotResponse,
+  type CanvasPosition, type CanvasViewport, type ProductionGraph, type ProductionNode,
+  type ProductionNodeKind, type ProductionPort, type ProductionPortType,
+  type ProjectCanvasState, type SceneResponse, type ShotResponse,
 } from "@/lib/api";
 
 type NodeData = {
-  kind: "asset" | "scene" | "shot" | "note";
+  kind: "asset" | "scene" | "shot" | "note" | "graph";
   title: string;
   subtitle?: string;
   description?: string | null;
   status?: string;
   noteId?: string;
+  productionNodeId?: string;
+  productionKind?: ProductionNodeKind;
   text?: string;
   onOpen?: () => void;
+  onGraphOpen?: () => void;
   onNoteChange?: (id: string, text: string) => void;
   onDeleteNote?: (id: string) => void;
 };
@@ -39,15 +44,168 @@ const EMPTY: ProjectCanvasState = {
   positions: {}, notes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 },
 };
 
+const GRAPH_NODE_KINDS: ProductionNodeKind[] = [
+  "text", "screenplay", "asset", "image", "video", "audio", "timeline", "export",
+];
+
+const GRAPH_NODE_DEFINITIONS: Record<ProductionNodeKind, {
+  label: string;
+  description: string;
+  inputs: ProductionPort[];
+  outputs: ProductionPort[];
+}> = {
+  text: {
+    label: "文本",
+    description: "保存创意、提示词或其他文本输入。",
+    inputs: [],
+    outputs: [{ id: "text", name: "文本", type: "text", required: false, multiple: false }],
+  },
+  screenplay: {
+    label: "剧本",
+    description: "把文本整理为可继续处理的剧本或分镜计划。",
+    inputs: [{ id: "text", name: "文本", type: "text", required: true, multiple: false }],
+    outputs: [{ id: "screenplay", name: "剧本", type: "screenplay", required: false, multiple: false }],
+  },
+  asset: {
+    label: "素材",
+    description: "引用角色、场景、道具和其他项目资产。",
+    inputs: [],
+    outputs: [{ id: "asset", name: "资产", type: "asset", required: false, multiple: true }],
+  },
+  image: {
+    label: "图片生成",
+    description: "为图片生成器保留提示词、参考素材和参数。",
+    inputs: [
+      { id: "prompt", name: "提示词", type: "text", required: true, multiple: false },
+      { id: "reference", name: "参考素材", type: "asset", required: false, multiple: true },
+      { id: "parameters", name: "参数", type: "parameters", required: false, multiple: false },
+    ],
+    outputs: [{ id: "image", name: "图片", type: "image", required: false, multiple: true }],
+  },
+  video: {
+    label: "视频生成",
+    description: "为视频生成器保留首帧、提示词和镜头参数。",
+    inputs: [
+      { id: "image", name: "首帧", type: "image", required: false, multiple: false },
+      { id: "prompt", name: "提示词", type: "text", required: true, multiple: false },
+      { id: "reference", name: "参考素材", type: "asset", required: false, multiple: true },
+      { id: "parameters", name: "参数", type: "parameters", required: false, multiple: false },
+    ],
+    outputs: [{ id: "video", name: "视频", type: "video", required: false, multiple: true }],
+  },
+  audio: {
+    label: "音频生成",
+    description: "为对白、配乐或音效生成器保留文本和参数。",
+    inputs: [
+      { id: "text", name: "文本", type: "text", required: true, multiple: false },
+      { id: "parameters", name: "参数", type: "parameters", required: false, multiple: false },
+    ],
+    outputs: [{ id: "audio", name: "音频", type: "audio", required: false, multiple: true }],
+  },
+  timeline: {
+    label: "时间线",
+    description: "汇总视频和音频片段，准备剪辑或预览。",
+    inputs: [
+      { id: "video", name: "视频", type: "video", required: false, multiple: true },
+      { id: "audio", name: "音频", type: "audio", required: false, multiple: true },
+    ],
+    outputs: [{ id: "timeline", name: "时间线", type: "video", required: false, multiple: false }],
+  },
+  export: {
+    label: "导出",
+    description: "把已确认的时间线或媒体结果交给导出流程。",
+    inputs: [
+      { id: "timeline", name: "时间线", type: "video", required: true, multiple: false },
+      { id: "audio", name: "音频", type: "audio", required: false, multiple: true },
+    ],
+    outputs: [],
+  },
+};
+
+const PORT_TYPES: ProductionPortType[] = [
+  "text", "screenplay", "asset", "image", "video", "audio", "shot_plan", "parameters",
+];
+
+function createId(prefix: string): string {
+  const suffix = typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${suffix}`;
+}
+
+function clonePorts(ports: ProductionPort[]): ProductionPort[] {
+  return ports.map((port) => ({ ...port }));
+}
+
+function createGraphNode(kind: ProductionNodeKind, id = createId("node")): ProductionNode {
+  const definition = GRAPH_NODE_DEFINITIONS[kind];
+  return {
+    id,
+    kind,
+    title: definition.label,
+    config: {},
+    inputs: clonePorts(definition.inputs),
+    outputs: clonePorts(definition.outputs),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isProductionNodeKind(value: unknown): value is ProductionNodeKind {
+  return typeof value === "string" && GRAPH_NODE_KINDS.includes(value as ProductionNodeKind);
+}
+
+function isPortType(value: unknown): value is ProductionPortType {
+  return typeof value === "string" && PORT_TYPES.includes(value as ProductionPortType);
+}
+
+function parsePorts(value: unknown, fallback: ProductionPort[]): ProductionPort[] {
+  if (!Array.isArray(value)) return clonePorts(fallback);
+  const ports = value.flatMap((item, index) => {
+    if (!isRecord(item) || typeof item.id !== "string" || typeof item.name !== "string" || !isPortType(item.type)) {
+      return [];
+    }
+    return [{
+      id: item.id.trim() || `port-${index + 1}`,
+      name: item.name.trim() || `端口 ${index + 1}`,
+      type: item.type,
+      required: item.required === true,
+      multiple: item.multiple === true,
+    }];
+  });
+  return ports.length ? ports : clonePorts(fallback);
+}
+
+function graphNodeFromImport(value: unknown): { node: ProductionNode; originalId: string } | null {
+  if (!isRecord(value) || typeof value.id !== "string" || !isProductionNodeKind(value.kind)) return null;
+  const definition = GRAPH_NODE_DEFINITIONS[value.kind];
+  return {
+    originalId: value.id,
+    node: {
+      id: createId("node"),
+      kind: value.kind,
+      title: typeof value.title === "string" && value.title.trim() ? value.title.trim() : definition.label,
+      config: isRecord(value.config) ? value.config : {},
+      inputs: parsePorts(value.inputs, definition.inputs),
+      outputs: parsePorts(value.outputs, definition.outputs),
+    },
+  };
+}
+
 function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
   const note = data.kind === "note";
-  const label = data.kind === "asset" ? "素材" : data.kind === "scene" ? "场景" : data.kind === "shot" ? "镜头" : "便笺";
+  const graph = data.kind === "graph";
+  const label = graph
+    ? GRAPH_NODE_DEFINITIONS[data.productionKind || "text"].label
+    : data.kind === "asset" ? "素材" : data.kind === "scene" ? "场景" : data.kind === "shot" ? "镜头" : "便笺";
   return (
     <div
-      onDoubleClick={note ? undefined : data.onOpen}
+      onDoubleClick={note ? undefined : graph ? data.onGraphOpen : data.onOpen}
       className={"relative min-w-[220px] max-w-[280px] rounded-xl border bg-studio-panel shadow-xl " +
         (selected ? "border-studio-accent ring-2 ring-studio-accent/20 " : "border-studio-border ") +
-        (note ? "w-[260px] border-amber-400/40 bg-amber-950/30" : "")}
+        (note ? "w-[260px] border-amber-400/40 bg-amber-950/30" : graph ? "border-cyan-400/40" : "")}
     >
       <Handle type="target" position={Position.Left} className="!h-3 !w-3 !border-2 !border-studio-bg !bg-studio-accent" />
       {note ? (
@@ -64,6 +222,18 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
             placeholder="写下制作备注…" value={data.text || ""}
             onChange={(event) => { if (data.noteId) data.onNoteChange?.(data.noteId, event.target.value); }} />
         </>
+      ) : graph ? (
+        <div className="p-3">
+          <div className="mb-1 flex items-center gap-2">
+            <span className="rounded bg-cyan-400/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-cyan-300">工作节点</span>
+            <span className="ml-auto text-[9px] text-studio-muted">{data.productionKind}</span>
+          </div>
+          <h3 className="line-clamp-2 text-xs font-semibold text-studio-text">{data.title}</h3>
+          {data.subtitle && <p className="mt-1 text-[10px] text-studio-muted">{data.subtitle}</p>}
+          {data.description && <p className="mt-2 line-clamp-3 text-[10px] leading-4 text-studio-muted/80">{data.description}</p>}
+          <button type="button" className="nodrag nopan mt-3 rounded-md border border-cyan-400/30 px-2 py-1 text-[10px] text-cyan-200 hover:border-cyan-300/60 hover:text-cyan-100"
+            onClick={(event) => { event.stopPropagation(); data.onGraphOpen?.(); }}>编辑节点</button>
+        </div>
       ) : (
         <div className="p-3">
           <div className="mb-1 flex items-center gap-2">
@@ -86,16 +256,123 @@ const nodeTypes: NodeTypes = { production: ProductionNodeView };
 
 function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<CanvasNode>([]);
+  const [productionGraph, setProductionGraph] = useState<ProductionGraph>(EMPTY.graph);
   const [manualEdges, setManualEdges] = useState<CanvasManualEdge[]>([]);
   const [viewport, setViewportState] = useState<CanvasViewport>(EMPTY.viewport);
   const [loaded, setLoaded] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [newGraphKind, setNewGraphKind] = useState<ProductionNodeKind>("text");
+  const [selectedGraphNodeId, setSelectedGraphNodeId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftConfig, setDraftConfig] = useState("{}");
+  const [editorError, setEditorError] = useState("");
+  const [graphActionError, setGraphActionError] = useState("");
+  const importInput = useRef<HTMLInputElement>(null);
   const saved = useRef<ProjectCanvasState>(EMPTY);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveRevision = useRef(0);
   const { setViewport } = useReactFlow();
+
+  const updateGraph = useCallback((updater: (graph: ProductionGraph) => ProductionGraph) => {
+    setProductionGraph((current) => {
+      const next = updater(current);
+      saved.current.graph = next;
+      return next;
+    });
+  }, []);
+
+  const graphPosition = useCallback((): CanvasPosition => {
+    const bounds = document.querySelector(".production-canvas-flow")?.getBoundingClientRect();
+    return {
+      x: ((bounds?.width || 1000) / 2 - viewport.x) / viewport.zoom,
+      y: ((bounds?.height || 700) / 2 - viewport.y) / viewport.zoom,
+    };
+  }, [viewport]);
+
+  const openGraphEditor = useCallback((nodeId: string) => {
+    const node = productionGraph.nodes.find((item) => item.id === nodeId);
+    if (!node) return;
+    setSelectedGraphNodeId(node.id);
+    setDraftTitle(node.title);
+    setDraftConfig(JSON.stringify(node.config || {}, null, 2));
+    setEditorError("");
+  }, [productionGraph.nodes]);
+
+  const addGraphNode = useCallback((kind: ProductionNodeKind) => {
+    const node = createGraphNode(kind);
+    const flowId = "graph:" + node.id;
+    saved.current.positions = { ...saved.current.positions, [flowId]: graphPosition() };
+    updateGraph((current) => ({ ...current, nodes: [...current.nodes, node] }));
+    setSelectedGraphNodeId(node.id);
+    setDraftTitle(node.title);
+    setDraftConfig(JSON.stringify(node.config, null, 2));
+    setEditorError("");
+  }, [graphPosition, updateGraph]);
+
+  const saveGraphNode = useCallback(() => {
+    if (!selectedGraphNodeId) return;
+    const title = draftTitle.trim();
+    if (!title) {
+      setEditorError("节点名称不能为空");
+      return;
+    }
+    let config: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(draftConfig || "{}");
+      if (!isRecord(parsed)) throw new Error("配置必须是 JSON 对象");
+      config = parsed;
+    } catch (error) {
+      setEditorError(error instanceof Error ? error.message : "配置 JSON 无效");
+      return;
+    }
+    updateGraph((current) => ({
+      ...current,
+      nodes: current.nodes.map((node) => node.id === selectedGraphNodeId
+        ? { ...node, title, config }
+        : node),
+    }));
+    setEditorError("");
+  }, [draftConfig, draftTitle, selectedGraphNodeId, updateGraph]);
+
+  const deleteGraphNode = useCallback((nodeId: string) => {
+    const flowId = "graph:" + nodeId;
+    const positions = { ...saved.current.positions };
+    delete positions[flowId];
+    saved.current.positions = positions;
+    updateGraph((current) => ({
+      ...current,
+      nodes: current.nodes.filter((node) => node.id !== nodeId),
+      connections: current.connections.filter((connection) =>
+        connection.source_node_id !== nodeId && connection.target_node_id !== nodeId),
+      runs: current.runs.filter((run) => run.node_id !== nodeId),
+    }));
+    setSelectedGraphNodeId((current) => current === nodeId ? null : current);
+  }, [updateGraph]);
+
+  const copyGraphNode = useCallback((nodeId: string) => {
+    const source = productionGraph.nodes.find((node) => node.id === nodeId);
+    if (!source) return;
+    const copy: ProductionNode = {
+      ...source,
+      id: createId("node"),
+      title: `${source.title} 副本`,
+      config: JSON.parse(JSON.stringify(source.config || {})) as Record<string, unknown>,
+      inputs: clonePorts(source.inputs),
+      outputs: clonePorts(source.outputs),
+    };
+    const sourcePosition = nodes.find((node) => node.id === "graph:" + nodeId)?.position || graphPosition();
+    saved.current.positions = {
+      ...saved.current.positions,
+      ["graph:" + copy.id]: { x: sourcePosition.x + 45, y: sourcePosition.y + 45 },
+    };
+    updateGraph((current) => ({ ...current, nodes: [...current.nodes, copy] }));
+    setSelectedGraphNodeId(copy.id);
+    setDraftTitle(copy.title);
+    setDraftConfig(JSON.stringify(copy.config, null, 2));
+    setEditorError("");
+  }, [graphPosition, nodes, productionGraph.nodes, updateGraph]);
 
   const updateNote = useCallback((noteId: string, text: string) => {
     setNodes((current) => current.map((node) =>
@@ -118,18 +395,26 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     setSaveStatus("idle");
     saveRevision.current += 1;
     saved.current = EMPTY;
+    setProductionGraph(EMPTY.graph);
+    setSelectedGraphNodeId(null);
+    setEditorError("");
+    setGraphActionError("");
     setNodes([]);
     setManualEdges([]);
     setViewportState(EMPTY.viewport);
     fetchCanvasState(projectId).then((state) => {
       if (!active) return;
       saved.current = { ...EMPTY, ...state };
+      setProductionGraph(saved.current.graph || EMPTY.graph);
       setManualEdges(saved.current.edges || []);
       setViewportState(saved.current.viewport || EMPTY.viewport);
       setViewport(saved.current.viewport || EMPTY.viewport);
     }).catch((error) => {
       if (!active) return;
       saved.current = EMPTY;
+      setProductionGraph(EMPTY.graph);
+      setSelectedGraphNodeId(null);
+      setGraphActionError("");
       setManualEdges([]);
       setViewportState(EMPTY.viewport);
       setViewport(EMPTY.viewport);
@@ -188,6 +473,25 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
             } });
         });
 
+      productionGraph.nodes.forEach((graphNode, index) => {
+        const id = "graph:" + graphNode.id;
+        const definition = GRAPH_NODE_DEFINITIONS[graphNode.kind];
+        result.push({
+          id,
+          type: "production",
+          position: position(id, { x: 1240, y: 70 + index * 190 }),
+          data: {
+            kind: "graph",
+            productionNodeId: graphNode.id,
+            productionKind: graphNode.kind,
+            title: graphNode.title,
+            subtitle: `${graphNode.inputs.length} 输入 · ${graphNode.outputs.length} 输出`,
+            description: definition.description,
+            onGraphOpen: () => openGraphEditor(graphNode.id),
+          },
+        });
+      });
+
       const currentNotes = current.filter((node) => node.data.kind === "note");
       const noteIds = new Set(currentNotes.map((node) => node.data.noteId));
       const notes: CanvasNode[] = currentNotes.map((node) => ({
@@ -201,7 +505,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       });
       return [...result, ...notes];
     });
-  }, [loaded, assets, scenes, shots, onOpenNode, updateNote, deleteNote, setNodes]);
+  }, [loaded, assets, scenes, shots, productionGraph.nodes, onOpenNode, openGraphEditor, updateNote, deleteNote, setNodes]);
 
   const autoEdges = useMemo<Edge[]>(() => {
     const ids = new Set(nodes.map((node) => node.id));
@@ -260,11 +564,96 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     }]);
   }, [deleteNote, updateNote, setNodes, viewport]);
 
+  const exportGraph = useCallback(() => {
+    const positions: Record<string, CanvasPosition> = {};
+    productionGraph.nodes.forEach((node) => {
+      const flowNode = nodes.find((item) => item.id === "graph:" + node.id);
+      if (flowNode) positions[node.id] = flowNode.position;
+    });
+    const payload = {
+      format: "ai-movie-studio-production-graph",
+      schema_version: productionGraph.schema_version,
+      project_id: projectId,
+      graph: productionGraph,
+      positions,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${projectId}-production-nodes.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, [nodes, productionGraph, projectId]);
+
+  const importGraph = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const payload: unknown = JSON.parse(await file.text());
+      const rawGraph = isRecord(payload) && isRecord(payload.graph) ? payload.graph : payload;
+      if (!isRecord(rawGraph) || !Array.isArray(rawGraph.nodes)) {
+        throw new Error("文件中没有可导入的工作节点");
+      }
+      const imported = rawGraph.nodes.map(graphNodeFromImport).filter(
+        (item): item is { node: ProductionNode; originalId: string } => item !== null,
+      );
+      if (!imported.length) throw new Error("文件中没有有效的工作节点");
+      const idMap = new Map(imported.map((item) => [item.originalId, item.node.id]));
+      const connections = Array.isArray(rawGraph.connections)
+        ? rawGraph.connections.flatMap((value) => {
+          if (!isRecord(value) || typeof value.source_node_id !== "string" || typeof value.target_node_id !== "string"
+            || typeof value.source_port_id !== "string" || typeof value.target_port_id !== "string") return [];
+          const sourceNodeId = idMap.get(value.source_node_id);
+          const targetNodeId = idMap.get(value.target_node_id);
+          if (!sourceNodeId || !targetNodeId) return [];
+          return [{
+            id: createId("connection"),
+            source_node_id: sourceNodeId,
+            source_port_id: value.source_port_id,
+            target_node_id: targetNodeId,
+            target_port_id: value.target_port_id,
+          }];
+        })
+        : [];
+      const rawPositions = isRecord(payload) && isRecord(payload.positions) ? payload.positions : {};
+      const fallback = graphPosition();
+      const importedPositions: Record<string, CanvasPosition> = {};
+      imported.forEach(({ node, originalId }, index) => {
+        const position = rawPositions[originalId];
+        importedPositions["graph:" + node.id] = isRecord(position)
+          && typeof position.x === "number" && typeof position.y === "number"
+          ? { x: position.x, y: position.y }
+          : { x: fallback.x + (index % 3) * 300, y: fallback.y + Math.floor(index / 3) * 190 };
+      });
+      saved.current.positions = { ...saved.current.positions, ...importedPositions };
+      updateGraph((current) => ({
+        ...current,
+        nodes: [...current.nodes, ...imported.map((item) => item.node)],
+        connections: [...current.connections, ...connections],
+      }));
+      const first = imported[0].node;
+      setSelectedGraphNodeId(first.id);
+      setDraftTitle(first.title);
+      setDraftConfig(JSON.stringify(first.config, null, 2));
+      setEditorError("");
+      setGraphActionError("");
+    } catch (error) {
+      setGraphActionError(error instanceof Error ? error.message : "导入工作节点失败");
+    }
+  }, [graphPosition, updateGraph]);
+
+  const selectedGraphNode = useMemo(
+    () => productionGraph.nodes.find((node) => node.id === selectedGraphNodeId) || null,
+    [productionGraph.nodes, selectedGraphNodeId],
+  );
+
   useEffect(() => {
     if (!loaded || loadError) return;
     const timer = setTimeout(async () => {
       const state: ProjectCanvasState = {
-        graph: saved.current.graph || EMPTY.graph,
+        graph: productionGraph,
         positions: Object.fromEntries(nodes.map((node) => [node.id, node.position])),
         notes: nodes.filter((node) => node.data.kind === "note" && !!node.data.noteId)
           .map((node) => ({ id: node.data.noteId!, text: node.data.text || "" })),
@@ -285,7 +674,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       }
     }, 650);
     return () => clearTimeout(timer);
-  }, [loaded, loadError, nodes, manualEdges, viewport, projectId]);
+  }, [loaded, loadError, nodes, manualEdges, viewport, productionGraph, projectId]);
 
   const status = saveStatus === "saving" ? "保存中…" : saveStatus === "saved" ? "已保存" :
     saveStatus === "error" ? "保存失败" : loaded ? "自动保存" : "读取中…";
@@ -294,10 +683,28 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     <div className="flex h-full min-h-0 flex-col bg-studio-bg">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-studio-border bg-studio-panel/50 px-3">
         <span className="text-xs font-semibold text-studio-text">项目画布</span>
-        <span className="text-[10px] text-studio-muted">{assets.length} 素材 · {scenes.length} 场景 · {shots.filter((shot) => !shot.hidden).length} 镜头</span>
+        <span className="text-[10px] text-studio-muted">{assets.length} 素材 · {scenes.length} 场景 · {shots.filter((shot) => !shot.hidden).length} 镜头 · {productionGraph.nodes.length} 工作节点</span>
         <button type="button" onClick={addNote} className="ml-2 flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent">
           <StickyNote className="h-3 w-3" />添加便笺
         </button>
+        <select aria-label="工作节点类型" value={newGraphKind} onChange={(event) => setNewGraphKind(event.target.value as ProductionNodeKind)}
+          className="ml-1 h-7 rounded-md border border-studio-border bg-studio-panel px-2 text-[10px] text-studio-text outline-none focus:border-studio-accent">
+          {GRAPH_NODE_KINDS.map((kind) => <option key={kind} value={kind}>{GRAPH_NODE_DEFINITIONS[kind].label}</option>)}
+        </select>
+        <button type="button" onClick={() => { addGraphNode(newGraphKind); setGraphActionError(""); }}
+          className="flex items-center gap-1 rounded-md border border-cyan-400/30 px-2 py-1 text-[10px] text-cyan-200 hover:border-cyan-300/60 hover:text-cyan-100">
+          <Plus className="h-3 w-3" />添加节点
+        </button>
+        <button type="button" onClick={exportGraph} disabled={!productionGraph.nodes.length}
+          className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent disabled:cursor-not-allowed disabled:opacity-40">
+          <Download className="h-3 w-3" />导出
+        </button>
+        <button type="button" onClick={() => importInput.current?.click()}
+          className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent">
+          <Upload className="h-3 w-3" />导入
+        </button>
+        <input ref={importInput} type="file" accept="application/json,.json" className="hidden" onChange={importGraph} />
+        {graphActionError && <span className="max-w-52 truncate text-[10px] text-studio-danger" title={graphActionError}>{graphActionError}</span>}
         {loadError ? (
           <span className="ml-auto flex items-center gap-2 text-[10px] text-studio-danger">
             读取失败：{loadError}
@@ -309,6 +716,10 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
         <ReactFlow
           className="production-canvas-flow" nodes={nodes} edges={edges} nodeTypes={nodeTypes}
           onNodesChange={onNodesChange} onEdgesChange={edgesChanged} onConnect={connect} onMoveEnd={moveEnded}
+          onNodeClick={(_event, node) => {
+            const data = node.data as NodeData;
+            if (data.kind === "graph" && data.productionNodeId) openGraphEditor(data.productionNodeId);
+          }}
           fitView={false} minZoom={0.1} maxZoom={2.5} deleteKeyCode={null} proOptions={{ hideAttribution: false }}
         >
           <Background color="#5b6472" gap={22} size={1} />
@@ -316,15 +727,44 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
           <MiniMap position="bottom-right" pannable zoomable
             nodeColor={(node) => {
               const kind = (node.data as NodeData).kind;
-              return kind === "note" ? "#b7791f" : kind === "shot" ? "#805ad5" : kind === "scene" ? "#3182ce" : "#38a169";
+              return kind === "note" ? "#b7791f" : kind === "graph" ? "#0891b2" : kind === "shot" ? "#805ad5" : kind === "scene" ? "#3182ce" : "#38a169";
             }}
             maskColor="rgba(15, 18, 25, 0.72)" />
         </ReactFlow>
+        {selectedGraphNode && (
+          <aside className="absolute right-3 top-3 z-10 w-[330px] rounded-xl border border-cyan-400/30 bg-studio-panel/95 p-4 shadow-2xl backdrop-blur">
+            <div className="flex items-center gap-2">
+              <div className="flex-1">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">工作节点编辑器</p>
+                <p className="mt-1 text-[10px] text-studio-muted">{GRAPH_NODE_DEFINITIONS[selectedGraphNode.kind].label} · {selectedGraphNode.id}</p>
+              </div>
+              <button type="button" className="rounded p-1 text-studio-muted hover:bg-white/10 hover:text-studio-text" title="关闭编辑器"
+                onClick={() => setSelectedGraphNodeId(null)}><X className="h-4 w-4" /></button>
+            </div>
+            <label className="mt-4 block text-[10px] text-studio-muted">节点名称
+              <input value={draftTitle} onChange={(event) => setDraftTitle(event.target.value)}
+                className="mt-1 w-full rounded-md border border-studio-border bg-studio-bg px-2 py-1.5 text-xs text-studio-text outline-none focus:border-cyan-400" />
+            </label>
+            <label className="mt-3 block text-[10px] text-studio-muted">节点配置 JSON
+              <textarea value={draftConfig} onChange={(event) => setDraftConfig(event.target.value)} rows={8}
+                className="mt-1 w-full resize-y rounded-md border border-studio-border bg-studio-bg px-2 py-1.5 font-mono text-[10px] leading-4 text-studio-text outline-none focus:border-cyan-400" />
+            </label>
+            {editorError && <p className="mt-2 text-[10px] text-studio-danger">{editorError}</p>}
+            <div className="mt-3 flex items-center gap-2">
+              <button type="button" onClick={saveGraphNode}
+                className="rounded-md bg-cyan-500/20 px-3 py-1.5 text-[10px] font-medium text-cyan-100 hover:bg-cyan-500/30">保存节点</button>
+              <button type="button" onClick={() => { copyGraphNode(selectedGraphNode.id); setGraphActionError(""); }}
+                className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1.5 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent"><Copy className="h-3 w-3" />复制</button>
+              <button type="button" onClick={() => deleteGraphNode(selectedGraphNode.id)}
+                className="flex items-center gap-1 rounded-md border border-red-400/30 px-2 py-1.5 text-[10px] text-red-300 hover:border-red-300/60"><Trash2 className="h-3 w-3" />删除</button>
+            </div>
+          </aside>
+        )}
         {loaded && nodes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div className="rounded-xl border border-studio-border bg-studio-panel/90 px-5 py-4 text-center shadow-xl">
               <p className="text-sm font-medium text-studio-text">画布还是空的</p>
-              <p className="mt-1 text-xs text-studio-muted">导入素材、创建场景或拆分镜头后，它们会自动出现在这里。</p>
+              <p className="mt-1 text-xs text-studio-muted">导入素材、创建场景、拆分镜头或添加工作节点后，它们会自动出现在这里。</p>
             </div>
           </div>
         )}
