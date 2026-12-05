@@ -16,9 +16,10 @@ import { ProjectBatchQueues } from "./ProjectBatchQueues";
 import { ShotCreatePanel } from "./ShotCreatePanel";
 import { StoryboardGrid } from "./StoryboardGrid";
 import { ShotGroupPanel } from "./ShotGroupPanel";
+import { ShotRowEditor } from "./ShotRowEditor";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers, LayoutGrid,
-  Loader2, RefreshCw, Copy, List,
+  Loader2, RefreshCw, Copy, List, Pencil,
 } from "lucide-react";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 import { type PreviousShotAngle } from "./CameraAngleWidget";
@@ -40,6 +41,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [fixedStoryboardOpen, setFixedStoryboardOpen] = useState(false);
   const [shotGroupOpen, setShotGroupOpen] = useState(false);
+  const [shotRowEditorOpen, setShotRowEditorOpen] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const restoredQueueProjectRef = useRef<string | null>(null);
   const selectedSceneIdRef = useRef(selectedSceneId);
@@ -285,6 +287,14 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                 Shot groups
               </button>
               <button
+                type="button"
+                onClick={() => setShotRowEditorOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Shot rows
+              </button>
+              <button
                 onClick={() => setShowCreate(!showCreate)}
                 disabled={!selectedSceneId}
                 title={!selectedSceneId ? "Select a scene first" : "Create new shot"}
@@ -316,6 +326,16 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
 
           {shotGroupOpen && (
             <ShotGroupPanel projectId={projectId} shots={shots} videoModelId={selectedVideoDriver} onClose={() => setShotGroupOpen(false)} />
+          )}
+
+          {shotRowEditorOpen && (
+            <ShotRowEditor
+              projectId={projectId}
+              selectedSceneId={selectedSceneId}
+              scenes={scenes}
+              onClose={() => setShotRowEditorOpen(false)}
+              onRefresh={refresh}
+            />
           )}
 
           {selectedSceneId && (

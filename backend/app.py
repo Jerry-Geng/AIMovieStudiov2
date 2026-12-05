@@ -107,6 +107,7 @@ from api.routes_director import router as director_router
 from api.routes_director_skill import router as director_skill_router
 from api.routes_storyboards import router as storyboards_router
 from api.routes_shot_groups import router as shot_groups_router
+from api.routes_shot_rows import router as shot_rows_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -129,3 +130,4 @@ app.include_router(director_router, prefix="/api/director", tags=["Director"])
 app.include_router(director_skill_router, prefix="/api/director-skill", tags=["Director Skill"])
 app.include_router(storyboards_router, prefix="/api/storyboards", tags=["Storyboards"])
 app.include_router(shot_groups_router, prefix="/api/shot-groups", tags=["Shot Groups"])
+app.include_router(shot_rows_router, prefix="/api/shot-rows", tags=["Shot Rows"])

@@ -335,6 +335,24 @@ export interface ShotResponse {
   hidden?: boolean;
 }
 
+export type ShotRowColor = "none" | "red" | "amber" | "green" | "blue" | "purple";
+export type ShotReviewStatus = "unreviewed" | "in_review" | "approved" | "needs_changes" | "rejected";
+
+export interface ShotRow {
+  shot: ShotResponse;
+  prompt: string;
+  color: ShotRowColor;
+  review_status: ShotReviewStatus;
+  source_version: number;
+  source_hash: string | null;
+  source_updated_at: string | null;
+}
+
+export interface ShotRowsResponse {
+  project_id: string;
+  rows: ShotRow[];
+}
+
 export type StoryboardLayoutSize = 9 | 25;
 
 export interface StoryboardCell {
@@ -1019,6 +1037,35 @@ export async function fetchShots(projectId: string, sceneId?: string): Promise<S
     ? `${API_BASE}/shots/${projectId}?scene_id=${sceneId}`
     : `${API_BASE}/shots/${projectId}`;
   const resp = await fetch(url);
+  return resp.json();
+}
+
+export async function fetchShotRows(projectId: string): Promise<ShotRowsResponse> {
+  const resp = await fetch(`${API_BASE}/shot-rows/${encodeURIComponent(projectId)}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Failed to load shot rows (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function bulkUpdateShotRows(
+  projectId: string,
+  request: {
+    shot_ids: string[];
+    shot_type?: string;
+    duration_seconds?: number;
+    prompt?: string;
+    color?: ShotRowColor;
+    review_status?: ShotReviewStatus;
+  },
+): Promise<ShotRowsResponse> {
+  const resp = await fetch(`${API_BASE}/shot-rows/${encodeURIComponent(projectId)}/bulk`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to update shot rows" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to update shot rows");
+  }
   return resp.json();
 }
 
