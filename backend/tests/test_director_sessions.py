@@ -83,6 +83,63 @@ class DirectorSessionTest(unittest.TestCase):
         )
         self.assertEqual(repeated.status_code, 409)
 
+    def test_creative_plan_has_independent_blocks_with_rewrite_and_rollback(self):
+        session_id = self.client.post("/director/demo/sessions", json={}).json()["id"]
+        created = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans",
+            json={"idea": "一名修复旧收音机的人，在停电的城市里收到未来的求救信号"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        payload = created.json()
+        self.assertEqual(len(payload["creative_plans"]), 1)
+        plan = payload["creative_plans"][0]
+        self.assertEqual({block["kind"] for block in plan["blocks"]}, {
+            "theme", "characters", "world", "scene_outline", "screenplay",
+        })
+        self.assertTrue(all(block["status"] == "proposed" for block in plan["blocks"]))
+        self.assertTrue(all(len(block["revisions"]) == 1 for block in plan["blocks"]))
+
+        theme = next(block for block in plan["blocks"] if block["kind"] == "theme")
+        original_revision_id = theme["current_revision_id"]
+        accepted = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{plan['id']}/blocks/{theme['id']}/decision",
+            json={"status": "accepted"},
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        accepted_theme = next(block for block in accepted.json()["creative_plans"][0]["blocks"] if block["id"] == theme["id"])
+        self.assertEqual(accepted_theme["status"], "accepted")
+
+        rewritten = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{plan['id']}/blocks/{theme['id']}/rewrite",
+            json={"instruction": "把主题改得更偏向人与技术之间的信任"},
+        )
+        self.assertEqual(rewritten.status_code, 200, rewritten.text)
+        rewritten_theme = next(block for block in rewritten.json()["creative_plans"][0]["blocks"] if block["id"] == theme["id"])
+        self.assertEqual(rewritten_theme["status"], "proposed")
+        self.assertEqual(len(rewritten_theme["revisions"]), 2)
+        self.assertNotEqual(rewritten_theme["current_revision_id"], original_revision_id)
+
+        rolled_back = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{plan['id']}/blocks/{theme['id']}/rollback",
+            json={},
+        )
+        self.assertEqual(rolled_back.status_code, 200, rolled_back.text)
+        rolled_back_theme = next(block for block in rolled_back.json()["creative_plans"][0]["blocks"] if block["id"] == theme["id"])
+        self.assertEqual(rolled_back_theme["current_revision_id"], original_revision_id)
+        self.assertEqual(rolled_back_theme["content"], theme["content"])
+        self.assertEqual(rolled_back_theme["status"], "proposed")
+
+        rejected = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{plan['id']}/blocks/{theme['id']}/decision",
+            json={"status": "rejected"},
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        rejected_theme = next(block for block in rejected.json()["creative_plans"][0]["blocks"] if block["id"] == theme["id"])
+        self.assertEqual(rejected_theme["status"], "rejected")
+        self.assertFalse((self.project_dir / "assets.json").exists())
+        self.assertFalse((self.project_dir / "scenes.json").exists())
+        self.assertFalse((self.project_dir / "screenplay.json").exists())
+
     def test_unknown_project_and_session_are_rejected(self):
         self.assertEqual(self.client.get("/director/missing/sessions").status_code, 404)
         self.assertEqual(self.client.get("/director/demo/sessions/missing").status_code, 404)

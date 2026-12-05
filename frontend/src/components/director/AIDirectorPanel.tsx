@@ -1,13 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Bot, Check, Loader2, Plus, Send, ThumbsDown, X } from "lucide-react";
+import { Bot, Check, Loader2, Plus, RotateCcw, Send, ThumbsDown, X } from "lucide-react";
 import {
+  createCreativePlan,
   createDirectorSession,
+  decideCreativeBlock,
   decideDirectorCard,
   fetchDirectorSessions,
+  rewriteCreativeBlock,
+  rollbackCreativeBlock,
   sendDirectorMessage,
   updateDirectorSession,
+  type CreativeBlock,
   type DirectorContext,
   type DirectorScope,
   type DirectorSession,
@@ -43,11 +48,18 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [savingContext, setSavingContext] = useState(false);
+  const [idea, setIdea] = useState("");
+  const [creativeBusy, setCreativeBusy] = useState(false);
+  const [rewriteDrafts, setRewriteDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
 
   const activeSession = useMemo(
     () => sessions.find((session) => session.id === activeSessionId) || null,
     [activeSessionId, sessions],
+  );
+  const activePlan = useMemo(
+    () => activeSession?.creative_plans?.[activeSession.creative_plans.length - 1] || null,
+    [activeSession],
   );
 
   const replaceSession = (next: DirectorSession) => {
@@ -134,6 +146,66 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
       replaceSession(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "更新导演卡片状态失败");
+    }
+  };
+
+  const createPlan = async () => {
+    const content = idea.trim();
+    if (!activeSession || !content || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await createCreativePlan(projectId, activeSession.id, content);
+      replaceSession(updated);
+      setIdea("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "创建创作计划失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const decideCreative = async (planId: string, blockId: string, status: "accepted" | "rejected") => {
+    if (!activeSession || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await decideCreativeBlock(projectId, activeSession.id, planId, blockId, status);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更新创作块状态失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const rewriteCreative = async (planId: string, block: CreativeBlock) => {
+    const instruction = rewriteDrafts[block.id]?.trim() || "";
+    if (!activeSession || !instruction || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await rewriteCreativeBlock(projectId, activeSession.id, planId, block.id, instruction);
+      replaceSession(updated);
+      setRewriteDrafts((current) => ({ ...current, [block.id]: "" }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "改写创作块失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const rollbackCreative = async (planId: string, blockId: string) => {
+    if (!activeSession || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await rollbackCreativeBlock(projectId, activeSession.id, planId, blockId);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "回滚创作块失败");
+    } finally {
+      setCreativeBusy(false);
     }
   };
 
@@ -229,8 +301,56 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
           </main>
 
           <aside className="flex w-80 shrink-0 flex-col border-l border-studio-border bg-studio-panel/20">
-            <div className="border-b border-studio-border px-3 py-2 text-[10px] uppercase tracking-wider text-studio-muted">结构化创作卡片</div>
+            <div className="border-b border-studio-border px-3 py-2 text-[10px] uppercase tracking-wider text-studio-muted">导演工作台</div>
             <div className="flex-1 space-y-2 overflow-y-auto p-3">
+              <section className="space-y-2 rounded-lg border border-cyan-400/20 bg-cyan-950/10 p-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-cyan-100">一句话创意 → 剧本</h3>
+                  <p className="mt-1 text-[9px] leading-4 text-studio-muted">拆成主题、人物、世界观、场景大纲和剧本草稿；每块只改会话草稿。</p>
+                </div>
+                <textarea value={idea} onChange={(event) => setIdea(event.target.value)} rows={3}
+                  placeholder="例如：一名修复旧收音机的人收到未来的求救信号…"
+                  className="w-full resize-none rounded-md border border-studio-border bg-studio-bg px-2 py-1.5 text-[10px] text-studio-text outline-none focus:border-cyan-400" />
+                <button type="button" disabled={creativeBusy || !idea.trim()} onClick={() => void createPlan()}
+                  className="flex items-center gap-1 rounded-md bg-cyan-500/20 px-2 py-1 text-[10px] text-cyan-100 hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-40">
+                  {creativeBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Bot className="h-3 w-3" />}拆解创意
+                </button>
+                {activePlan && (
+                  <div className="space-y-2 border-t border-cyan-400/15 pt-2">
+                    <div className="text-[9px] text-studio-muted">最新计划 · {activePlan.idea}</div>
+                    {activePlan.blocks.map((block) => (
+                      <article key={block.id} className="rounded-md border border-studio-border bg-studio-panel/70 p-2">
+                        <div className="flex items-start gap-1">
+                          <div className="min-w-0 flex-1">
+                            <h4 className="text-[10px] font-semibold text-studio-text">{block.title}</h4>
+                            <p className="mt-0.5 text-[9px] text-studio-muted">{block.kind} · {block.status} · {block.revisions.length} 个版本</p>
+                          </div>
+                          {block.status === "accepted" ? <Check className="h-3 w-3 text-emerald-300" /> : block.status === "rejected" ? <ThumbsDown className="h-3 w-3 text-red-300" /> : null}
+                        </div>
+                        <pre className="mt-1.5 max-h-36 overflow-auto rounded bg-studio-bg/80 p-1.5 font-mono text-[8px] leading-3.5 text-studio-muted">{JSON.stringify(block.content, null, 2) ?? ""}</pre>
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {block.status === "proposed" && <>
+                            <button type="button" disabled={creativeBusy} onClick={() => void decideCreative(activePlan.id, block.id, "accepted")}
+                              className="flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-1 text-[9px] text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"><Check className="h-2.5 w-2.5" />确认</button>
+                            <button type="button" disabled={creativeBusy} onClick={() => void decideCreative(activePlan.id, block.id, "rejected")}
+                              className="flex items-center gap-1 rounded border border-red-400/30 px-1.5 py-1 text-[9px] text-red-200 hover:bg-red-500/15 disabled:opacity-40"><ThumbsDown className="h-2.5 w-2.5" />拒绝</button>
+                          </>}
+                          {block.revisions.length > 1 && <button type="button" disabled={creativeBusy} onClick={() => void rollbackCreative(activePlan.id, block.id)}
+                            className="flex items-center gap-1 rounded border border-studio-border px-1.5 py-1 text-[9px] text-studio-muted hover:text-cyan-100 disabled:opacity-40"><RotateCcw className="h-2.5 w-2.5" />回滚上一版</button>}
+                        </div>
+                        <div className="mt-1.5 flex gap-1">
+                          <input value={rewriteDrafts[block.id] || ""} onChange={(event) => setRewriteDrafts((current) => ({ ...current, [block.id]: event.target.value }))}
+                            placeholder="告诉导演怎么改…" className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-cyan-400" />
+                          <button type="button" disabled={creativeBusy || !rewriteDrafts[block.id]?.trim()} onClick={() => void rewriteCreative(activePlan.id, block)}
+                            className="rounded bg-cyan-500/15 px-1.5 py-1 text-[9px] text-cyan-100 hover:bg-cyan-500/25 disabled:opacity-40">改写</button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+              <div className="border-t border-studio-border pt-2">
+                <div className="mb-2 text-[10px] uppercase tracking-wider text-studio-muted">结构化创作卡片</div>
               {!activeSession?.cards.length && <p className="py-8 text-center text-xs text-studio-muted">导演回复后，候选方案会出现在这里。</p>}
               {activeSession?.cards.slice().reverse().map((card) => (
                 <article key={card.id} className="rounded-lg border border-studio-border bg-studio-panel/60 p-3">
@@ -247,6 +367,7 @@ export function AIDirectorPanel({ projectId, onClose }: Props) {
                   )}
                 </article>
               ))}
+              </div>
             </div>
           </aside>
         </div>

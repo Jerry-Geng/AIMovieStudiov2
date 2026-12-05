@@ -2212,6 +2212,35 @@ export interface DirectorCard {
   updated_at: string;
 }
 
+export type CreativeBlockKind = "theme" | "characters" | "world" | "scene_outline" | "screenplay";
+export type CreativeBlockStatus = "proposed" | "accepted" | "rejected";
+
+export interface CreativeRevision {
+  id: string;
+  content: unknown;
+  created_at: string;
+}
+
+export interface CreativeBlock {
+  id: string;
+  kind: CreativeBlockKind;
+  title: string;
+  status: CreativeBlockStatus;
+  content: unknown;
+  revisions: CreativeRevision[];
+  current_revision_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreativePlan {
+  id: string;
+  idea: string;
+  blocks: CreativeBlock[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DirectorSession {
   id: string;
   project_id: string;
@@ -2219,6 +2248,7 @@ export interface DirectorSession {
   context: DirectorContext;
   messages: DirectorMessage[];
   cards: DirectorCard[];
+  creative_plans: CreativePlan[];
   created_at: string;
   updated_at: string;
 }
@@ -2296,6 +2326,80 @@ export async function decideDirectorCard(
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(error.detail || `Failed to decide director card: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function createCreativePlan(
+  projectId: string,
+  sessionId: string,
+  idea: string,
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/creative-plans`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idea }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to create creative plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function decideCreativeBlock(
+  projectId: string,
+  sessionId: string,
+  planId: string,
+  blockId: string,
+  status: "accepted" | "rejected",
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/creative-plans/${encodeURIComponent(planId)}/blocks/${encodeURIComponent(blockId)}/decision`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to decide creative block: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function rewriteCreativeBlock(
+  projectId: string,
+  sessionId: string,
+  planId: string,
+  blockId: string,
+  instruction: string,
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/creative-plans/${encodeURIComponent(planId)}/blocks/${encodeURIComponent(blockId)}/rewrite`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ instruction }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to rewrite creative block: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function rollbackCreativeBlock(
+  projectId: string,
+  sessionId: string,
+  planId: string,
+  blockId: string,
+  revisionId?: string,
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/creative-plans/${encodeURIComponent(planId)}/blocks/${encodeURIComponent(blockId)}/rollback`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(revisionId ? { revision_id: revisionId } : {}),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to rollback creative block: ${response.status}`);
   }
   return response.json();
 }

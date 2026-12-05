@@ -8,6 +8,7 @@ assets, shots, timelines, queues, or generation jobs.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 import os
 import tempfile
@@ -28,6 +29,8 @@ _SESSION_LOCKS: dict[str, asyncio.Lock] = {}
 DirectorScope = Literal["project", "screenplay", "scene", "shot"]
 DirectorCardKind = Literal["brief", "character", "scene", "shot", "prompt", "question", "checklist"]
 DirectorCardStatus = Literal["proposed", "accepted", "rejected", "superseded"]
+CreativeBlockKind = Literal["theme", "characters", "world", "scene_outline", "screenplay"]
+CreativeBlockStatus = Literal["proposed", "accepted", "rejected"]
 
 
 class DirectorContext(BaseModel):
@@ -64,6 +67,7 @@ class DirectorSession(BaseModel):
     context: DirectorContext = Field(default_factory=DirectorContext)
     messages: List[DirectorMessage] = Field(default_factory=list, max_length=500)
     cards: List[DirectorCard] = Field(default_factory=list, max_length=500)
+    creative_plans: List["CreativePlan"] = Field(default_factory=list, max_length=50)
     created_at: str = ""
     updated_at: str = ""
 
@@ -95,6 +99,59 @@ class DirectorCardDraft(BaseModel):
 class DirectorDraft(BaseModel):
     assistant_text: str = Field(min_length=1, max_length=20_000)
     cards: List[DirectorCardDraft] = Field(default_factory=list, max_length=20)
+
+
+class CreativeRevision(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    content: Any = Field(default_factory=dict)
+    created_at: str = ""
+
+
+class CreativeBlock(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    kind: CreativeBlockKind
+    title: str = Field(min_length=1, max_length=256)
+    status: CreativeBlockStatus = "proposed"
+    content: Any = Field(default_factory=dict)
+    revisions: List[CreativeRevision] = Field(default_factory=list, max_length=50)
+    current_revision_id: str = Field(min_length=1, max_length=128)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class CreativePlan(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    idea: str = Field(min_length=1, max_length=20_000)
+    blocks: List[CreativeBlock] = Field(default_factory=list, max_length=5)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class CreativePlanRequest(BaseModel):
+    idea: str = Field(min_length=1, max_length=20_000)
+
+
+class CreativeRewriteRequest(BaseModel):
+    instruction: str = Field(min_length=1, max_length=4_000)
+
+
+class CreativeBlockDecision(BaseModel):
+    status: Literal["accepted", "rejected"]
+
+
+class CreativeRollbackRequest(BaseModel):
+    revision_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class CreativePlanDraft(BaseModel):
+    theme: Dict[str, Any] = Field(default_factory=dict)
+    characters: List[Dict[str, Any]] = Field(default_factory=list)
+    world: Dict[str, Any] = Field(default_factory=dict)
+    scene_outline: List[Dict[str, Any]] = Field(default_factory=list)
+    screenplay: Dict[str, Any] = Field(default_factory=dict)
+
+
+DirectorSession.model_rebuild()
 
 
 def _utc_now() -> str:
@@ -159,6 +216,96 @@ def _find_session(sessions: list[DirectorSession], session_id: str) -> DirectorS
     return session
 
 
+def _find_creative_plan(session: DirectorSession, plan_id: str) -> CreativePlan:
+    plan = next((item for item in session.creative_plans if item.id == plan_id), None)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Creative plan not found")
+    return plan
+
+
+def _find_creative_block(plan: CreativePlan, block_id: str) -> CreativeBlock:
+    block = next((item for item in plan.blocks if item.id == block_id), None)
+    if block is None:
+        raise HTTPException(status_code=404, detail="Creative block not found")
+    return block
+
+
+def _fallback_creative_plan(idea: str) -> CreativePlanDraft:
+    normalized = idea.strip()
+    return CreativePlanDraft(
+        theme={
+            "logline": normalized,
+            "core_conflict": "待补充：主角想要什么，以及什么力量阻止了他/她？",
+            "tone": "待定",
+            "themes": [],
+        },
+        characters=[{
+            "name": "主角",
+            "role": "protagonist",
+            "traits": [],
+            "goal": "待定",
+            "arc": "从被动寻找答案到主动承担选择",
+        }],
+        world={
+            "setting": "待定",
+            "rules": [],
+            "conflicts": [],
+            "visual_style": "待定",
+        },
+        scene_outline=[{
+            "index": 1,
+            "title": "开场",
+            "purpose": "建立人物与核心冲突",
+            "beats": [normalized],
+            "duration_hint": "待定",
+        }],
+        screenplay={
+            "format": "draft",
+            "scenes": [{
+                "scene_number": 1,
+                "heading": "待定",
+                "action": normalized,
+                "dialogue": [],
+            }],
+            "text": normalized,
+        },
+    )
+
+
+def _fallback_creative_rewrite(block: CreativeBlock, instruction: str) -> Any:
+    current = deepcopy(block.content)
+    if isinstance(current, dict):
+        return {**current, "revision_note": instruction, "rewrite_request": instruction}
+    if isinstance(current, list):
+        return {"items": current, "revision_note": instruction, "rewrite_request": instruction}
+    return {"previous": current, "revision_note": instruction, "rewrite_request": instruction}
+
+
+def _build_creative_plan(idea: str, draft: CreativePlanDraft) -> CreativePlan:
+    now = _utc_now()
+    plan_id = f"creative-plan-{uuid.uuid4().hex}"
+    blocks: list[CreativeBlock] = []
+    for kind, title, content in (
+        ("theme", "主题", draft.theme),
+        ("characters", "人物", draft.characters),
+        ("world", "世界观", draft.world),
+        ("scene_outline", "场景大纲", draft.scene_outline),
+        ("screenplay", "剧本草稿", draft.screenplay),
+    ):
+        revision_id = f"creative-revision-{uuid.uuid4().hex}"
+        blocks.append(CreativeBlock(
+            id=f"creative-block-{uuid.uuid4().hex}",
+            kind=kind,
+            title=title,
+            content=content,
+            revisions=[CreativeRevision(id=revision_id, content=deepcopy(content), created_at=now)],
+            current_revision_id=revision_id,
+            created_at=now,
+            updated_at=now,
+        ))
+    return CreativePlan(id=plan_id, idea=idea.strip(), blocks=blocks, created_at=now, updated_at=now)
+
+
 def _fallback_director_reply(session: DirectorSession, content: str, reason: str | None = None) -> DirectorDraft:
     note = "当前使用本地结构化降级模式，建议仍需人工确认。"
     if reason:
@@ -220,6 +367,79 @@ async def _generate_director_reply(session: DirectorSession, content: str) -> Di
         return _fallback_director_reply(session, content, reason="provider_error")
 
 
+async def _generate_creative_plan(session: DirectorSession, idea: str) -> CreativePlanDraft:
+    """Generate an isolated five-part creative draft, never a project mutation."""
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return _fallback_creative_plan(idea)
+
+    system = (
+        "You are a screenwriting planner. Return JSON only with exactly these keys: "
+        "theme(object), characters(array of objects), world(object), "
+        "scene_outline(array of objects), screenplay(object). "
+        "Create a useful but explicitly editable draft from the one-line idea. "
+        "Do not claim to have changed a project, created assets, or started a job. "
+        f"Current director context: {session.context.model_dump_json()}"
+    )
+    payload = {
+        "model": os.getenv("DIRECTOR_MODEL", "gpt-4o-mini"),
+        "temperature": 0.7,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": idea.strip()}],
+    }
+    endpoint = os.getenv("DIRECTOR_OPENAI_URL", "https://api.openai.com/v1/chat/completions")
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            response = await client.post(endpoint, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+            response.raise_for_status()
+            result = response.json()
+            raw_content = result["choices"][0]["message"]["content"]
+            if not isinstance(raw_content, str):
+                raise ValueError("Creative plan model returned a non-text response")
+            return CreativePlanDraft.model_validate(json.loads(raw_content))
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return _fallback_creative_plan(idea)
+
+
+async def _generate_creative_rewrite(session: DirectorSession, block: CreativeBlock, instruction: str) -> Any:
+    """Rewrite one block in memory; the caller owns persistence and revision creation."""
+    fallback = _fallback_creative_rewrite(block, instruction)
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return fallback
+
+    system = (
+        "You are revising one block of a screenplay planning draft. Return JSON only as "
+        "{content: any JSON value}. Preserve useful information unless the instruction asks "
+        "for a change. Never mutate a project or claim to have applied the result. "
+        f"Block kind: {block.kind}. Director context: {session.context.model_dump_json()}"
+    )
+    payload = {
+        "model": os.getenv("DIRECTOR_MODEL", "gpt-4o-mini"),
+        "temperature": 0.7,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps({"current": block.content, "instruction": instruction}, ensure_ascii=False)},
+        ],
+    }
+    endpoint = os.getenv("DIRECTOR_OPENAI_URL", "https://api.openai.com/v1/chat/completions")
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            response = await client.post(endpoint, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+            response.raise_for_status()
+            result = response.json()
+            raw_content = result["choices"][0]["message"]["content"]
+            if not isinstance(raw_content, str):
+                raise ValueError("Creative rewrite model returned a non-text response")
+            decoded = json.loads(raw_content)
+            if not isinstance(decoded, dict) or "content" not in decoded:
+                raise ValueError("Creative rewrite model returned an invalid shape")
+            return decoded["content"]
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return fallback
+
+
 @router.get("/{project_id}/sessions", response_model=List[DirectorSession])
 async def list_director_sessions(project_id: str):
     sessions = _load_sessions(project_id)
@@ -261,6 +481,148 @@ async def update_director_session(project_id: str, session_id: str, request: Dir
         if "context" in updates and updates["context"] is not None:
             session.context = DirectorContext.model_validate(updates["context"])
         session.updated_at = _utc_now()
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post("/{project_id}/sessions/{session_id}/creative-plans", response_model=DirectorSession, status_code=201)
+async def create_creative_plan(project_id: str, session_id: str, request: CreativePlanRequest):
+    idea = request.idea.strip()
+    if not idea:
+        raise HTTPException(status_code=422, detail="Creative idea must not be empty")
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        if len(session.creative_plans) >= 50:
+            raise HTTPException(status_code=409, detail="Creative plan limit reached")
+        session_snapshot = session.model_copy(deep=True)
+
+    draft = await _generate_creative_plan(session_snapshot, idea)
+    plan = _build_creative_plan(idea, draft)
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        if len(session.creative_plans) >= 50:
+            raise HTTPException(status_code=409, detail="Creative plan limit reached")
+        session.creative_plans.append(plan)
+        session.updated_at = plan.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/creative-plans/{plan_id}/blocks/{block_id}/decision",
+    response_model=DirectorSession,
+)
+async def decide_creative_block(
+    project_id: str,
+    session_id: str,
+    plan_id: str,
+    block_id: str,
+    request: CreativeBlockDecision,
+):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_creative_plan(session, plan_id)
+        block = _find_creative_block(plan, block_id)
+        if block.status != "proposed":
+            raise HTTPException(status_code=409, detail="Only proposed creative blocks can be decided")
+        block.status = request.status
+        block.updated_at = _utc_now()
+        plan.updated_at = block.updated_at
+        session.updated_at = block.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/creative-plans/{plan_id}/blocks/{block_id}/rewrite",
+    response_model=DirectorSession,
+)
+async def rewrite_creative_block(
+    project_id: str,
+    session_id: str,
+    plan_id: str,
+    block_id: str,
+    request: CreativeRewriteRequest,
+):
+    instruction = request.instruction.strip()
+    if not instruction:
+        raise HTTPException(status_code=422, detail="Rewrite instruction must not be empty")
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_creative_plan(session, plan_id)
+        block = _find_creative_block(plan, block_id)
+        session_snapshot = session.model_copy(deep=True)
+        block_snapshot = block.model_copy(deep=True)
+
+    new_content = await _generate_creative_rewrite(session_snapshot, block_snapshot, instruction)
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_creative_plan(session, plan_id)
+        block = _find_creative_block(plan, block_id)
+        if len(block.revisions) >= 50:
+            raise HTTPException(status_code=409, detail="Creative block revision limit reached")
+        now = _utc_now()
+        revision = CreativeRevision(
+            id=f"creative-revision-{uuid.uuid4().hex}",
+            content=deepcopy(new_content),
+            created_at=now,
+        )
+        block.revisions.append(revision)
+        block.content = deepcopy(new_content)
+        block.current_revision_id = revision.id
+        block.status = "proposed"
+        block.updated_at = now
+        plan.updated_at = now
+        session.updated_at = now
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/creative-plans/{plan_id}/blocks/{block_id}/rollback",
+    response_model=DirectorSession,
+)
+async def rollback_creative_block(
+    project_id: str,
+    session_id: str,
+    plan_id: str,
+    block_id: str,
+    request: CreativeRollbackRequest | None = None,
+):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_creative_plan(session, plan_id)
+        block = _find_creative_block(plan, block_id)
+        if len(block.revisions) < 2:
+            raise HTTPException(status_code=409, detail="Creative block has no previous revision")
+        target_id = request.revision_id if request is not None and request.revision_id else None
+        if target_id:
+            target = next((item for item in block.revisions if item.id == target_id), None)
+            if target is None:
+                raise HTTPException(status_code=404, detail="Creative revision not found")
+            if target.id == block.current_revision_id:
+                raise HTTPException(status_code=409, detail="Creative block is already on that revision")
+        else:
+            current_index = next(
+                (index for index, item in enumerate(block.revisions) if item.id == block.current_revision_id),
+                len(block.revisions) - 1,
+            )
+            if current_index <= 0:
+                raise HTTPException(status_code=409, detail="Creative block has no previous revision")
+            target = block.revisions[current_index - 1]
+        now = _utc_now()
+        block.content = deepcopy(target.content)
+        block.current_revision_id = target.id
+        block.status = "proposed"
+        block.updated_at = now
+        plan.updated_at = now
+        session.updated_at = now
         _save_sessions(project_id, sessions)
         return session
 
