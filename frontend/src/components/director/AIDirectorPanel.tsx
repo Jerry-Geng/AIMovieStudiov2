@@ -31,6 +31,7 @@ import {
   type ScreenplayPlan,
   type ScreenplayScenePlan,
 } from "@/lib/api";
+import { DirectorCommandSummary } from "./DirectorCommandSummary";
 
 interface Props {
   projectId: string;
@@ -512,6 +513,8 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
 
         {error && <div className="shrink-0 border-b border-red-400/20 bg-red-950/30 px-4 py-2 text-[10px] text-red-200">{error}</div>}
 
+        <DirectorCommandSummary session={activeSession} />
+
         <div className="flex min-h-0 flex-1">
           <aside className="flex w-56 shrink-0 flex-col border-r border-studio-border bg-studio-panel/30">
             <div className="border-b border-studio-border px-3 py-2 text-[10px] uppercase tracking-wider text-studio-muted">会话</div>
@@ -556,7 +559,7 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                     <span className="text-[9px] text-studio-muted">接受卡片只更新会话状态，后续写入项目需单独的审批流程。</span>
                   </div>
                 </div>
-                <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                <div id="director-conversation" className="flex-1 space-y-3 overflow-y-auto p-4">
                   {!activeSession.messages.length && <p className="py-8 text-center text-xs text-studio-muted">向导演描述创意、剧本问题或镜头目标。</p>}
                   {activeSession.messages.map((item) => (
                     <div key={item.id} className={`flex ${item.role === "user" ? "justify-end" : "justify-start"}`}>
@@ -584,7 +587,7 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
           <aside className="flex w-80 shrink-0 flex-col border-l border-studio-border bg-studio-panel/20">
             <div className="border-b border-studio-border px-3 py-2 text-[10px] uppercase tracking-wider text-studio-muted">导演工作台</div>
             <div className="flex-1 space-y-2 overflow-y-auto p-3">
-              <section className="space-y-2 rounded-lg border border-cyan-400/20 bg-cyan-950/10 p-3">
+              <section id="director-creative-plan" className="space-y-2 rounded-lg border border-cyan-400/20 bg-cyan-950/10 p-3">
                 <div>
                   <h3 className="text-xs font-semibold text-cyan-100">一句话创意 → 剧本</h3>
                   <p className="mt-1 text-[9px] leading-4 text-studio-muted">拆成主题、人物、世界观、场景大纲和剧本草稿；每块只改会话草稿。</p>
@@ -641,7 +644,7 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                 )}
               </section>
               {activeScreenplayPlan && screenplayDraft && (
-                <section className="space-y-2 rounded-lg border border-violet-400/25 bg-violet-950/10 p-3">
+                <section id="director-screenplay-plan" className="space-y-2 rounded-lg border border-violet-400/25 bg-violet-950/10 p-3">
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-xs font-semibold text-violet-100">场景 / 镜头计划</h3>
@@ -757,7 +760,7 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                   )}
                 </section>
               )}
-              <section className="space-y-2 rounded-lg border border-orange-400/25 bg-orange-950/10 p-3">
+              <section id="director-change-review" className="space-y-2 rounded-lg border border-orange-400/25 bg-orange-950/10 p-3">
                 <div>
                   <h3 className="text-xs font-semibold text-orange-100">结构化变更审批</h3>
                   <p className="mt-1 text-[9px] leading-4 text-studio-muted">先记录 before/after，再逐项接受或拒绝；批量应用和撤销都需要确认。</p>
@@ -818,7 +821,7 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                   </div>
                 )}
               </section>
-              <div className="border-t border-studio-border pt-2">
+              <div id="director-cards" className="border-t border-studio-border pt-2">
                 <div className="mb-2 text-[10px] uppercase tracking-wider text-studio-muted">结构化创作卡片</div>
               {!activeSession?.cards.length && <p className="py-8 text-center text-xs text-studio-muted">导演回复后，候选方案会出现在这里。</p>}
               {activeSession?.cards.slice().reverse().map((card) => (
