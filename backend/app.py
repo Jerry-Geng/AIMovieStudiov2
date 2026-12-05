@@ -115,6 +115,7 @@ from api.routes_world_cards import router as world_cards_router
 from api.routes_design_sheets import router as design_sheets_router
 from api.routes_shot_continuity import router as shot_continuity_router
 from api.routes_video_reviews import router as video_reviews_router
+from api.routes_model_catalog import router as model_catalog_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -145,3 +146,4 @@ app.include_router(world_cards_router, prefix="/api/world-cards", tags=["World C
 app.include_router(design_sheets_router, prefix="/api/design-sheets", tags=["Design Sheets"])
 app.include_router(shot_continuity_router, prefix="/api/shot-continuity", tags=["Shot Continuity"])
 app.include_router(video_reviews_router, prefix="/api/video-reviews", tags=["Video Reviews"])
+app.include_router(model_catalog_router, prefix="/api/model-catalog", tags=["Model Catalog"])

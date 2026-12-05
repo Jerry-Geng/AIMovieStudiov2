@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { useStudioStore } from "@/lib/store";
 import { generateImage, checkGenerationStatus, saveGeneratedToAsset, fetchAssets } from "@/lib/api";
 import { LoRASelector, type LoRASelection } from "@/components/shared/LoRASelector";
+import { ModelSelector } from "@/components/shared/ModelSelector";
 import { StepsCfgControl } from "@/components/shared/StepsCfgControl";
 import { MegapixelsControl } from "@/components/shared/MegapixelsControl";
 import { CheckpointOverride } from "@/components/shared/CheckpointOverride";
@@ -416,45 +417,21 @@ export function GenerationPanel({ projectId }: { projectId: string }) {
             ) : null}
           </span>
         </label>
-        <div className="relative">
-          <select
-            value={selectedImageDriver}
-            onChange={(e) => setSelectedImageDriver(e.target.value)}
-            className="w-full bg-studio-panel border border-studio-border rounded-lg px-2.5 py-1.5 text-xs focus:border-studio-accent focus:outline-none appearance-none cursor-pointer"
-          >
-            {imageDrivers.filter((d) => d.category === "cloud").length > 0 && (
-              <optgroup label="Cloud APIs">
-                {imageDrivers.filter((d) => d.category === "cloud").map((d) => (
-                  <option key={d.driver_id} value={d.driver_id}>
-                    {d.display_name}{d.requires_api_key ? " (requires API key)" : ""}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {imageDrivers.filter((d) => d.category === "local").length > 0 && (
-              <optgroup label="Local ComfyUI">
-                {imageDrivers.filter((d) => d.category === "local").map((d) => (
-                  <option key={d.driver_id} value={d.driver_id}>{d.display_name}</option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-          <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-studio-muted">
-            <ChevronDown className="w-3 h-3" />
-          </div>
-        </div>
-        {/* Model info badges */}
-        <div className="flex flex-wrap gap-1.5 mt-1.5">
-          <span className="px-2 py-0.5 text-[10px] rounded-full bg-studio-border/50 text-studio-muted">
-            {currentDriver?.category === "cloud" ? "Cloud" : "Local"}
-          </span>
-          {currentDriver?.requires_api_key && (
-            <span className="px-2 py-0.5 text-[10px] rounded-full bg-studio-border/50 text-studio-muted">API Key</span>
-          )}
-          {currentDriver?.supported_features?.includes("image_to_image") && (
-            <span className="px-2 py-0.5 text-[10px] rounded-full bg-studio-border/50 text-studio-muted">Img2Img</span>
-          )}
-        </div>
+        <ModelSelector
+          drivers={imageDrivers}
+          value={selectedImageDriver}
+          onChange={setSelectedImageDriver}
+          filterFn={(driver) => selectedAsset?.primary_image
+            ? driver.supported_features.includes("image_to_image")
+            : driver.supported_features.includes("text_to_image")}
+          requirements={{
+            minReferenceImages: selectedAsset?.primary_image ? 1 : 0,
+            minWidth: width,
+            minHeight: height,
+            requiresLoras: loras.length > 0,
+          }}
+          showBadges
+        />
         {imageDrivers.length === 0 && (
           <p className="text-[11px] text-studio-muted mt-1.5">No drivers available — check API keys and ComfyUI connection</p>
         )}

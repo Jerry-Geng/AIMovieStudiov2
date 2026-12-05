@@ -386,6 +386,15 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
                   drivers={imageDrivers}
                   value={selectedStoryboardDriver}
                   onChange={(v) => useStudioStore.getState().setSelectedStoryboardDriver(v)}
+                  filterFn={(driver) => linkedImagePaths.length > 0
+                    ? driver.supported_features.includes("image_to_image")
+                    : driver.supported_features.includes("text_to_image")}
+                  requirements={{
+                    minReferenceImages: linkedImagePaths.length,
+                    minWidth: shot.generation_recipe?.params?.width ?? 1344,
+                    minHeight: shot.generation_recipe?.params?.height ?? 768,
+                    requiresLoras: loras.length > 0,
+                  }}
                   compact
                   showBadges
                 />

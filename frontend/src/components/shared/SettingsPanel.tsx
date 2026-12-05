@@ -13,9 +13,10 @@ import {
   type ApiKeyInfo, type CustomWorkflow, type LoRAInfo, type ComfyConfig, type WorkflowModelRef, type ModelCheckResult,
 } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
+import { ModelCatalogPanel } from "./ModelCatalogPanel";
 import {
   X, Key, Upload, Loader2, Check, ExternalLink, Trash2,
-  Plus, Box, ChevronDown, Settings, FileJson, Layers, Server, AlertCircle,
+  Plus, Box, ChevronDown, Settings, FileJson, Layers, Server, AlertCircle, Database,
 } from "lucide-react";
 
 interface SettingsPanelProps {
@@ -696,6 +697,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
             {keyMsg && <p className="text-[10px] text-green-500 mt-2">{keyMsg}</p>}
             {keyError && <p className="text-[10px] text-studio-danger mt-2">{keyError}</p>}
+          </CollapsibleSection>
+
+          {/* Unified capability catalog */}
+          <CollapsibleSection icon={Database} title="Unified Model Catalog" badge="capability filters">
+            <ModelCatalogPanel />
           </CollapsibleSection>
 
           {/* ComfyUI Models */}

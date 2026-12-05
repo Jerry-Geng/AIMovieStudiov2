@@ -34,6 +34,7 @@ import { LoRASelector, type LoRASelection } from "@/components/shared/LoRASelect
 import { CheckpointOverride } from "@/components/shared/CheckpointOverride";
 import { StepsCfgControl } from "@/components/shared/StepsCfgControl";
 import { MegapixelsControl } from "@/components/shared/MegapixelsControl";
+import { ModelSelector } from "@/components/shared/ModelSelector";
 
 // =============================================================================
 // Constants
@@ -1525,17 +1526,30 @@ export function CameraDirector({ projectId }: { projectId: string }) {
           <label className="text-[10px] font-semibold text-studio-muted uppercase tracking-wider mb-1.5 block">
             Video Model
           </label>
-          <select
+          <ModelSelector
+            drivers={videoDrivers}
             value={selectedModelId}
-            onChange={(e) => setSelectedModelId(e.target.value)}
-            className="w-full bg-studio-panel border border-studio-border rounded-lg px-2.5 py-1.5 text-xs text-studio-text focus:outline-none focus:border-studio-accent"
-          >
-            {videoDrivers.map((d: any) => (
-              <option key={d.driver_id} value={d.driver_id}>
-                {d.display_name}{d.category === "cloud" ? " (Cloud)" : ""}
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedModelId}
+            filterFn={(driver) => {
+              const requiredFeature = mode === "t2v"
+                ? "text_to_video"
+                : mode === "i2v"
+                  ? "image_to_video"
+                  : mode === "r2v"
+                    ? "reference_to_video"
+                    : "image_audio_to_video";
+              return driver.supported_features.includes(requiredFeature);
+            }}
+            requirements={{
+              minReferenceImages: refImagePaths.length,
+              minReferenceVideos: refVideoPath ? 1 : 0,
+              minReferenceAudio: refAudioPath ? 1 : 0,
+              minDurationSeconds: duration,
+              requiresAudioInput: mode === "ia2v" || !!refAudioPath,
+              requiresLoras: loras.length > 0,
+            }}
+            showBadges
+          />
           {/* Model capability badges */}
           <div className="flex flex-wrap gap-1.5 mt-2">
             <span className="px-2 py-0.5 text-[10px] rounded-full bg-studio-border/50 text-studio-muted">

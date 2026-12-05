@@ -253,6 +253,8 @@ export function ShotCreatePanel({
     onClose();
   };
 
+  const selectedAspectData = ASPECT_RATIOS.find((aspect) => aspect.value === aspectRatio) || ASPECT_RATIOS[0];
+
   return (
     <div ref={panelRef} className="mb-4 p-4 bg-studio-panel rounded-xl border border-studio-border animate-fade-in">
       <div className="flex items-center justify-between mb-2">
@@ -313,6 +315,15 @@ export function ShotCreatePanel({
             drivers={imageDrivers}
             value={selectedStoryboardDriver}
             onChange={setSelectedStoryboardDriver}
+            filterFn={(driver) => linkedImagePaths.length > 0
+              ? driver.supported_features.includes("image_to_image")
+              : driver.supported_features.includes("text_to_image")}
+            requirements={{
+              minReferenceImages: linkedImagePaths.length,
+              minWidth: selectedAspectData.width,
+              minHeight: selectedAspectData.height,
+              requiresLoras: loras.length > 0,
+            }}
             compact
           />
         </div>

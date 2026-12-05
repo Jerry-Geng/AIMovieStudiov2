@@ -199,6 +199,8 @@ export interface DriverInfo {
   category: "local" | "cloud";
   description?: string;
   supported_features: string[];
+  max_width?: number;
+  max_height?: number;
   max_duration_seconds?: number;
   requires_api_key: boolean;
   api_key_env_var?: string;
@@ -209,12 +211,87 @@ export interface DriverInfo {
   resolution_tiers?: string[];
   supports_loras?: boolean;
   supports_megapixels?: boolean;
+  supports_audio_input?: boolean;
 }
 
 export interface DriversList {
   image: DriverInfo[];
   video: DriverInfo[];
   audio: DriverInfo[];
+}
+
+export interface ModelCapabilityRequirements {
+  minReferenceImages?: number;
+  minReferenceVideos?: number;
+  minReferenceAudio?: number;
+  minTotalReferences?: number;
+  minWidth?: number;
+  minHeight?: number;
+  minDurationSeconds?: number;
+  requiresAudioInput?: boolean;
+  requiresLoras?: boolean;
+}
+
+export interface ModelCapabilityDescriptor {
+  supported_features?: string[];
+  max_width?: number | null;
+  max_height?: number | null;
+  max_duration_seconds?: number | null;
+  max_reference_images?: number | null;
+  max_reference_videos?: number | null;
+  max_reference_audio?: number | null;
+  max_total_references?: number | null;
+  supports_loras?: boolean;
+  supports_audio_input?: boolean;
+}
+
+export function supportsModelRequirements(
+  model: ModelCapabilityDescriptor,
+  requirements: ModelCapabilityRequirements = {},
+): boolean {
+  const features = model.supported_features || [];
+  const maxImages = model.max_reference_images ?? 0;
+  const maxVideos = model.max_reference_videos ?? 0;
+  const maxAudio = model.max_reference_audio ?? 0;
+  const maxTotal = model.max_total_references ?? 0;
+
+  if ((requirements.minReferenceImages ?? 0) > maxImages) return false;
+  if ((requirements.minReferenceVideos ?? 0) > maxVideos) return false;
+  if ((requirements.minReferenceAudio ?? 0) > maxAudio) return false;
+  if ((requirements.minTotalReferences ?? 0) > maxTotal) return false;
+  if (requirements.minWidth !== undefined && (model.max_width == null || model.max_width < requirements.minWidth)) return false;
+  if (requirements.minHeight !== undefined && (model.max_height == null || model.max_height < requirements.minHeight)) return false;
+  if (requirements.minDurationSeconds !== undefined && (model.max_duration_seconds == null || model.max_duration_seconds < requirements.minDurationSeconds)) return false;
+  if (requirements.requiresAudioInput && !(model.supports_audio_input || maxAudio > 0 || features.includes("audio_lock") || features.includes("image_audio_to_video") || features.includes("native_audio"))) return false;
+  if (requirements.requiresLoras && !model.supports_loras) return false;
+  return true;
+}
+
+export type ModelCatalogModality = "image" | "video" | "audio" | "text" | "analysis" | "editing";
+
+export interface ModelCatalogEntry extends ModelCapabilityDescriptor {
+  model_id: string;
+  display_name: string;
+  modality: ModelCatalogModality;
+  entry_type: "driver" | "service";
+  category: string;
+  description: string;
+  source_driver?: string | null;
+  supported_features: string[];
+  available: boolean;
+  availability_reason?: string | null;
+  requires_api_key: boolean;
+  api_key_env_var?: string | null;
+  resolution_tiers: string[];
+}
+
+export interface ModelCatalogResponse {
+  version: number;
+  models: ModelCatalogEntry[];
+}
+
+export interface ModelCatalogQuery extends ModelCapabilityRequirements {
+  modality?: ModelCatalogModality;
 }
 
 export interface PrimaryImageVersion {
@@ -911,6 +988,28 @@ export interface ProjectCanvasState {
 // Drivers
 export async function getDrivers(): Promise<DriversList> {
   const resp = await fetch(`${API_BASE}/generate/drivers`);
+  return resp.json();
+}
+
+export async function getModelCatalog(query: ModelCatalogQuery = {}): Promise<ModelCatalogResponse> {
+  const params = new URLSearchParams();
+  const queryMap: Record<string, string | number | boolean | undefined> = {
+    modality: query.modality,
+    min_reference_images: query.minReferenceImages,
+    min_reference_videos: query.minReferenceVideos,
+    min_reference_audio: query.minReferenceAudio,
+    min_width: query.minWidth,
+    min_height: query.minHeight,
+    min_duration_seconds: query.minDurationSeconds,
+    requires_audio_input: query.requiresAudioInput,
+    requires_loras: query.requiresLoras,
+  };
+  Object.entries(queryMap).forEach(([key, value]) => {
+    if (value !== undefined) params.set(key, String(value));
+  });
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  const resp = await fetch(`${API_BASE}/model-catalog${suffix}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Could not load model catalog (HTTP ${resp.status})`);
   return resp.json();
 }
 

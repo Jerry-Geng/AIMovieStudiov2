@@ -12,6 +12,7 @@ import {
   type ShotResponse,
 } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
+import { ModelSelector } from "../shared/ModelSelector";
 
 type ResolutionTier = "native" | "fast";
 type FailedShot = { shotId: string; name: string; error: string };
@@ -244,20 +245,20 @@ export function SceneVideoQueue({
         <span className="text-xs font-medium text-studio-text">场景视频队列</span>
         <label className="flex items-center gap-1 text-[10px] text-studio-muted">
           模型
-          <select
-            value={selectedDriver?.driver_id || ""}
-            onChange={(event) => {
-              const nextDriver = availableDrivers.find((driver) => driver.driver_id === event.target.value);
-              setSelectedVideoDriver(event.target.value);
+          <div className="max-w-44 min-w-32">
+            <ModelSelector
+              drivers={availableDrivers}
+              value={selectedDriver?.driver_id || ""}
+              onChange={(value) => {
+                const nextDriver = availableDrivers.find((driver) => driver.driver_id === value);
+                setSelectedVideoDriver(value);
               setResolutionTier((current) => nextDriver?.resolution_tiers?.includes(current) ? current : "native");
-            }}
-            disabled={queueBusy || controlBusy || availableDrivers.length === 0}
-            className="max-w-44 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text disabled:opacity-50"
-          >
-            {availableDrivers.map((driver) => (
-              <option key={driver.driver_id} value={driver.driver_id}>{driver.display_name}</option>
-            ))}
-          </select>
+              }}
+              requirements={{ minDurationSeconds: durationSeconds }}
+              compact
+              disabled={queueBusy || controlBusy || availableDrivers.length === 0}
+            />
+          </div>
         </label>
         {resolutionTiers.length > 1 && (
           <label className="flex items-center gap-1 text-[10px] text-studio-muted">
