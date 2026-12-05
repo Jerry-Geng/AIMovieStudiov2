@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
+from core.logic.job_ledger import upsert_job
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -479,6 +480,16 @@ def _save_render_job(job: dict):
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+    upsert_job(
+        "timeline_render",
+        job["job_id"],
+        project_id=job["project_id"],
+        status=job["status"],
+        request_snapshot=job.get("timeline"),
+        state=job,
+        result_snapshot=_public_render_job(job),
+        error=job.get("error_message"),
+    )
 
 
 def _public_render_job(job: dict) -> dict:

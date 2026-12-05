@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from core.drivers import get_audio_driver
 from core.drivers.base import AudioGenerationRequest, prune_job_store
+from core.logic.job_ledger import read_job, upsert_job
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -26,6 +27,23 @@ VAULT_DIR = Path(__file__).parent.parent / "assets"
 # In-memory job store (persists for server lifetime)
 _audio_jobs: Dict[str, dict] = {}
 _audio_status_inflight: set[str] = set()
+
+
+def _persist_audio_job(job: dict) -> None:
+    request = job.get("request") or {}
+    upsert_job(
+        "audio",
+        job["job_id"],
+        project_id=request.get("project_id"),
+        status=str(job.get("status") or "unknown"),
+        request_snapshot=request,
+        state=job,
+        result_snapshot={
+            key: value for key, value in job.items()
+            if key != "request"
+        },
+        error=job.get("error_message"),
+    )
 
 
 class AudioJobRequest(BaseModel):
@@ -92,6 +110,7 @@ async def start_audio_job(req: AudioJobRequest):
         "request": req.model_dump(),
     }
     _audio_jobs[job_id] = job
+    _persist_audio_job(job)
 
     try:
         driver = get_audio_driver(req.generator)
@@ -99,6 +118,7 @@ async def start_audio_job(req: AudioJobRequest):
             job["status"] = "failed"
             job["error_message"] = f"Unknown audio generator: {req.generator}"
             job["updated_at"] = datetime.utcnow().isoformat()
+            _persist_audio_job(job)
             raise HTTPException(status_code=400, detail=f"Unknown audio generator: {req.generator}")
 
         # Resolve input video path for foley generation
@@ -155,6 +175,7 @@ async def start_audio_job(req: AudioJobRequest):
             job["status"] = "failed"
             job["error_message"] = getattr(response, "error_message", "Generation failed")
             job["updated_at"] = datetime.utcnow().isoformat()
+            _persist_audio_job(job)
             return {
                 "job_id": job_id,
                 "status": job["status"],
@@ -165,6 +186,7 @@ async def start_audio_job(req: AudioJobRequest):
             # Async driver (e.g. ComfyUI) — job will be polled via /status/{job_id}
             job["status"] = "processing"
             job["updated_at"] = datetime.utcnow().isoformat()
+            _persist_audio_job(job)
             return {
                 "job_id": job_id,
                 "status": "processing",
@@ -223,13 +245,16 @@ async def start_audio_job(req: AudioJobRequest):
             job["duration_seconds"] = req.duration_seconds
 
         job["updated_at"] = datetime.utcnow().isoformat()
+        _persist_audio_job(job)
 
     except HTTPException:
+        _persist_audio_job(job)
         raise
     except Exception as e:
         job["status"] = "failed"
         job["error_message"] = str(e)
         job["updated_at"] = datetime.utcnow().isoformat()
+        _persist_audio_job(job)
 
     return {
         "job_id": job_id,
@@ -247,6 +272,12 @@ async def get_audio_job_status(job_id: str):
     """
     prune_job_store(_audio_jobs)
     job = _audio_jobs.get(job_id)
+    if not job:
+        record = await asyncio.to_thread(read_job, "audio", job_id)
+        saved = record.get("state") if record else None
+        if isinstance(saved, dict):
+            job = saved
+            _audio_jobs[job_id] = job
     if not job:
         raise HTTPException(status_code=404, detail="Audio job not found")
     if job_id in _audio_status_inflight:
@@ -317,6 +348,7 @@ async def get_audio_job_status(job_id: str):
                     job["status"] = "processing"
                 _audio_status_inflight.discard(job_id)
 
+    _persist_audio_job(job)
     return dict(job)
 
 

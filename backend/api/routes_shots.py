@@ -43,6 +43,7 @@ from core.logic.screenplay_assets import can_sync_screenplay_assets, sync_screen
 from core.logic.asset_primary_versions import primary_image_versions, project_primary_image_path
 from core.logic.shot_asset_references import shot_asset_reference_image
 from core.logic.video_take_recipe import restore_draft_request
+from core.logic.job_ledger import upsert_job
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -791,6 +792,21 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     )
 
     response = await driver.generate(gen_req)
+    image_job_id = getattr(response, "job_id", None)
+    if image_job_id:
+        upsert_job(
+            "image",
+            image_job_id,
+            project_id=shot_project_id,
+            status=response.status.value,
+            request_snapshot={
+                "shot_id": req.shot_id,
+                "model_id": req.model_id,
+                "request": gen_req.model_dump(),
+            },
+            result_snapshot=response.model_dump(),
+            error=getattr(response, "error_message", None),
+        )
     if response.status == GenerationStatus.FAILED:
         return response.model_dump()
 
@@ -841,6 +857,14 @@ async def check_generation_status(job_id: str, model_id: str = "qwen_image_edit"
     if not driver:
         raise HTTPException(status_code=400, detail=f"Unknown model: {model_id}")
     response = await driver.check_status(job_id)
+    upsert_job(
+        "image",
+        job_id,
+        project_id=None,
+        status=response.status.value,
+        result_snapshot=response.model_dump(),
+        error=getattr(response, "error_message", None),
+    )
     return response.model_dump()
 
 
@@ -1382,6 +1406,26 @@ VIDEO_JOB_STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "video
 _video_jobs: dict = {}
 
 
+def _persist_video_job_ledger(
+    job_id: str,
+    info: dict,
+    status: str,
+    *,
+    error: str | None = None,
+    result: dict | None = None,
+) -> None:
+    upsert_job(
+        "video",
+        job_id,
+        project_id=info.get("project_id"),
+        status=status,
+        request_snapshot=info.get("request"),
+        state=info,
+        result_snapshot=result,
+        error=error,
+    )
+
+
 def _video_job_file(project_id: str) -> Path:
     project_key = hashlib.sha256(project_id.encode("utf-8")).hexdigest()
     return VIDEO_JOB_STATE_DIR / f"{project_key}.json"
@@ -1435,6 +1479,7 @@ async def _register_video_job(job_id: str, info: dict) -> None:
     if not project_id:
         return
     try:
+        _persist_video_job_ledger(job_id, info, "processing")
         async with _vault_write_lock():
             jobs = await asyncio.to_thread(_read_video_jobs, project_id)
             jobs[job_id] = info
@@ -1826,6 +1871,13 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
     job_info = await _get_video_job(job_id)
 
     if response.status == GenerationStatus.FAILED and job_info:
+        _persist_video_job_ledger(
+            job_id,
+            job_info,
+            "failed",
+            error=response.error_message or "Video generation failed",
+            result=response.model_dump(),
+        )
         await _remove_video_job(job_id, job_info.get("project_id"))
 
     # If completed, persist the take to the shot
@@ -1917,6 +1969,12 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
                         _save_shots(project_id, shots)
 
             # Remove durable tracking only after the shot update has completed.
+            _persist_video_job_ledger(
+                job_id,
+                job_info,
+                "completed",
+                result={**response.model_dump(), "take_id": take_id, "path": local_path},
+            )
             await _remove_video_job(job_id, project_id)
 
             # Override video_url with the local vault path so the frontend
@@ -1927,6 +1985,11 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
         import traceback
         print(f"[routes_shots] error persisting video take: {e}")
         traceback.print_exc()
+        if job_info:
+            _persist_video_job_ledger(job_id, job_info, "failed", error=str(e), result=response.model_dump())
+
+    elif job_info:
+        _persist_video_job_ledger(job_id, job_info, response.status.value, result=response.model_dump())
 
     return response.model_dump()
 
@@ -2358,6 +2421,24 @@ async def _persist_long_take_job(job_id: str, job: dict) -> None:
     _long_take_jobs[job_id] = job
     try:
         await asyncio.to_thread(_write_persisted_long_take_job, job_id, job)
+        request_snapshot = {
+            key: job.get(key)
+            for key in (
+                "project_id", "shot_id", "model_id", "prompt", "negative_prompt",
+                "segment_duration", "total_duration", "aspect_ratio",
+                "camera_movement", "base_seed", "reference_image_paths",
+            )
+        }
+        await asyncio.to_thread(
+            upsert_job,
+            "long_take",
+            job_id,
+            project_id=job.get("project_id"),
+            status=str(job.get("status") or "unknown"),
+            request_snapshot=request_snapshot,
+            state=job,
+            error=job.get("error"),
+        )
     except Exception as exc:
         print(f"[long-take] could not persist job state: {type(exc).__name__}")
 

@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, Field
+from core.logic.job_ledger import upsert_job
 
 router = APIRouter()
 STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "scene_queues"
@@ -312,6 +313,24 @@ def _write_state(path: Path, state: dict) -> None:
             temp_file.flush()
             os.fsync(temp_file.fileno())
         os.replace(temp_path, path)
+        project_id = state.get("projectId")
+        batch_id = state.get("batchId") or path.stem
+        if isinstance(project_id, str) and isinstance(batch_id, str):
+            job_type = "scene_queue" if state.get("sceneId") else "project_queue"
+            request_snapshot = {
+                key: state.get(key)
+                for key in ("projectId", "sceneId", "kind", "modelId", "shotIds", "durationSeconds", "resolution")
+                if key in state
+            }
+            upsert_job(
+                job_type,
+                batch_id,
+                project_id=project_id,
+                status=str(state.get("status") or "unknown"),
+                request_snapshot=request_snapshot,
+                state=state,
+                error=state.get("errorMessage"),
+            )
     except OSError as exc:
         raise HTTPException(status_code=500, detail="Could not save scene queue state") from exc
     finally:
