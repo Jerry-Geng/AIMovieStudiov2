@@ -27,6 +27,7 @@ import { ProjectSyncControl } from "@/components/shared/ProjectSyncControl";
 import { ProjectBackupPanel } from "@/components/shared/ProjectBackupPanel";
 import { TaskCenterPanel } from "@/components/shared/TaskCenterPanel";
 import { DiscoveryPanel } from "@/components/shared/DiscoveryPanel";
+import { useWorkspaceFeedback } from "@/components/shared/WorkspaceFeedback";
 import { normalizeWorkspaceStage, WorkspaceStageNav, type WorkspaceStage } from "@/components/workspace/WorkspaceStageNav";
 
 export default function ProjectWorkspacePage() {
@@ -36,6 +37,7 @@ export default function ProjectWorkspacePage() {
   const searchParams = useSearchParams();
   const activeStage = normalizeWorkspaceStage(searchParams.get("stage"));
   const { user, loading: authLoading } = useAuth();
+  const { notify } = useWorkspaceFeedback();
   const {
     setDrivers, setAssets, setShots, setScenes,
     setTimelineProjectId,
@@ -59,6 +61,7 @@ export default function ProjectWorkspacePage() {
   const [showBackups, setShowBackups] = useState(false);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
+  const [canvasDirty, setCanvasDirty] = useState(false);
   const [assetPanelCollapsed, setAssetPanelCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [storyboardCollapsed, setStoryboardCollapsed] = useState(false);
@@ -224,11 +227,12 @@ export default function ProjectWorkspacePage() {
       } catch (e) {
         console.error("Failed to load project data:", e);
         setConnected(false);
+        notify("项目数据加载失败；请检查后端连接后重试", "error");
       }
       setLoaded(true);
     };
     init();
-  }, [projectId]);
+  }, [notify, projectId]);
 
   const refreshProject = useCallback(async () => {
     const [nextAssets, nextShots, nextScenes] = await Promise.all([fetchAssets(projectId), fetchShots(projectId), fetchScenes(projectId)]);
@@ -238,23 +242,30 @@ export default function ProjectWorkspacePage() {
   }, [projectId, setAssets, setScenes, setShots]);
 
   const selectStage = useCallback((stage: WorkspaceStage) => {
+    if (canvasDirty && stage !== activeStage && !window.confirm("画布仍有未保存更改，确认离开当前阶段吗？")) {
+      notify("已取消离开，未保存更改仍保留", "info");
+      return;
+    }
     const nextParams = new URLSearchParams(searchParams.toString());
     nextParams.set("stage", stage);
     router.replace(`/project/${encodeURIComponent(projectId)}?${nextParams.toString()}`, { scroll: false });
-  }, [projectId, router, searchParams]);
+  }, [activeStage, canvasDirty, notify, projectId, router, searchParams]);
 
   const openTaskSource = useCallback((task: ProjectTask) => {
     setShowTasks(false);
     if (task.source.stage === "canvas") {
       selectStage("canvas");
+      notify("已回到画布来源", "success");
       return;
     }
     if (task.source.stage === "timeline") {
       selectStage("timeline");
+      notify("已回到时间线来源", "success");
       return;
     }
     if (task.source.stage === "delivery") {
       selectStage("delivery");
+      notify("已回到交付来源", "success");
       return;
     }
     if (task.shot_id) {
@@ -264,7 +275,8 @@ export default function ProjectWorkspacePage() {
       setActiveInspector("shot");
     }
     selectStage("generate");
-  }, [selectStage, setActiveInspector, setSelectedSceneId, setSelectedShotId]);
+    notify("已回到镜头生成来源", "success");
+  }, [notify, selectStage, setActiveInspector, setSelectedSceneId, setSelectedShotId]);
 
   const openDiscoverySource = useCallback((item: DiscoveryResult) => {
     setShowDiscovery(false);
@@ -276,14 +288,56 @@ export default function ProjectWorkspacePage() {
       setAssetPanelCollapsed(false);
       setActiveInspector("library");
       selectStage("assets");
+      notify(`已回到素材来源：${item.title}`, "success");
       return;
     }
     if (item.kind === "workflow_template") {
       setShowSettings(true);
+      notify(`已打开模板仓库：${item.title}`, "success");
       return;
     }
     setShowSync(true);
-  }, [selectStage, setActiveInspector, setSelectedAssetId]);
+    notify(`已打开映射来源：${item.title}`, "success");
+  }, [notify, selectStage, setActiveInspector, setSelectedAssetId]);
+
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!canvasDirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [canvasDirty]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      const modifier = event.ctrlKey || event.metaKey;
+      if (modifier && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setShowDiscovery(true);
+        return;
+      }
+      if (modifier && event.shiftKey && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        setShowTasks(true);
+        return;
+      }
+      if (event.key !== "Escape") return;
+      if (showDiscovery) setShowDiscovery(false);
+      else if (showTasks) setShowTasks(false);
+      else if (showDirector) setShowDirector(false);
+      else if (showScreenplayImport) setShowScreenplayImport(false);
+      else if (showSettings) setShowSettings(false);
+      else if (showSync) setShowSync(false);
+      else if (showUsage) setShowUsage(false);
+      else if (showWorkflowShare) setShowWorkflowShare(false);
+      else if (showBackups) setShowBackups(false);
+      else if (showHistory) setShowHistory(false);
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [showBackups, showDirector, showDiscovery, showHistory, showScreenplayImport, showSettings, showSync, showTasks, showUsage, showWorkflowShare]);
 
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
@@ -360,7 +414,7 @@ export default function ProjectWorkspacePage() {
           <button
             onClick={() => setShowTasks(true)}
             className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
-            title="统一任务中心"
+            title="统一任务中心（Ctrl/Cmd+Shift+T）"
           >
             <ListTodo className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">任务</span>
@@ -370,7 +424,7 @@ export default function ProjectWorkspacePage() {
           <button
             onClick={() => setShowDiscovery(true)}
             className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
-            title="本地素材与工作流发现"
+            title="本地素材与工作流发现（Ctrl/Cmd+K）"
           >
             <FolderSearch className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">发现</span>
@@ -697,6 +751,7 @@ export default function ProjectWorkspacePage() {
               scenes={scenes}
               shots={shots}
               onOpenNode={openCanvasNode}
+              onDirtyChange={setCanvasDirty}
             />
           </main>
         )}
@@ -708,8 +763,8 @@ export default function ProjectWorkspacePage() {
       {showUsage && <UsagePanel projectId={projectId} onClose={() => setShowUsage(false)} />}
       {showWorkflowShare && <WorkflowSharePanel projectId={projectId} onClose={() => setShowWorkflowShare(false)} />}
       {showBackups && <ProjectBackupPanel projectId={projectId} onClose={() => setShowBackups(false)} onRestored={refreshProject} />}
-      {showTasks && <TaskCenterPanel projectId={projectId} onClose={() => setShowTasks(false)} onOpenSource={openTaskSource} />}
-      {showDiscovery && <DiscoveryPanel projectId={projectId} selectedSceneId={selectedSceneId} selectedShotId={selectedShotId} scenes={scenes} shots={shots} onClose={() => setShowDiscovery(false)} onOpenSource={openDiscoverySource} />}
+      {showTasks && <TaskCenterPanel projectId={projectId} onClose={() => setShowTasks(false)} onOpenSource={openTaskSource} onNotify={notify} />}
+      {showDiscovery && <DiscoveryPanel projectId={projectId} selectedSceneId={selectedSceneId} selectedShotId={selectedShotId} scenes={scenes} shots={shots} onClose={() => setShowDiscovery(false)} onOpenSource={openDiscoverySource} onNotify={notify} />}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
 
       {/* Screenplay Import Modal */}

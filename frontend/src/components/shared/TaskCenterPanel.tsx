@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock3, ExternalLink, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, X } from "lucide-react";
 import { controlProjectTask, fetchProjectTasks, type ProjectTask, type TaskControlAction } from "@/lib/api";
+import type { WorkspaceNotify } from "@/components/shared/WorkspaceFeedback";
 
 interface Props {
   projectId: string;
   onClose: () => void;
   onOpenSource?: (task: ProjectTask) => void;
+  onNotify?: WorkspaceNotify;
 }
 
 const ACTIVE_STATUSES = new Set(["pending", "queued", "running", "processing", "paused"]);
@@ -69,7 +71,7 @@ function actionIcon(action: TaskControlAction) {
         : <Square className="h-3 w-3" />;
 }
 
-export function TaskCenterPanel({ projectId, onClose, onOpenSource }: Props) {
+export function TaskCenterPanel({ projectId, onClose, onOpenSource, onNotify }: Props) {
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [activeCount, setActiveCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -121,6 +123,7 @@ export function TaskCenterPanel({ projectId, onClose, onOpenSource }: Props) {
       setBusyTaskId(task.task_id);
       setError("");
       await controlProjectTask(projectId, task, action);
+      onNotify?.(`${task.label}：已${actionLabel(action)}`, "success");
       await refresh(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `${actionLabel(action)}任务失败`);

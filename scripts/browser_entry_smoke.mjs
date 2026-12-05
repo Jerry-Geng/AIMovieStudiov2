@@ -88,7 +88,7 @@ if (projects.length > 0) {
     throw new Error(`${discoveryPath}: expected a project discovery response`);
   }
 
-  for (const stage of ["script", "canvas", "timeline", "delivery"]) {
+  for (const stage of ["script", "assets", "generate", "canvas", "timeline", "delivery"]) {
     const workspacePath = `/project/${encodeURIComponent(projectId)}?stage=${stage}`;
     const workspace = await request(workspacePath);
     const workspaceType = workspace.response.headers.get("content-type") || "";

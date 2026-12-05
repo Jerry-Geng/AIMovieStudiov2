@@ -24,6 +24,7 @@ import {
   type SceneResponse,
   type ShotResponse,
 } from "@/lib/api";
+import type { WorkspaceNotify } from "@/components/shared/WorkspaceFeedback";
 
 type Props = {
   projectId: string;
@@ -33,6 +34,7 @@ type Props = {
   shots: ShotResponse[];
   onClose: () => void;
   onOpenSource: (item: DiscoveryResult) => void;
+  onNotify?: WorkspaceNotify;
 };
 
 const KIND_OPTIONS: { value: string; label: string }[] = [
@@ -76,6 +78,7 @@ export function DiscoveryPanel({
   shots,
   onClose,
   onOpenSource,
+  onNotify,
 }: Props) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
@@ -121,6 +124,7 @@ export function DiscoveryPanel({
     setError("");
     try {
       await recordRecent(item, "open");
+      onNotify?.(`已记录来源：${item.title}`);
       onOpenSource(item);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法记录最近使用项");
@@ -140,6 +144,7 @@ export function DiscoveryPanel({
     try {
       await bindDiscoveryReference(projectId, item.id, targetType, targetId);
       setMessage(`${item.title} 已绑定到${targetLabel(targetType)}`);
+      onNotify?.(`${item.title} 已绑定到${targetLabel(targetType)}`, "success");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "绑定失败");
     } finally {
@@ -156,6 +161,7 @@ export function DiscoveryPanel({
       await recordRecent(item, "import_template");
       const summary = result.summary as { name?: string; current_version?: number } | undefined;
       setMessage(`已导入模板 ${summary?.name || item.title} · v${summary?.current_version || 1}`);
+      onNotify?.(`已导入模板 ${summary?.name || item.title}`, "success");
       await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "模板导入失败");
@@ -170,6 +176,7 @@ export function DiscoveryPanel({
       await navigator.clipboard?.writeText(value);
       await recordRecent(item, "copy_reference");
       setMessage("引用路径已复制");
+      onNotify?.("引用路径已复制", "success");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法复制引用路径");
     }

@@ -54,6 +54,7 @@ type Props = {
   scenes: SceneResponse[];
   shots: ShotResponse[];
   onOpenNode: (kind: "asset" | "scene" | "shot", id: string, sceneId?: string | null) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 const EMPTY: ProjectCanvasState = {
@@ -448,7 +449,7 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
 
 const nodeTypes: NodeTypes = { production: ProductionNodeView };
 
-function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
+function CanvasInner({ projectId, assets, scenes, shots, onOpenNode, onDirtyChange }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<CanvasNode>([]);
   const [productionGraph, setProductionGraph] = useState<ProductionGraph>(EMPTY.graph);
   const [manualEdges, setManualEdges] = useState<CanvasManualEdge[]>([]);
@@ -1265,6 +1266,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
 
   useEffect(() => {
     if (!loaded || loadError) return;
+    onDirtyChange?.(true);
     const timer = setTimeout(async () => {
       const state: ProjectCanvasState = {
         graph: productionGraph,
@@ -1281,14 +1283,20 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       saveQueue.current = operation;
       try {
         await operation;
-        if (revision === saveRevision.current) setSaveStatus("saved");
+        if (revision === saveRevision.current) {
+          setSaveStatus("saved");
+          onDirtyChange?.(false);
+        }
       } catch (error) {
         console.error("Failed to save canvas:", error);
-        if (revision === saveRevision.current) setSaveStatus("error");
+        if (revision === saveRevision.current) {
+          setSaveStatus("error");
+          onDirtyChange?.(true);
+        }
       }
     }, 650);
     return () => clearTimeout(timer);
-  }, [loaded, loadError, nodes, manualEdges, groups, viewport, productionGraph, projectId]);
+  }, [groups, loadError, loaded, manualEdges, nodes, onDirtyChange, productionGraph, projectId, viewport]);
 
   const status = saveStatus === "saving" ? "保存中…" : saveStatus === "saved" ? "已保存" :
     saveStatus === "error" ? "保存失败" : loaded ? "自动保存" : "读取中…";
@@ -1648,6 +1656,8 @@ export function ProductionCanvas(props: Props) {
       });
     return () => { current = false; };
   }, [props.active, props.projectId]);
+
+  useEffect(() => () => props.onDirtyChange?.(false), [props.onDirtyChange]);
 
   return (
     <ReactFlowProvider>
