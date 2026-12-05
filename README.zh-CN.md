@@ -89,7 +89,7 @@
 
 ### 第四阶段　故事板与批量创作
 
-- [ ] LTV-30 9 格和 25 格故事板。为场景或镜头计划提供固定宫格、自由排序和统一预览。验收要求是每格关联一个稳定镜头 ID，空格、重复和删除操作可恢复。
+- [x] LTV-30 9 格和 25 格故事板。为当前项目镜头提供固定 3×3 / 5×5 宫格、拖动交换、重复引用、统一预览和保存后撤销；每格使用稳定 `slot_id`，镜头使用稳定 `shot_id`，空格、清空和重排通过项目级版本与撤销栈恢复。已完成，代码提交 `916f3c0`，验证为定向测试 2 项、远程后端完整回归 59 项、前端生产构建、`git diff --check` 和生产 app 路由注册检查。
 - [ ] LTV-31 分镜组管理。支持从多张图片创建分镜组、从宫格切分分镜、智能排序、批量重命名和批量生成视频。验收要求是排序结果和图片到视频的对应关系持久化。
 - [ ] LTV-32 分镜行编辑。支持新增、删除、复制、排序、颜色标记、批量改景别、批量改时长和批量改提示词。验收要求是已生成结果、审核状态和来源版本按镜头 ID 保留。
 - [ ] LTV-33 多图参考包。支持角色、地点、道具、风格、首帧、尾帧和运动参考的有序分组。验收要求是按驱动能力校验数量和类型，超限时在提交前给出明确错误。
@@ -158,7 +158,7 @@
 LTV-XX [x] 功能名称，commit abcdef0，验证 测试命令
 ```
 
-当前优先顺序是 LTV-26、LTV-30、LTV-31、LTV-32、LTV-33、LTV-34、LTV-35。这些项目继续把外部 Agent 接口、故事板、分镜组、批量参数和提交前连续性检查连接成一条可审核、可恢复的生产主线。
+当前优先顺序是 LTV-31、LTV-32、LTV-33、LTV-34、LTV-35。这些项目继续把分镜组、分镜行编辑、多图参考包、批量参数和提交前连续性检查连接成一条可审核、可恢复的生产主线。
 
 ### 外部 Agent Skill 接口
 
@@ -169,6 +169,8 @@ export DIRECTOR_SKILL_TOKEN='由部署环境注入的随机长 token'
 ```
 
 请求使用 `Authorization: Bearer $DIRECTOR_SKILL_TOKEN`。只读接口为 `GET /api/director-skill/{project_id}/summary` 和 `GET /api/director-skill/{project_id}/jobs?status=&limit=`；写接口为 `POST /api/director-skill/{project_id}/sessions`、`POST /api/director-skill/{project_id}/sessions/{session_id}/creative-plans` 和 `POST /api/director-skill/{project_id}/nodes/{node_id}/run`。所有写请求都必须携带唯一的 `Idempotency-Key`，任务查询只返回状态、进度、结果摘要和错误，不返回原始请求快照。
+
+固定故事板入口位于项目主分镜区的 `Fixed storyboard`。9 格和 25 格分别保存到项目 `storyboards.json` 的独立版本；选择同一镜头可形成重复格，拖动卡片交换位置，垃圾桶清空单格，点击保存后可用撤销恢复上一版。保存使用 `expected_revision` 防止多个标签页覆盖彼此修改。
 
 ## 在 fork 分支开发
 
