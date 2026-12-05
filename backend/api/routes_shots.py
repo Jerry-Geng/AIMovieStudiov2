@@ -28,7 +28,7 @@ from core.schemas.shot import (
     ShotAssetRef, GenerationRecipe, ShotFrameGenerateRequest,
     ShotPrimaryImagePinRequest,
     ShotVariationRequest, ShotVideoGenerateRequest, RetentionLevel,
-    LongTakeRequest,
+    LongTakeRequest, TargetedEditRequest,
 )
 from core.schemas.camera import (
     CameraParams, CameraMovement, CameraAnglePreset,
@@ -401,6 +401,9 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     if not shot:
         raise HTTPException(status_code=404, detail="Shot not found")
     shot_assets = shot.get("assets", [])
+    targeted_edit = req.edit_scope is not None
+    targeted_source_version: Optional[int] = None
+    edit_instruction = ""
 
     # Load full asset records early (needed for scene context and asset descriptions)
     all_assets = _load_assets(shot_project_id) if shot else []
@@ -410,7 +413,7 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     scene_context = ""
     establishing_frame = None
     scene_obj = None
-    if shot and shot.get("scene_id"):
+    if shot and shot.get("scene_id") and not targeted_edit:
         scenes = _load_scenes(shot_project_id)
         scene_obj = next((s for s in scenes if s["id"] == shot["scene_id"]), None)
         if scene_obj:
@@ -493,6 +496,43 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
             establishing_frame = scene_obj.get("establishing_frame_path")
             if establishing_frame:
                 print(f"[routes_shots] scene has establishing frame: {establishing_frame}")
+
+    if targeted_edit:
+        source_frame_path = req.source_frame_path or shot.get("frame_image_path")
+        if not source_frame_path:
+            raise HTTPException(status_code=400, detail="Targeted edit requires the shot to have a source frame")
+        recipe_params = (shot.get("generation_recipe") or {}).get("params") or {}
+        stored_frame_version = shot.get("frame_revision") or recipe_params.get("frame_revision") or 1
+        try:
+            targeted_source_version = req.source_frame_version or int(stored_frame_version)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Shot frame revision is invalid; regenerate the source frame first") from exc
+        establishing_frame = source_frame_path
+
+        target_binding = None
+        if req.target_asset_id:
+            target_binding = next((item for item in shot_assets if item.get("asset_id") == req.target_asset_id), None)
+            if not target_binding:
+                raise HTTPException(status_code=400, detail="Target asset is not bound to this shot")
+            target_name = req.target_asset_name or target_binding.get("asset_name") or req.target_asset_id
+            edit_instruction = f"Only modify {target_name}; preserve every other person, clothing, background, camera composition, lighting and identity exactly"
+        elif req.edit_scope in {"character", "expression", "wardrobe"}:
+            raise HTTPException(status_code=400, detail=f"{req.edit_scope} edit requires a target asset")
+        else:
+            edit_instruction = "Only modify the requested region; preserve every other visible detail exactly"
+
+        if req.edit_scope == "region":
+            required_region_keys = {"x", "y", "width", "height"}
+            if not req.edit_region or not required_region_keys.issubset(req.edit_region):
+                raise HTTPException(status_code=400, detail="Region edit requires normalized x, y, width and height")
+            if any(value < 0 or value > 1 for value in req.edit_region.values()):
+                raise HTTPException(status_code=400, detail="Region coordinates must be normalized to 0..1")
+            edit_instruction += f" inside normalized region {req.edit_region}"
+
+        # The source frame is the identity anchor.  A targeted subject edit
+        # receives only that subject's bound asset as the additional visual
+        # reference, preventing unrelated cast members from competing with it.
+        shot_assets = [target_binding] if target_binding else []
 
     # Separate assets by role for multi-reference workflow
     print(f"[routes_shots] shot_assets={len(shot_assets)}, scene_id={shot.get('scene_id') if shot else 'none'}")
@@ -688,7 +728,7 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     ref_paths = []
     if establishing_frame:
         ref_paths.append(establishing_frame)
-        if prev_frame_image and prev_frame_image != establishing_frame:
+        if prev_frame_image and prev_frame_image != establishing_frame and not targeted_edit:
             ref_paths.append(prev_frame_image)
             print(f"[routes_shots] ref_paths (subsequent): establishing + prev shot frame")
         else:
@@ -715,6 +755,8 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     )
     if req.model_id == "qwen_image_edit" and not (req.prompt_override and req.prompt_override.strip()):
         effective_prompt = build_qwen_reference_prompt(effective_prompt, shot_assets, asset_map, ref_paths, establishing_frame)
+    if edit_instruction:
+        effective_prompt = f"{effective_prompt} {edit_instruction}."
     if len(effective_prompt) > 4000:
         raise HTTPException(status_code=400, detail="The combined shot prompt and recipe instructions exceed 4000 characters. Shorten the prompt or asset descriptions.")
 
@@ -779,6 +821,15 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     # Merge caller-supplied extra_params (e.g. loras)
     if req.extra_params:
         extra_params.update(req.extra_params)
+    if targeted_edit:
+        extra_params.update({
+            "edit_scope": req.edit_scope,
+            "target_asset_id": req.target_asset_id,
+            "target_asset_name": req.target_asset_name,
+            "edit_region": req.edit_region,
+            "source_frame_path": establishing_frame,
+            "source_frame_version": targeted_source_version,
+        })
 
     gen_req = ImageGenerationRequest(
         prompt=effective_prompt,
@@ -834,6 +885,15 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
                 "prompt_override": req.prompt_override,
                 "composition_preset": req.composition_preset,
                 "loras": extra_params.get("loras", []),
+                "frame_revision": (targeted_source_version + 1) if targeted_edit and targeted_source_version is not None else shot.get("frame_revision", 1),
+                "edit": {
+                    "scope": req.edit_scope,
+                    "target_asset_id": req.target_asset_id,
+                    "target_asset_name": req.target_asset_name,
+                    "region": req.edit_region,
+                    "source_frame_path": establishing_frame,
+                    "source_frame_version": targeted_source_version,
+                } if targeted_edit else None,
             },
             reference_paths=ref_paths,
             denoise=denoise,
@@ -843,11 +903,46 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
             for latest in shots:
                 if latest["id"] == req.shot_id:
                     latest["generation_recipe"] = recipe.model_dump()
+                    if targeted_edit and targeted_source_version is not None:
+                        latest["frame_revision"] = targeted_source_version + 1
                     latest["status"] = ShotStatus.PLANNED.value
                     _save_shots(shot_project_id, shots)
                     break
 
     return response.model_dump()
+
+
+@router.post("/targeted-edit")
+async def generate_targeted_edit(req: TargetedEditRequest):
+    """Run a scoped edit against the current frame and preserve its provenance."""
+    shot = _find_shot(req.project_id, req.shot_id)
+    if not shot:
+        raise HTTPException(status_code=404, detail="Shot not found")
+    source_frame = req.source_frame_path or shot.get("frame_image_path")
+    if not source_frame:
+        raise HTTPException(status_code=400, detail="Targeted edit requires a current frame")
+    recipe_params = (shot.get("generation_recipe") or {}).get("params") or {}
+    frame_request = ShotFrameGenerateRequest(
+        shot_id=req.shot_id,
+        prompt=req.prompt,
+        negative_prompt=req.negative_prompt,
+        model_id=req.model_id,
+        width=req.width or recipe_params.get("width") or 1024,
+        height=req.height or recipe_params.get("height") or 1024,
+        seed=req.seed,
+        denoise=req.denoise,
+        cfg=req.cfg,
+        steps=req.steps,
+        reference_image_paths=req.reference_image_paths,
+        extra_params=req.extra_params,
+        edit_scope=req.edit_scope,
+        target_asset_id=req.target_asset_id,
+        target_asset_name=req.target_asset_name,
+        edit_region=req.edit_region,
+        source_frame_path=source_frame,
+        source_frame_version=req.source_frame_version,
+    )
+    return await generate_shot_frame(frame_request)
 
 
 @router.get("/status/{job_id}")

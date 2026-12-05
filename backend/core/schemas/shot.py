@@ -7,7 +7,7 @@ including model, seed, prompts, references, and camera parameters.
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from .camera import CameraParams, CameraMovement
@@ -138,6 +138,9 @@ class ShotCreateRequest(BaseModel):
     hidden: bool = Field(default=False, description="Hidden from storyboard (scratch/freestyle shots)")
 
 
+TargetedEditScope = Literal["full_frame", "character", "expression", "wardrobe", "region"]
+
+
 class ShotFrameGenerateRequest(BaseModel):
     """Request to generate a storyboard frame for a shot."""
     shot_id: str
@@ -157,6 +160,35 @@ class ShotFrameGenerateRequest(BaseModel):
     zoom: Optional[float] = None
     prompt_override: Optional[str] = None
     extra_params: Dict[str, Any] = Field(default_factory=dict, description="Model-specific extra params (e.g. loras, cfg, steps)")
+    edit_scope: Optional[TargetedEditScope] = Field(default=None, description="Optional targeted edit scope; keeps the source frame and selected subject/region in the recipe")
+    target_asset_id: Optional[str] = Field(default=None, max_length=128)
+    target_asset_name: Optional[str] = Field(default=None, max_length=200)
+    edit_region: Optional[Dict[str, float]] = Field(default=None, description="Normalized x/y/width/height region for a local edit")
+    source_frame_path: Optional[str] = Field(default=None, max_length=2048)
+    source_frame_version: Optional[int] = Field(default=None, ge=1)
+
+
+class TargetedEditRequest(BaseModel):
+    """Edit the current frame while recording exactly what was targeted."""
+    project_id: str = Field(default="default")
+    shot_id: str
+    prompt: str = Field(min_length=1, max_length=4000)
+    model_id: str = Field(default="qwen_image_edit")
+    negative_prompt: Optional[str] = Field(default=None, max_length=2000)
+    edit_scope: TargetedEditScope = "full_frame"
+    target_asset_id: Optional[str] = Field(default=None, max_length=128)
+    target_asset_name: Optional[str] = Field(default=None, max_length=200)
+    edit_region: Optional[Dict[str, float]] = None
+    source_frame_path: Optional[str] = Field(default=None, max_length=2048)
+    source_frame_version: Optional[int] = Field(default=None, ge=1)
+    width: Optional[int] = Field(default=None, ge=256, le=4096)
+    height: Optional[int] = Field(default=None, ge=256, le=4096)
+    seed: Optional[int] = Field(default=None, ge=0)
+    denoise: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    cfg: Optional[float] = None
+    steps: Optional[int] = Field(default=None, ge=1, le=200)
+    reference_image_paths: List[str] = Field(default_factory=list)
+    extra_params: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ShotVariationRequest(BaseModel):

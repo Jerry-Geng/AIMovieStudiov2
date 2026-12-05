@@ -22,6 +22,7 @@ import { CheckpointOverride } from "../shared/CheckpointOverride";
 import { Lightbox } from "../shared/Lightbox";
 import { MultiAnglePanel } from "./MultiAnglePanel";
 import { VariationPanel } from "./VariationPanel";
+import { TargetedEditPanel } from "./TargetedEditPanel";
 import { RetakePanel } from "./RetakePanel";
 import { ReferencePackagePanel } from "./ReferencePackagePanel";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
@@ -474,6 +475,11 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
           {/* Shot Variation */}
           {shot.frame_image_path && (
             <VariationPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
+          )}
+
+          {/* Targeted subject / region edit */}
+          {shot.frame_image_path && (
+            <TargetedEditPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
           )}
 
           {/* Last frame continuity */}

@@ -1641,6 +1641,43 @@ export async function generateShotFrame(
   return resp.json();
 }
 
+export type TargetedEditScope = "full_frame" | "character" | "expression" | "wardrobe" | "region";
+
+export interface TargetedEditRequest {
+  project_id: string;
+  shot_id: string;
+  prompt: string;
+  model_id?: string;
+  negative_prompt?: string;
+  edit_scope: TargetedEditScope;
+  target_asset_id?: string;
+  target_asset_name?: string;
+  edit_region?: { x: number; y: number; width: number; height: number };
+  source_frame_path?: string;
+  source_frame_version?: number;
+  width?: number;
+  height?: number;
+  seed?: number;
+  denoise?: number;
+  cfg?: number;
+  steps?: number;
+  reference_image_paths?: string[];
+  extra_params?: Record<string, any>;
+}
+
+export async function generateTargetedShotEdit(req: TargetedEditRequest): Promise<GenerationResponse> {
+  const resp = await fetch(`${API_BASE}/shots/targeted-edit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...req, model_id: req.model_id || "qwen_image_edit" }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({}));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Targeted edit failed (HTTP ${resp.status})`);
+  }
+  return resp.json();
+}
+
 export async function checkShotFrameStatus(jobId: string, modelId: string): Promise<GenerationResponse> {
   const resp = await fetch(`${API_BASE}/shots/status/${jobId}?model_id=${modelId}`);
   if (!resp.ok) throw new Error(`Shot frame status check failed (HTTP ${resp.status})`);
