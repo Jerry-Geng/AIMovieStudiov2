@@ -3,10 +3,11 @@
 import { useState, useEffect } from "react";
 import { useStudioStore } from "@/lib/store";
 import { AssetPrimaryVersions } from "./AssetPrimaryVersions";
+import { AssetUsagePanel } from "./AssetUsagePanel";
 import {
   generateAssetSheet, generateTurnaroundSheet, checkGenerationStatus, saveGeneratedToAsset, fetchAssets,
   analyzeCharacter, checkAnalysisStatus, updateAsset,
-  getDrivers, getAssetThumbnailUrl, type AssetResponse, type DriverInfo,
+  getDrivers, getAssetThumbnailUrl, type AssetResponse, type AssetUsageTarget, type DriverInfo,
 } from "@/lib/api";
 import {
   Layers, Loader2, X, Save, Download, Check, Sparkles, Cloud, HardDrive, Lock, Wand2, ZoomIn,
@@ -84,9 +85,10 @@ const sheetTemplates: Record<string, SheetTemplate[]> = {
 interface Props {
   projectId: string;
   asset: AssetResponse;
+  onOpenUsage: (target: AssetUsageTarget) => void;
 }
 
-export function AssetDetailPanel({ projectId, asset }: Props) {
+export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
   const { setSelectedAssetId, setAssets } = useStudioStore();
 
   const [generating, setGenerating] = useState(false);
@@ -438,6 +440,7 @@ export function AssetDetailPanel({ projectId, asset }: Props) {
             }))}
             onPreview={setLightboxUrl}
           />
+          <AssetUsagePanel key={asset.id} projectId={projectId} asset={asset} onOpen={onOpenUsage} />
 
           {/* Generation metadata */}
           {asset.generation_prompt && (

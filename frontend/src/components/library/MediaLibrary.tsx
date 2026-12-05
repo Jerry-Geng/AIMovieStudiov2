@@ -15,6 +15,7 @@ import {
   Search, Send, Check, Clapperboard, Camera, Palette, Wand2, Play,
 } from "lucide-react";
 import { AssetDetailPanel } from "./AssetDetailPanel";
+import type { AssetUsageTarget } from "@/lib/api";
 
 const typeIcons: Record<string, any> = {
   character: User,
@@ -38,6 +39,7 @@ const typeFilters = [
 interface AssetLibraryProps {
   projectId: string;
   mode?: "default" | "timeline" | "camera";
+  onOpenUsage: (target: AssetUsageTarget) => void;
 }
 
 function AudioRow({
@@ -116,7 +118,7 @@ function AudioRow({
   );
 }
 
-export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps) {
+export function AssetLibrary({ projectId, mode = "default", onOpenUsage }: AssetLibraryProps) {
   const {
     assets, setAssets, selectedAssetId, setSelectedAssetId,
     addTimelineClip, addAudioTrack, timeline, removeTimelineClipsBySourceId,
@@ -795,7 +797,7 @@ export function AssetLibrary({ projectId, mode = "default" }: AssetLibraryProps)
       </div>
 
       {selectedAsset && (
-        <AssetDetailPanel projectId={projectId} asset={selectedAsset} />
+        <AssetDetailPanel projectId={projectId} asset={selectedAsset} onOpenUsage={onOpenUsage} />
       )}
 
         {/* ===== VIDEO CLIPS (by scene, includes uploaded) ===== */}

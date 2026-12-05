@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
   indexScreenplayCharacters,
@@ -86,9 +86,10 @@ const SCREENPLAY_CAMERA_MOVEMENTS = [
 const screenplayCameraMovementLabel = (preset: string) =>
   SCREENPLAY_CAMERA_MOVEMENTS.find((movement) => movement.value === preset)?.label ?? preset.replace(/_/g, " ");
 
-export function ScenePanel({ projectId, planRequest }: {
+export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
   projectId: string;
   planRequest: { sceneId: string; index: number } | null;
+  onPlanRequestHandled: () => void;
 }) {
   const { scenes, setScenes, selectedSceneId, setSelectedSceneId, setShots } = useStudioStore();
   const [showCreate, setShowCreate] = useState(false);
@@ -104,7 +105,6 @@ export function ScenePanel({ projectId, planRequest }: {
   const [copiedShotKey, setCopiedShotKey] = useState<string | null>(null);
   const [enlargedBreakdown, setEnlargedBreakdown] = useState<string | null>(null);
   const [focusedPlanIndex, setFocusedPlanIndex] = useState<number | null>(null);
-  const focusedPlanRef = useRef<HTMLDivElement>(null);
   const [editingBreakdownSceneId, setEditingBreakdownSceneId] = useState<string | null>(null);
   const [breakdownDraft, setBreakdownDraft] = useState<SceneScriptBreakdownShot[]>([]);
   const [screenplayCharacterAssets, setScreenplayCharacterAssets] = useState<AssetResponse[]>([]);
@@ -134,13 +134,13 @@ export function ScenePanel({ projectId, planRequest }: {
     setEditingBreakdownSceneId(null);
     setFocusedPlanIndex(planRequest.index);
     setEnlargedBreakdown(planRequest.sceneId);
-  }, [planRequest]);
+    onPlanRequestHandled();
+  }, [planRequest, onPlanRequestHandled]);
 
-  useEffect(() => {
-    if (!enlargedBreakdown || focusedPlanIndex === null) return;
-    focusedPlanRef.current?.scrollIntoView({ block: "nearest" });
-    focusedPlanRef.current?.focus({ preventScroll: true });
-  }, [enlargedBreakdown, focusedPlanIndex, editingBreakdownSceneId]);
+  const focusPlanEntry = useCallback((entry: HTMLDivElement | null) => {
+    entry?.scrollIntoView({ block: "nearest" });
+    entry?.focus({ preventScroll: true });
+  }, []);
 
   // Close enlarged breakdown overlay on Escape
   useEffect(() => {
@@ -1176,7 +1176,7 @@ export function ScenePanel({ projectId, planRequest }: {
                         const originalSource = source.imported_source ?? source;
                         const blocks = originalSource.dialogue_blocks ?? [];
                         return (
-                          <div key={bdIdx} ref={bdIdx === focusedPlanIndex ? focusedPlanRef : null}
+                          <div key={bdIdx} ref={bdIdx === focusedPlanIndex ? focusPlanEntry : null}
                             tabIndex={bdIdx === focusedPlanIndex ? -1 : undefined}
                             className="rounded-xl bg-studio-bg border border-studio-border p-4 space-y-3 focus:border-studio-accent">
                             <div className="text-xs font-semibold text-studio-muted">{bdIdx + 1}. {source.name}</div>
@@ -1388,7 +1388,7 @@ export function ScenePanel({ projectId, planRequest }: {
                         bd.transition,
                       ].filter(Boolean).join("\n\n") || bd.description || bd.name;
                       return (
-                        <div key={bdIdx} ref={bdIdx === focusedPlanIndex ? focusedPlanRef : null}
+                        <div key={bdIdx} ref={bdIdx === focusedPlanIndex ? focusPlanEntry : null}
                           tabIndex={bdIdx === focusedPlanIndex ? -1 : undefined}
                           className="group/bd rounded-xl bg-studio-bg border border-studio-border p-4 focus:border-studio-accent">
                           <div className="flex items-center gap-2 mb-2">

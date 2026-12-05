@@ -1,5 +1,7 @@
 """Resolve storyboard reference selections against the project asset library."""
 
+from dataclasses import dataclass
+
 from core.logic.scene_recipe import sync_scene_recipe_into_shot
 
 
@@ -19,16 +21,30 @@ def _location_name(scene: dict) -> str:
     return heading.split(" - ", 1)[0].strip()
 
 
-def build_screenplay_assets(item: dict, scene: dict, project_assets: list[dict]) -> list[dict]:
+@dataclass(frozen=True)
+class ScreenplayAssetIndex:
+    by_id: dict[str, dict]
+    by_name: dict[tuple[str, str], list[dict]]
+
+
+def index_screenplay_assets(project_assets: list[dict]) -> ScreenplayAssetIndex:
     assets_by_id = {asset["id"]: asset for asset in project_assets if asset.get("id")}
     by_name: dict[tuple[str, str], list[dict]] = {}
     for asset in assets_by_id.values():
         name = _asset_name(asset.get("name") or "")
         if name and asset.get("primary_image"):
             by_name.setdefault((asset.get("type") or "", name), []).append(asset)
+    return ScreenplayAssetIndex(assets_by_id, by_name)
+
+
+def build_screenplay_assets(
+    item: dict, scene: dict, project_assets: list[dict] | ScreenplayAssetIndex,
+) -> list[dict]:
+    index = index_screenplay_assets(project_assets) if isinstance(project_assets, list) else project_assets
+    assets_by_id = index.by_id
 
     def uniquely_named(kind: str, name: str):
-        matches = by_name.get((kind, _asset_name(name)), [])
+        matches = index.by_name.get((kind, _asset_name(name)), [])
         return matches[0] if len(matches) == 1 else None
 
     selected: dict[str, dict] = {}
@@ -47,7 +63,7 @@ def build_screenplay_assets(item: dict, scene: dict, project_assets: list[dict])
     default_location = (scene.get("defaults") or {}).get("location_id")
     if default_location:
         add(assets_by_id.get(default_location), "location")
-    elif not any(ref.get("asset_type") == "location" for ref in scene.get("reference_assets", [])):
+    elif not any(ref.get("asset_type") == "location" for ref in scene.get("reference_assets") or []):
         add(uniquely_named("location", _location_name(scene)), "location")
 
     characters = item.get("character_asset_ids")

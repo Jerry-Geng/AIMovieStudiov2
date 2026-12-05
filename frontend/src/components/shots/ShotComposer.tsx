@@ -21,9 +21,12 @@ import {
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 import { type PreviousShotAngle } from "./CameraAngleWidget";
 
-export function ShotComposer({ projectId, onRevealInspector }: {
+export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpenPlan, onPlanRequestHandled }: {
   projectId: string;
   onRevealInspector: () => void;
+  planRequest: { sceneId: string; index: number } | null;
+  onOpenPlan: (sceneId: string, index: number) => void;
+  onPlanRequestHandled: () => void;
 }) {
   const {
     shots, setShots, selectedShotId, setSelectedShotId, selectedSceneId, setSelectedSceneId,
@@ -33,7 +36,6 @@ export function ShotComposer({ projectId, onRevealInspector }: {
 
   const [showCreate, setShowCreate] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
-  const [planRequest, setPlanRequest] = useState<{ sceneId: string; index: number } | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const restoredQueueProjectRef = useRef<string | null>(null);
   const selectedSceneIdRef = useRef(selectedSceneId);
@@ -240,7 +242,7 @@ export function ShotComposer({ projectId, onRevealInspector }: {
 
   return (
     <div className="flex h-full">
-      <ScenePanel projectId={projectId} planRequest={planRequest} />
+      <ScenePanel projectId={projectId} planRequest={planRequest} onPlanRequestHandled={onPlanRequestHandled} />
 
       <div className="flex-1 flex overflow-hidden">
         <div className="flex-1 overflow-auto p-5">
@@ -279,10 +281,7 @@ export function ShotComposer({ projectId, onRevealInspector }: {
             scenes={scenes}
             storyboardOpen={storyboardOpen}
             onCloseStoryboard={() => setStoryboardOpen(false)}
-            onOpenPlan={(sceneId, index) => {
-              setSelectedSceneId(sceneId);
-              setPlanRequest({ sceneId, index });
-            }}
+            onOpenPlan={onOpenPlan}
             onOpenShot={(inspector, sceneId, shotId) => {
               setSelectedSceneId(sceneId);
               setSelectedShotId(shotId || null);

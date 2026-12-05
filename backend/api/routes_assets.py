@@ -27,6 +27,7 @@ from core.schemas.asset import (
     AssetGenerateRequest, AssetResponse,
 )
 from core.logic.asset_primary_versions import primary_image_versions, project_primary_image_path
+from core.logic.asset_usage import build_asset_usage
 
 router = APIRouter()
 
@@ -488,6 +489,28 @@ async def get_asset(project_id: str, asset_id: str):
     if not a:
         raise HTTPException(status_code=404, detail="Asset not found")
     return _asset_to_response(a)
+
+
+@router.get("/{project_id}/{asset_id}/usage")
+async def get_asset_usage(project_id: str, asset_id: str):
+    folder = _version_asset_folder(project_id, asset_id)
+
+    def read_usage():
+        def read_index(name: str) -> list[dict]:
+            try:
+                with (folder.parent / name).open(encoding="utf-8") as source:
+                    records = json.load(source)
+            except FileNotFoundError:
+                return []
+            return [item for item in records if item.get("project_id", project_id) == project_id]
+
+        project_assets = read_index("assets.json")
+        asset = next((item for item in project_assets if item["id"] == asset_id), None)
+        if not asset:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return build_asset_usage(asset, project_assets, read_index("scenes.json"), read_index("shots.json"))
+
+    return await asyncio.to_thread(read_usage)
 
 
 @router.put("/{project_id}/{asset_id}")

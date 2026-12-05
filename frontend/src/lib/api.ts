@@ -247,6 +247,31 @@ export interface AssetResponse {
   updated_at: string;
 }
 
+export type AssetUsageTarget =
+  | { kind: "scene"; sceneId: string }
+  | { kind: "plan"; sceneId: string; index: number }
+  | { kind: "shot"; sceneId: string | null; shotId: string };
+
+export type AssetUsageSource =
+  | "scene_default" | "scene_reference" | "heading_match"
+  | "plan_selection" | "dialogue_match" | "scene_inherited" | "plan_synced"
+  | "shot_manual" | "existing_binding";
+
+export interface AssetUsage {
+  scenes: { scene_id: string; name: string; sources: AssetUsageSource[] }[];
+  plans: { scene_id: string; scene_name: string; plan_index: number; name: string; sources: AssetUsageSource[] }[];
+  shots: {
+    shot_id: string;
+    scene_id: string | null;
+    scene_name: string | null;
+    name: string;
+    sources: AssetUsageSource[];
+    reference_kind: "pinned" | "current" | "sheet" | "snapshot" | "missing";
+    reference_version: number | null;
+    hidden: boolean;
+  }[];
+}
+
 export interface GenerationResponse {
   job_id: string;
   status: string;
@@ -726,6 +751,16 @@ export function uploadPrimaryImageVersion(projectId: string, assetId: string, fi
 
 export function activatePrimaryImageVersion(projectId: string, assetId: string, version: number): Promise<AssetResponse> {
   return postPrimaryImageVersion(projectId, assetId, `/${version}/activate`);
+}
+
+export async function fetchAssetUsage(projectId: string, assetId: string, signal?: AbortSignal): Promise<AssetUsage> {
+  const url = `${API_BASE}/assets/${encodeURIComponent(projectId)}/${encodeURIComponent(assetId)}/usage`;
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(typeof payload.detail === "string" ? payload.detail : `Could not load asset usage (HTTP ${response.status})`);
+  }
+  return response.json();
 }
 
 export async function uploadAsset(projectId: string, name: string, type: string, file: File, description?: string): Promise<AssetResponse> {

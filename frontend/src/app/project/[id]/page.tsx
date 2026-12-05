@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useParams } from "next/navigation";
 import { useStudioStore } from "@/lib/store";
-import { getDrivers, fetchAssets, fetchShots, fetchScenes } from "@/lib/api";
+import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget } from "@/lib/api";
 import { AssetLibrary } from "@/components/library/MediaLibrary";
 import { ShotComposer } from "@/components/shots/ShotComposer";
 import { InspectorPanel } from "@/components/studio/InspectorPanel";
@@ -42,6 +42,7 @@ export default function ProjectWorkspacePage() {
   const [assetPanelCollapsed, setAssetPanelCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [storyboardCollapsed, setStoryboardCollapsed] = useState(false);
+  const [planRequest, setPlanRequest] = useState<{ sceneId: string; index: number } | null>(null);
   const [timelineDockHeight, setTimelineDockHeight] = useState(45); // percentage
   const [dockTab, setDockTab] = useState<"timeline" | "previs">("timeline");
   const dragRef = useRef<HTMLDivElement | null>(null);
@@ -103,6 +104,29 @@ export default function ProjectWorkspacePage() {
       setActiveInspector("generate");
     }
   }, [setActiveInspector, setSelectedAssetId, setSelectedSceneId, setSelectedShotId]);
+
+  const clearPlanRequest = useCallback(() => setPlanRequest(null), []);
+
+  const openPlanEntry = useCallback((sceneId: string, index: number) => {
+    setSelectedSceneId(sceneId);
+    setPlanRequest({ sceneId, index });
+  }, [setSelectedSceneId]);
+
+  const openAssetUsage = useCallback((target: AssetUsageTarget) => {
+    setSelectedAssetId(null);
+    setStoryboardCollapsed(false);
+    if (target.kind === "plan") {
+      openCanvasNode("scene", target.sceneId);
+      openPlanEntry(target.sceneId, target.index);
+      return;
+    }
+    if (target.kind === "shot") {
+      setInspectorCollapsed(false);
+      openCanvasNode("shot", target.shotId, target.sceneId);
+    } else {
+      openCanvasNode("scene", target.sceneId);
+    }
+  }, [openCanvasNode, openPlanEntry, setSelectedAssetId]);
 
   // Drag-to-resize for timeline dock
   useEffect(() => {
@@ -304,7 +328,7 @@ export default function ProjectWorkspacePage() {
                   </button>
                 </div>
                 <div className="flex-1 overflow-y-auto">
-                  <AssetLibrary projectId={projectId} mode={sidebarMode} />
+                  <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} />
                 </div>
               </div>
             )}
@@ -366,7 +390,13 @@ export default function ProjectWorkspacePage() {
               {!storyboardCollapsed && (
                 <div className="flex-1 overflow-hidden min-h-0 flex flex-col" style={timelineDockOpen ? { height: `${100 - timelineDockHeight}%` } : undefined}>
                   <div className="flex-1 overflow-hidden min-h-0">
-                    <ShotComposer projectId={projectId} onRevealInspector={() => setInspectorCollapsed(false)} />
+                    <ShotComposer
+                      projectId={projectId}
+                      onRevealInspector={() => setInspectorCollapsed(false)}
+                      planRequest={planRequest}
+                      onOpenPlan={openPlanEntry}
+                      onPlanRequestHandled={clearPlanRequest}
+                    />
                   </div>
                 </div>
               )}
