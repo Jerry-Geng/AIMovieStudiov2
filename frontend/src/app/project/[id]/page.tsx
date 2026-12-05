@@ -366,7 +366,7 @@ export default function ProjectWorkspacePage() {
               {!storyboardCollapsed && (
                 <div className="flex-1 overflow-hidden min-h-0 flex flex-col" style={timelineDockOpen ? { height: `${100 - timelineDockHeight}%` } : undefined}>
                   <div className="flex-1 overflow-hidden min-h-0">
-                    <ShotComposer projectId={projectId} />
+                    <ShotComposer projectId={projectId} onRevealInspector={() => setInspectorCollapsed(false)} />
                   </div>
                 </div>
               )}

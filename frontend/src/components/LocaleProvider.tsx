@@ -11,6 +11,7 @@ const LocaleContext = createContext<LocaleContextValue>({
 });
 
 const EN_TO_ZH: Record<string, string> = {
+  "Project storyboard sheet": "全剧分镜表",
   "Approved source draft": "审核草稿来源",
   "(animated)": "（动画）",
   "(not supported by this model)": "（此模型不支持）",
@@ -831,6 +832,10 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
       {children}
     </LocaleContext.Provider>
   );
+}
+
+export function useStudioLocale(): Locale {
+  return useContext(LocaleContext).locale;
 }
 
 export function LocaleSwitcher() {

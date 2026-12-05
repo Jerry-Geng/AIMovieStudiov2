@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   fetchProjectQueue,
   fetchShots,
@@ -15,10 +15,13 @@ import {
   type ShotResponse,
 } from "@/lib/api";
 import { getProjectFastDraftReview } from "@/lib/projectQueueReview";
+import { buildStoryboardSheetRows } from "@/lib/storyboardSheet";
 import { useStudioStore } from "@/lib/store";
+import { StoryboardSheet } from "./StoryboardSheet";
 import { Clapperboard, Image as ImageIcon, Loader2, Pause, Play, RotateCw } from "lucide-react";
 
 const emptySnapshot: ProjectQueueSnapshot = { state: null, currentQueue: null };
+const emptyShots: ShotResponse[] = [];
 
 function orderedScenes(scenes: SceneResponse[]): SceneResponse[] {
   return scenes
@@ -64,16 +67,29 @@ export function ProjectBatchQueues({
   projectId,
   scenes,
   onOpenShot,
+  storyboardOpen,
+  onCloseStoryboard,
+  onOpenPlan,
 }: {
   projectId: string;
   scenes: SceneResponse[];
-  onOpenShot: (inspector: "shot" | "camera", sceneId: string, shotId?: string) => void;
+  onOpenShot: (inspector: "shot" | "camera", sceneId: string | null, shotId?: string) => void;
+  storyboardOpen: boolean;
+  onCloseStoryboard: () => void;
+  onOpenPlan: (sceneId: string, index: number) => void;
 }) {
   const {
     imageDrivers, videoDrivers,
     selectedStoryboardDriver, selectedVideoDriver, setSelectedVideoDriver,
   } = useStudioStore();
-  const [projectShots, setProjectShots] = useState<ShotResponse[]>([]);
+  const currentProjectRef = useRef(projectId);
+  currentProjectRef.current = projectId;
+  const shotsRequest = useRef(0);
+  const [shotList, setShotList] = useState({
+    projectId, shots: null as ShotResponse[] | null, loading: true, error: null as string | null,
+  });
+  const haveProjectShots = shotList.projectId === projectId && shotList.shots !== null;
+  const projectShots = (haveProjectShots ? shotList.shots : null) ?? emptyShots;
   const [queues, setQueues] = useState<Record<SceneQueueKind, ProjectQueueSnapshot>>({
     frame: emptySnapshot,
     video: emptySnapshot,
@@ -91,7 +107,7 @@ export function ProjectBatchQueues({
   const resolutionTiers = selectedVideo?.resolution_tiers?.length ? selectedVideo.resolution_tiers : ["native"];
   const activeResolution: "native" | "fast" = resolutionTiers.includes(resolution) ? resolution : "native";
   const frameModelId = selectedStoryboardDriver || imageDrivers[0]?.driver_id || "";
-  const ordered = useMemo(() => orderedScenes(scenes), [scenes]);
+  const ordered = useMemo(() => orderedScenes(scenes.filter((scene) => scene.project_id === projectId)), [scenes, projectId]);
   const framePlans = useMemo(
     () => buildScenePlans("frame", ordered, projectShots, "native"),
     [ordered, projectShots],
@@ -104,10 +120,31 @@ export function ProjectBatchQueues({
     () => getProjectFastDraftReview(ordered, projectShots),
     [ordered, projectShots],
   );
+  const storyboardRows = useMemo(
+    () => storyboardOpen && haveProjectShots ? buildStoryboardSheetRows(projectId, ordered, projectShots, queues) : [],
+    [storyboardOpen, haveProjectShots, projectId, ordered, projectShots, queues],
+  );
 
   const refreshShots = useCallback(async () => {
-    const fresh = await fetchShots(projectId);
-    setProjectShots(fresh);
+    const request = ++shotsRequest.current;
+    setShotList((previous) => previous.projectId === projectId
+      ? { ...previous, loading: true }
+      : { projectId, shots: null, loading: true, error: null });
+    try {
+      const fresh = await fetchShots(projectId);
+      if (!Array.isArray(fresh)) throw new Error("Invalid shot list");
+      if (request === shotsRequest.current) {
+        setShotList({ projectId, shots: fresh, loading: false, error: null });
+      }
+      return fresh;
+    } catch (error) {
+      if (request === shotsRequest.current) setShotList((previous) => ({
+        ...previous,
+        loading: false,
+        error: error instanceof Error ? error.message : "Request failed",
+      }));
+      throw error;
+    }
   }, [projectId]);
 
   const refreshQueues = useCallback(async () => {
@@ -115,6 +152,7 @@ export function ProjectBatchQueues({
       fetchProjectQueue(projectId, "frame"),
       fetchProjectQueue(projectId, "video"),
     ]);
+    if (currentProjectRef.current !== projectId) return;
     setQueues((current) => ({
       frame: frameResult.status === "fulfilled" ? frameResult.value : current.frame,
       video: videoResult.status === "fulfilled" ? videoResult.value : current.video,
@@ -122,43 +160,26 @@ export function ProjectBatchQueues({
   }, [projectId]);
 
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const fresh = await fetchShots(projectId);
-        const [frameResult, videoResult] = await Promise.allSettled([
-          fetchProjectQueue(projectId, "frame"),
-          fetchProjectQueue(projectId, "video"),
-        ]);
-        if (cancelled) return;
-        setProjectShots(fresh);
-        setQueues((current) => ({
-          frame: frameResult.status === "fulfilled" ? frameResult.value : current.frame,
-          video: videoResult.status === "fulfilled" ? videoResult.value : current.video,
-        }));
-      } catch (error) {
-        if (!cancelled) setErrors((current) => ({
-          ...current,
-          frame: error instanceof Error ? error.message : "无法读取项目队列",
-        }));
-      }
-    };
-    void load();
+    const pollShots = () => { void refreshShots().catch(() => {}); };
+    pollShots();
+    void refreshQueues();
     const timer = window.setInterval(() => { void refreshQueues(); }, 2500);
-    const shotTimer = window.setInterval(() => { void refreshShots(); }, 10000);
+    const shotTimer = window.setInterval(pollShots, 10000);
     return () => {
-      cancelled = true;
+      shotsRequest.current++;
       window.clearInterval(timer);
       window.clearInterval(shotTimer);
     };
   }, [projectId, refreshQueues, refreshShots]);
 
   const queueBusy = (kind: SceneQueueKind) => {
-    const status = queues[kind].state?.status;
+    const queue = queues[kind].state;
+    const status = queue?.projectId === projectId ? queue.status : null;
     return status === "running" || status === "paused";
   };
   const anyQueueActive = queueBusy("frame") || queueBusy("video");
   const setQueueSnapshot = (kind: SceneQueueKind, snapshot: ProjectQueueSnapshot) => {
+    if (currentProjectRef.current !== projectId) return;
     setQueues((current) => ({ ...current, [kind]: snapshot }));
   };
 
@@ -167,8 +188,7 @@ export function ProjectBatchQueues({
     setBusyKind(kind);
     setErrors((current) => ({ ...current, [kind]: "" }));
     try {
-      const freshShots = await fetchShots(projectId);
-      setProjectShots(freshShots);
+      const freshShots = await refreshShots();
       const plans = buildScenePlans(kind, ordered, freshShots, kind === "video" ? activeResolution : "native");
       if (plans.length === 0) {
         throw new Error(kind === "frame" ? "全剧没有缺失的分镜帧" : "全剧没有待生成的视频镜头");
@@ -221,7 +241,7 @@ export function ProjectBatchQueues({
   };
 
   const renderQueue = (kind: SceneQueueKind, title: string, icon: ReactNode) => {
-    const snapshot = queues[kind];
+    const snapshot = queues[kind].state?.projectId === projectId ? queues[kind] : emptySnapshot;
     const queue = snapshot.state;
     const activeQueue = snapshot.currentQueue;
     const plans = kind === "frame" ? framePlans : videoPlans;
@@ -379,6 +399,25 @@ export function ProjectBatchQueues({
 
   return (
     <div className="mb-4 space-y-3">
+      {storyboardOpen && (
+        <StoryboardSheet
+          key={projectId}
+          rows={storyboardRows}
+          scenes={ordered}
+          loading={shotList.projectId !== projectId || shotList.loading}
+          error={shotList.projectId === projectId ? shotList.error : null}
+          onRefresh={() => { void refreshShots().catch(() => {}); void refreshQueues(); }}
+          onClose={onCloseStoryboard}
+          onOpenShot={(shot, inspector) => {
+            onCloseStoryboard();
+            onOpenShot(inspector, shot.scene_id, shot.id);
+          }}
+          onOpenPlan={(sceneId, index) => {
+            onCloseStoryboard();
+            onOpenPlan(sceneId, index);
+          }}
+        />
+      )}
       {(fastDraftReview.pendingShots.length > 0 || fastDraftReview.readyForNativeCount > 0) && (
         <section className="rounded-xl border border-studio-border bg-studio-panel/50 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

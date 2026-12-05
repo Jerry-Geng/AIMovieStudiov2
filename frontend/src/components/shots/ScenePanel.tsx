@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
   indexScreenplayCharacters,
@@ -86,7 +86,10 @@ const SCREENPLAY_CAMERA_MOVEMENTS = [
 const screenplayCameraMovementLabel = (preset: string) =>
   SCREENPLAY_CAMERA_MOVEMENTS.find((movement) => movement.value === preset)?.label ?? preset.replace(/_/g, " ");
 
-export function ScenePanel({ projectId }: { projectId: string }) {
+export function ScenePanel({ projectId, planRequest }: {
+  projectId: string;
+  planRequest: { sceneId: string; index: number } | null;
+}) {
   const { scenes, setScenes, selectedSceneId, setSelectedSceneId, setShots } = useStudioStore();
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
@@ -100,6 +103,8 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [copiedShotKey, setCopiedShotKey] = useState<string | null>(null);
   const [enlargedBreakdown, setEnlargedBreakdown] = useState<string | null>(null);
+  const [focusedPlanIndex, setFocusedPlanIndex] = useState<number | null>(null);
+  const focusedPlanRef = useRef<HTMLDivElement>(null);
   const [editingBreakdownSceneId, setEditingBreakdownSceneId] = useState<string | null>(null);
   const [breakdownDraft, setBreakdownDraft] = useState<SceneScriptBreakdownShot[]>([]);
   const [screenplayCharacterAssets, setScreenplayCharacterAssets] = useState<AssetResponse[]>([]);
@@ -124,12 +129,26 @@ export function ScenePanel({ projectId }: { projectId: string }) {
 
   useEffect(() => { refresh(); }, [projectId]);
 
+  useEffect(() => {
+    if (!planRequest) return;
+    setEditingBreakdownSceneId(null);
+    setFocusedPlanIndex(planRequest.index);
+    setEnlargedBreakdown(planRequest.sceneId);
+  }, [planRequest]);
+
+  useEffect(() => {
+    if (!enlargedBreakdown || focusedPlanIndex === null) return;
+    focusedPlanRef.current?.scrollIntoView({ block: "nearest" });
+    focusedPlanRef.current?.focus({ preventScroll: true });
+  }, [enlargedBreakdown, focusedPlanIndex, editingBreakdownSceneId]);
+
   // Close enlarged breakdown overlay on Escape
   useEffect(() => {
     if (!enlargedBreakdown) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !savingBreakdown) {
         setEnlargedBreakdown(null);
+        setFocusedPlanIndex(null);
         setEditingBreakdownSceneId(null);
         setBreakdownError(null);
       }
@@ -341,6 +360,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
   const handleCloseBreakdown = () => {
     if (savingBreakdown) return;
     setEnlargedBreakdown(null);
+    setFocusedPlanIndex(null);
     setEditingBreakdownSceneId(null);
     setBreakdownError(null);
   };
@@ -358,6 +378,7 @@ export function ScenePanel({ projectId }: { projectId: string }) {
       });
       setEditingBreakdownSceneId(null);
       setEnlargedBreakdown(null);
+      setFocusedPlanIndex(null);
     } catch (err) {
       setBreakdownError(err instanceof Error ? err.message : "Could not save the storyboard plan");
     } finally {
@@ -1121,14 +1142,22 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                     <p className="text-[10px] text-studio-muted">Screenplay Breakdown · {scene.script_breakdown.length} shots</p>
                   </div>
                 </div>
-                <button
-                  onClick={handleCloseBreakdown}
-                  disabled={savingBreakdown}
-                  className="p-1.5 rounded-lg hover:bg-studio-panelHover text-studio-muted hover:text-studio-text transition-colors disabled:opacity-50"
-                  title="Close (Esc)"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                  {!isEditingBreakdown && (
+                    <button type="button" onClick={() => { void handleEditBreakdown(scene); }}
+                      className="rounded-lg border border-studio-border px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-text">
+                      Edit plan
+                    </button>
+                  )}
+                  <button
+                    onClick={handleCloseBreakdown}
+                    disabled={savingBreakdown}
+                    className="p-1.5 rounded-lg hover:bg-studio-panelHover text-studio-muted hover:text-studio-text transition-colors disabled:opacity-50"
+                    title="Close (Esc)"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               {/* Body — screenplay plan editor or reading view */}
               <div className="flex-1 overflow-y-auto p-6 space-y-4">
@@ -1147,7 +1176,9 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                         const originalSource = source.imported_source ?? source;
                         const blocks = originalSource.dialogue_blocks ?? [];
                         return (
-                          <div key={bdIdx} className="rounded-xl bg-studio-bg border border-studio-border p-4 space-y-3">
+                          <div key={bdIdx} ref={bdIdx === focusedPlanIndex ? focusedPlanRef : null}
+                            tabIndex={bdIdx === focusedPlanIndex ? -1 : undefined}
+                            className="rounded-xl bg-studio-bg border border-studio-border p-4 space-y-3 focus:border-studio-accent">
                             <div className="text-xs font-semibold text-studio-muted">{bdIdx + 1}. {source.name}</div>
                             <label className="block space-y-1">
                               <span className="text-xs text-studio-muted">Shot name</span>
@@ -1357,7 +1388,9 @@ export function ScenePanel({ projectId }: { projectId: string }) {
                         bd.transition,
                       ].filter(Boolean).join("\n\n") || bd.description || bd.name;
                       return (
-                        <div key={bdIdx} className="group/bd rounded-xl bg-studio-bg border border-studio-border p-4">
+                        <div key={bdIdx} ref={bdIdx === focusedPlanIndex ? focusedPlanRef : null}
+                          tabIndex={bdIdx === focusedPlanIndex ? -1 : undefined}
+                          className="group/bd rounded-xl bg-studio-bg border border-studio-border p-4 focus:border-studio-accent">
                           <div className="flex items-center gap-2 mb-2">
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-studio-accent/10 text-studio-accent uppercase tracking-wide shrink-0">{bd.shot_type.replace(/_/g, " ")}</span>
                             <span className="text-sm font-bold text-studio-text uppercase tracking-wide truncate flex-1">{bd.name}</span>

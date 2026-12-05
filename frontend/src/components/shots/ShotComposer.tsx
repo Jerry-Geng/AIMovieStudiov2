@@ -15,12 +15,15 @@ import { ProjectBatchQueues } from "./ProjectBatchQueues";
 import { ShotCreatePanel } from "./ShotCreatePanel";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers,
-  Loader2, RefreshCw, Copy,
+  Loader2, RefreshCw, Copy, List,
 } from "lucide-react";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 import { type PreviousShotAngle } from "./CameraAngleWidget";
 
-export function ShotComposer({ projectId }: { projectId: string }) {
+export function ShotComposer({ projectId, onRevealInspector }: {
+  projectId: string;
+  onRevealInspector: () => void;
+}) {
   const {
     shots, setShots, selectedShotId, setSelectedShotId, selectedSceneId, setSelectedSceneId,
     scenes, setScenes, imageDrivers, selectedStoryboardDriver,
@@ -28,6 +31,8 @@ export function ShotComposer({ projectId }: { projectId: string }) {
   } = useStudioStore();
 
   const [showCreate, setShowCreate] = useState(false);
+  const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [planRequest, setPlanRequest] = useState<{ sceneId: string; index: number } | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const restoredQueueProjectRef = useRef<string | null>(null);
   const selectedSceneIdRef = useRef(selectedSceneId);
@@ -234,7 +239,7 @@ export function ShotComposer({ projectId }: { projectId: string }) {
 
   return (
     <div className="flex h-full">
-      <ScenePanel projectId={projectId} />
+      <ScenePanel projectId={projectId} planRequest={planRequest} />
 
       <div className="flex-1 flex overflow-hidden">
         <div className="flex-1 overflow-auto p-5">
@@ -247,24 +252,41 @@ export function ShotComposer({ projectId }: { projectId: string }) {
                 {sortedShots.length} shot{sortedShots.length !== 1 ? "s" : ""} · Drag to reorder
               </p>
             </div>
-            <button
-              onClick={() => setShowCreate(!showCreate)}
-              disabled={!selectedSceneId}
-              title={!selectedSceneId ? "Select a scene first" : "Create new shot"}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-studio-accent hover:bg-studio-accentHover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New Shot
-            </button>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setStoryboardOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+              >
+                <List className="h-3.5 w-3.5" />
+                Project storyboard sheet
+              </button>
+              <button
+                onClick={() => setShowCreate(!showCreate)}
+                disabled={!selectedSceneId}
+                title={!selectedSceneId ? "Select a scene first" : "Create new shot"}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-studio-accent hover:bg-studio-accentHover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Shot
+              </button>
+            </div>
           </div>
 
           <ProjectBatchQueues
             projectId={projectId}
             scenes={scenes}
+            storyboardOpen={storyboardOpen}
+            onCloseStoryboard={() => setStoryboardOpen(false)}
+            onOpenPlan={(sceneId, index) => {
+              setSelectedSceneId(sceneId);
+              setPlanRequest({ sceneId, index });
+            }}
             onOpenShot={(inspector, sceneId, shotId) => {
               setSelectedSceneId(sceneId);
               setSelectedShotId(shotId || null);
               setActiveInspector(inspector);
+              onRevealInspector();
             }}
           />
 
