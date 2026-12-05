@@ -11,13 +11,14 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, Image, Loader2, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d } from "lucide-react";
+import { Film, Image, Loader2, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
 import { SettingsPanel } from "@/components/shared/SettingsPanel";
 import { ScreenplayImportModal } from "@/components/studio/ScreenplayImportModal";
 import { ProductionCanvas } from "@/components/canvas/ProductionCanvas";
+import { AIDirectorPanel } from "@/components/director/AIDirectorPanel";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -37,6 +38,7 @@ export default function ProjectWorkspacePage() {
   const [connected, setConnected] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
+  const [showDirector, setShowDirector] = useState(false);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [assetPanelCollapsed, setAssetPanelCollapsed] = useState(false);
@@ -241,6 +243,15 @@ export default function ProjectWorkspacePage() {
             className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${canvasMode ? "bg-studio-accent text-white" : "text-studio-muted hover:text-studio-text hover:bg-studio-panelHover"}`}
           >
             {canvasMode ? "返回分镜" : "画布"}
+          </button>
+
+          {/* Project AI director */}
+          <button
+            onClick={() => setShowDirector(true)}
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+          >
+            <MessagesSquare className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">导演</span>
           </button>
 
           {/* Timeline dock toggle */}
@@ -525,6 +536,8 @@ export default function ProjectWorkspacePage() {
       {showScreenplayImport && (
         <ScreenplayImportModal projectId={projectId} onClose={() => setShowScreenplayImport(false)} />
       )}
+
+      {showDirector && <AIDirectorPanel projectId={projectId} onClose={() => setShowDirector(false)} />}
     </div>
   );
 }

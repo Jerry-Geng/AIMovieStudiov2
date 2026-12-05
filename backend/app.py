@@ -103,6 +103,7 @@ from api.routes_screenplay import router as screenplay_router
 from api.routes_previs import router as previs_router
 from api.routes_canvas import router as canvas_router
 from api.routes_queues import router as queues_router
+from api.routes_director import router as director_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -121,3 +122,4 @@ app.include_router(screenplay_router, prefix="/api/screenplay", tags=["Screenpla
 app.include_router(previs_router, prefix="/api/previs", tags=["Previs"])
 app.include_router(canvas_router, prefix="/api/canvas", tags=["Canvas"])
 app.include_router(queues_router, prefix="/api/queues", tags=["Queues"])
+app.include_router(director_router, prefix="/api/director", tags=["Director"])

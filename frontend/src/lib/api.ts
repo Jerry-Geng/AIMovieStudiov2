@@ -2179,6 +2179,127 @@ export async function savePrevisScene(
   return resp.json();
 }
 
+// Project AI director sessions. The director API returns proposals only;
+// applying a card to project data is intentionally a separate workflow.
+export type DirectorScope = "project" | "screenplay" | "scene" | "shot";
+export type DirectorCardKind = "brief" | "character" | "scene" | "shot" | "prompt" | "question" | "checklist";
+export type DirectorCardStatus = "proposed" | "accepted" | "rejected" | "superseded";
+
+export interface DirectorContext {
+  scope: DirectorScope;
+  focus: string;
+  scene_ids: string[];
+  shot_ids: string[];
+  asset_ids: string[];
+}
+
+export interface DirectorMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  card_ids: string[];
+  created_at: string;
+}
+
+export interface DirectorCard {
+  id: string;
+  kind: DirectorCardKind;
+  title: string;
+  payload: Record<string, unknown>;
+  status: DirectorCardStatus;
+  source_message_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DirectorSession {
+  id: string;
+  project_id: string;
+  title: string;
+  context: DirectorContext;
+  messages: DirectorMessage[];
+  cards: DirectorCard[];
+  created_at: string;
+  updated_at: string;
+}
+
+const directorUrl = (projectId: string, suffix = "") =>
+  `${API_BASE}/director/${encodeURIComponent(projectId)}/sessions${suffix}`;
+
+export async function fetchDirectorSessions(projectId: string): Promise<DirectorSession[]> {
+  const response = await fetch(directorUrl(projectId), { cache: "no-store" });
+  if (!response.ok) throw new Error(`Failed to load director sessions: ${response.status}`);
+  return response.json();
+}
+
+export async function createDirectorSession(
+  projectId: string,
+  input: { title?: string; context?: Partial<DirectorContext> } = {},
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to create director session: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function updateDirectorSession(
+  projectId: string,
+  sessionId: string,
+  input: { title?: string; context?: DirectorContext },
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to update director session: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function sendDirectorMessage(
+  projectId: string,
+  sessionId: string,
+  content: string,
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/messages`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to send director message: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function decideDirectorCard(
+  projectId: string,
+  sessionId: string,
+  cardId: string,
+  status: "accepted" | "rejected",
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/decision`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to decide director card: ${response.status}`);
+  }
+  return response.json();
+}
+
 
 // Project production canvas
 export async function fetchCanvasState(projectId: string): Promise<ProjectCanvasState> {
