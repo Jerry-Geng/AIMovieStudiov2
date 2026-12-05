@@ -49,10 +49,12 @@ import {
   Sliders,
   MoveHorizontal,
   Sparkles,
+  Captions,
 } from "lucide-react";
 import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { DissolvePreview } from "./DissolvePreview";
+import { SubtitleTrackPanel } from "./SubtitleTrackPanel";
 import { planStoryboardPreview } from "@/lib/storyboardPreview";
 import { applyShotTimelineImports, planShotTimelineImports, timelinePictureEnd } from "@/lib/shotTimelineImport";
 import {
@@ -155,6 +157,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
   // Shortcuts panel
   const [showShortcutsPanel, setShowShortcutsPanel] = useState(false);
+
+  // Subtitle track editor
+  const [showSubtitlePanel, setShowSubtitlePanel] = useState(false);
 
   // Transitions dropdown
   const [showTransitionsMenu, setShowTransitionsMenu] = useState(false);
@@ -769,6 +774,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
     return Math.max(maxV, maxA);
   }, [audioLayouts, videoLayout]);
   const totalSeconds = Math.max(contentEnd, 10);
+
+  const activeSubtitleCues = useMemo(
+    () => (timeline.subtitleTracks ?? [])
+      .filter((track) => track.enabled)
+      .flatMap((track) => track.cues)
+      .filter((cue) => playheadSeconds >= cue.startTime && playheadSeconds < cue.endTime)
+      .slice(-3),
+    [playheadSeconds, timeline.subtitleTracks],
+  );
 
   const getDropIndex = useCallback(
     (type: "video" | "audio", clipId: string, dropTimeSeconds: number) => {
@@ -2077,10 +2091,20 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs text-studio-muted">
+          <button
+            type="button"
+            onClick={() => setShowSubtitlePanel((value) => !value)}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${showSubtitlePanel ? "bg-cyan-400/15 text-cyan-200" : "hover:bg-studio-border/40 hover:text-studio-text"}`}
+            title="字幕轨编辑"
+          >
+            <Captions className="w-3.5 h-3.5" /> 字幕
+          </button>
           {autoSaveState === "saving" && (<span className="flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> Saving...</span>)}
           {autoSaveState === "saved" && <span className="text-green-400/80">All changes saved</span>}
         </div>
       </div>
+
+      {showSubtitlePanel && <SubtitleTrackPanel projectId={projectId} />}
 
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="p-4 border-b border-studio-border bg-studio-bg">
@@ -2126,6 +2150,15 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                     alt="Preview"
                     className="absolute inset-0 w-full h-full object-contain"
                   />
+                )}
+                {activeSubtitleCues.length > 0 && (
+                  <div className="absolute inset-x-4 bottom-5 flex flex-col items-center gap-1 pointer-events-none">
+                    {activeSubtitleCues.map((cue) => (
+                      <div key={cue.id} className="max-w-[92%] rounded bg-black/70 px-3 py-1 text-center text-sm leading-relaxed text-white shadow-lg whitespace-pre-wrap">
+                        {cue.speaker ? `${cue.speaker}: ` : ""}{cue.text}
+                      </div>
+                    ))}
+                  </div>
                 )}
                 {/* Transition overlay (fade or wipe) */}
                 {transitionOverlay && transitionOverlay.type === "fade" && (

@@ -48,6 +48,7 @@ async def get_timeline(project_id: str):
         "format": {"aspectRatio": "16:9", "width": 1920, "height": 1080},
         "videoTracks": [],
         "audioTracks": [],
+        "subtitleTracks": [],
     }
 
 
@@ -295,6 +296,90 @@ def _has_no_audio_stream(path: Path) -> bool:
     return result.returncode == 0 and not result.stdout.strip()
 
 
+def _ass_time(seconds: float) -> str:
+    """Format seconds as the centisecond time used by ASS subtitles."""
+    total = max(0, round(float(seconds) * 100))
+    hours, remainder = divmod(total, 360_000)
+    minutes, remainder = divmod(remainder, 6_000)
+    secs, centiseconds = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centiseconds:02d}"
+
+
+def _ass_escape(value: str) -> str:
+    return (
+        str(value)
+        .replace("\\", r"\\")
+        .replace("{", r"\{")
+        .replace("}", r"\}")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .replace("\n", r"\N")
+    )
+
+
+def _subtitle_ass_file(subtitle_tracks: object, output_dir: Path, job_id: str) -> Path | None:
+    """Write enabled timeline subtitle tracks to a temporary ASS file."""
+    if not isinstance(subtitle_tracks, list):
+        return None
+    dialogues: list[tuple[float, float, str]] = []
+    for track in subtitle_tracks:
+        if not isinstance(track, dict) or track.get("enabled") is False:
+            continue
+        cues = track.get("cues", [])
+        if not isinstance(cues, list):
+            continue
+        for cue in cues:
+            if not isinstance(cue, dict):
+                continue
+            try:
+                start = max(0.0, float(cue.get("startTime", 0)))
+                end = max(start + 0.01, float(cue.get("endTime", start + 1)))
+            except (TypeError, ValueError):
+                continue
+            text = str(cue.get("text") or "").strip()
+            if not text:
+                continue
+            speaker = str(cue.get("speaker") or "").strip()
+            if speaker:
+                text = f"{speaker}: {text}"
+            dialogues.append((start, end, _ass_escape(text)))
+    if not dialogues:
+        return None
+
+    dialogues.sort(key=lambda item: (item[0], item[1]))
+    font_name = os.getenv("SUBTITLE_FONT_NAME", "DejaVu Sans").strip() or "DejaVu Sans"
+    font_size = os.getenv("SUBTITLE_FONT_SIZE", "48").strip() or "48"
+    try:
+        float(font_size)
+    except ValueError:
+        font_size = "48"
+    ass = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1920",
+        "PlayResY: 1080",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Default,{_ass_escape(font_name)},{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H99000000,0,0,0,0,100,100,0,0,1,3,1,2,80,80,48,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    ass.extend(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{text}" for start, end, text in dialogues)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=output_dir, prefix=f".{job_id}-subtitles-", suffix=".ass", delete=False,
+    ) as file:
+        file.write("\n".join(ass) + "\n")
+        return Path(file.name)
+
+
+def _ffmpeg_filter_path(path: Path) -> str:
+    return str(path).replace("\\", "\\\\").replace(":", r"\:").replace("'", r"\'")
+
+
 def _build_ffmpeg_command(
     clips: List[dict],
     audio_clips: List[dict],
@@ -302,6 +387,7 @@ def _build_ffmpeg_command(
     width: int = 1920,
     height: int = 1080,
     fps: int = 24,
+    subtitle_file: str | None = None,
 ) -> List[str]:
     """Export the timeline's placement, gaps, trim points and video speed."""
     cmd = ["ffmpeg", "-y"]
@@ -415,7 +501,19 @@ def _build_ffmpeg_command(
         cmd.extend(input_args)
     cmd.extend(["-filter_complex", ";".join(filters)])
     if video_labels:
-        cmd.extend(["-map", "[vout]"])
+        video_output_label = "[vout]"
+        if subtitle_file:
+            font_file = Path(os.getenv("SUBTITLE_FONT_FILE", "")).expanduser()
+            subtitle_filter = f"[vout]subtitles=filename='{_ffmpeg_filter_path(Path(subtitle_file))}'"
+            if font_file.is_file():
+                subtitle_filter += f":fontsdir='{_ffmpeg_filter_path(font_file.parent)}'"
+            subtitle_filter += ":charenc=UTF-8[vsub]"
+            filters.append(subtitle_filter)
+            # The filter graph is already serialized above, so rebuild it with
+            # the subtitle filter included before the final output mappings.
+            cmd[cmd.index("-filter_complex") + 1] = ";".join(filters)
+            video_output_label = "[vsub]"
+        cmd.extend(["-map", video_output_label])
     if audio_labels:
         cmd.extend(["-map", "[aout]"])
     cmd.extend([
@@ -534,6 +632,7 @@ async def _run_render_job(job: dict):
     output_dir = VAULT_DIR / project_id / "renders"
     output_path = output_dir / f"render_{job_id}.mp4"
     partial_path = None
+    subtitle_path: Path | None = None
     job.update(status="processing", updated_at=_render_timestamp())
     _save_render_job(job)
 
@@ -568,8 +667,17 @@ async def _run_render_job(job: dict):
             ) as f:
                 partial_path = Path(f.name)
 
+            subtitle_path = _subtitle_ass_file(timeline.get("subtitleTracks"), output_dir, job_id)
+
             cmd = await asyncio.to_thread(
-                _build_ffmpeg_command, video_clips, audio_clips, str(partial_path), width, height, fps,
+                _build_ffmpeg_command,
+                video_clips,
+                audio_clips,
+                str(partial_path),
+                width,
+                height,
+                fps,
+                str(subtitle_path) if subtitle_path else None,
             )
             if not cmd:
                 raise ValueError("No valid video or audio clips found in timeline. Check that clip sourceUrl paths resolve to local files.")
@@ -592,6 +700,8 @@ async def _run_render_job(job: dict):
     finally:
         if partial_path is not None:
             partial_path.unlink(missing_ok=True)
+        if subtitle_path is not None:
+            subtitle_path.unlink(missing_ok=True)
 
     job.pop("timeline", None)
     job["updated_at"] = _render_timestamp()

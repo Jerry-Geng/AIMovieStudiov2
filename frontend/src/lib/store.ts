@@ -14,6 +14,7 @@ import type {
   TimelineTrack,
   TimelineFormat,
   TimelineState,
+  SubtitleTrack,
 } from "./api";
 
 interface StudioState {
@@ -71,6 +72,7 @@ interface StudioState {
   setTimelineProjectId: (projectId: string) => void;
   hydrateTimeline: (timeline: TimelineState) => void;
   setTimelineFormat: (format: Partial<TimelineFormat>) => void;
+  setSubtitleTracks: (tracks: SubtitleTrack[]) => void;
   setActiveAudioTrackId: (trackId: string) => void;
   addAudioTrack: () => void;
   removeAudioTrack: (trackId: string) => void;
@@ -203,6 +205,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         volume: 1,
       },
     ],
+    subtitleTracks: [],
   },
   activeAudioTrackId: "a1",
   audioLibraryRefreshToken: 0,
@@ -252,6 +255,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               volume: typeof t.volume === "number" ? t.volume : 1,
             }))
           : [{ id: "a1", name: "A1", type: "audio" as const, clips: [], volume: 1 }],
+        subtitleTracks: Array.isArray(tl.subtitleTracks) ? tl.subtitleTracks : [],
       },
     })),
 
@@ -264,6 +268,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           width: format.width ?? state.timeline.format?.width ?? 1920,
           height: format.height ?? state.timeline.format?.height ?? 1080,
         },
+      },
+    })),
+
+  setSubtitleTracks: (tracks) =>
+    set((state) => ({
+      timeline: {
+        ...state.timeline,
+        subtitleTracks: tracks,
       },
     })),
 

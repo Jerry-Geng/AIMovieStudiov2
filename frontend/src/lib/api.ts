@@ -2861,12 +2861,34 @@ export interface TimelineFormat {
   height: number;
 }
 
+export interface SubtitleCue {
+  id: string;
+  startTime: number;
+  endTime: number;
+  text: string;
+  speaker?: string | null;
+  words?: Array<Record<string, unknown>>;
+  order?: number;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  name: string;
+  language: string;
+  source: string;
+  enabled: boolean;
+  cues: SubtitleCue[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface TimelineState {
   projectId: string;
   fps: number;
   format?: TimelineFormat;
   videoTracks: TimelineTrack[];
   audioTracks: TimelineTrack[];
+  subtitleTracks?: SubtitleTrack[];
 }
 
 export async function getTimeline(projectId: string): Promise<TimelineState> {
@@ -2881,6 +2903,103 @@ export async function saveTimeline(projectId: string, timeline: TimelineState): 
     body: JSON.stringify(timeline),
   });
   return resp.json();
+}
+
+// =============================================================================
+// Subtitle track API
+// =============================================================================
+
+export interface SubtitleTrackInput {
+  name?: string;
+  language?: string;
+  source?: string;
+  enabled?: boolean;
+  cues?: Array<Partial<SubtitleCue> & Pick<SubtitleCue, "startTime" | "endTime" | "text">>;
+}
+
+async function subtitleResponse<T>(response: Response, fallback: string): Promise<T> {
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.detail || `${fallback} (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export async function listSubtitleTracks(projectId: string): Promise<{ project_id: string; schema_version: number; tracks: SubtitleTrack[] }> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}`);
+  return subtitleResponse(response, "Failed to load subtitle tracks");
+}
+
+export async function createSubtitleTrack(projectId: string, input: SubtitleTrackInput = {}): Promise<SubtitleTrack> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/tracks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "字幕", language: "und", source: "manual", enabled: true, cues: [], ...input }),
+  });
+  return subtitleResponse(response, "Failed to create subtitle track");
+}
+
+export async function updateSubtitleTrack(projectId: string, trackId: string, input: SubtitleTrackInput): Promise<SubtitleTrack> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return subtitleResponse(response, "Failed to update subtitle track");
+}
+
+export async function deleteSubtitleTrack(projectId: string, trackId: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}`, { method: "DELETE" });
+  await subtitleResponse(response, "Failed to delete subtitle track");
+}
+
+export async function importSubtitleTrack(
+  projectId: string,
+  format: "srt" | "vtt",
+  text: string,
+  name = "导入字幕",
+  language = "und",
+  trackId?: string,
+): Promise<SubtitleTrack> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format, text, name, language, track_id: trackId }),
+  });
+  return subtitleResponse(response, "Failed to import subtitles");
+}
+
+export function subtitleExportUrl(projectId: string, trackId: string, format: "srt" | "vtt"): string {
+  return `${API_BASE}/subtitles/${encodeURIComponent(projectId)}/export?track_id=${encodeURIComponent(trackId)}&format=${format}`;
+}
+
+export async function correctSubtitleTiming(
+  projectId: string,
+  trackId: string,
+  offsetSeconds: number,
+  scale = 1,
+): Promise<SubtitleTrack> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/tracks/${encodeURIComponent(trackId)}/timing`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offsetSeconds, scale }),
+  });
+  return subtitleResponse(response, "Failed to correct subtitle timing");
+}
+
+export async function transcribeSubtitles(
+  projectId: string,
+  sourceUrl: string,
+  language?: string,
+  model = "large-v3",
+  name = "转写字幕",
+): Promise<{ track: SubtitleTrack; model: string; source_url: string }> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/transcribe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceUrl, language: language || null, model, name }),
+  });
+  return subtitleResponse(response, "Failed to transcribe subtitles");
 }
 
 // =============================================================================
