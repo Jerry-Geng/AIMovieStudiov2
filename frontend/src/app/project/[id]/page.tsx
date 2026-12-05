@@ -11,7 +11,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, Image, Loader2, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen } from "lucide-react";
+import { Film, Image, Loader2, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -24,6 +24,7 @@ import { SyncPanel } from "@/components/shared/SyncPanel";
 import { UsagePanel } from "@/components/shared/UsagePanel";
 import { WorkflowSharePanel } from "@/components/shared/WorkflowSharePanel";
 import { ProjectSyncControl } from "@/components/shared/ProjectSyncControl";
+import { ProjectBackupPanel } from "@/components/shared/ProjectBackupPanel";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -48,6 +49,7 @@ export default function ProjectWorkspacePage() {
   const [showSync, setShowSync] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
   const [showWorkflowShare, setShowWorkflowShare] = useState(false);
+  const [showBackups, setShowBackups] = useState(false);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [assetPanelCollapsed, setAssetPanelCollapsed] = useState(false);
@@ -348,6 +350,14 @@ export default function ProjectWorkspacePage() {
           </button>
 
           <button
+            onClick={() => setShowBackups(true)}
+            className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
+            title="Project backups and restore"
+          >
+            <Archive className="w-4 h-4" />
+          </button>
+
+          <button
             onClick={() => setShowSettings(true)}
             className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-panelHover transition-colors"
             title="Settings & API Keys"
@@ -584,6 +594,7 @@ export default function ProjectWorkspacePage() {
       {showSync && <SyncPanel projectId={projectId} onClose={() => setShowSync(false)} />}
       {showUsage && <UsagePanel projectId={projectId} onClose={() => setShowUsage(false)} />}
       {showWorkflowShare && <WorkflowSharePanel projectId={projectId} onClose={() => setShowWorkflowShare(false)} />}
+      {showBackups && <ProjectBackupPanel projectId={projectId} onClose={() => setShowBackups(false)} onRestored={refreshProject} />}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
 
       {/* Screenplay Import Modal */}

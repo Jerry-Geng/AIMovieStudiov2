@@ -5517,3 +5517,85 @@ export function heartbeatProjectSyncSession(projectId: string, sessionId: string
 export function deleteProjectSyncSession(projectId: string, sessionId: string): Promise<{ status: string; session_id: string }> {
   return syncJson(`${API_BASE}/project-sync/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
 }
+
+export interface ProjectBackupSummary {
+  backup_id: string;
+  project_id: string;
+  label: string;
+  created_at: string;
+  archive_bytes: number;
+  file_count: number;
+  media_policy: "included_as_bytes" | "metadata_only";
+  task_ledger_count: number;
+  state_hash?: string;
+}
+
+export interface ProjectBackupManifest {
+  format: "ai-movie-studio-project-backup";
+  schema_version: number;
+  backup_id: string;
+  source_project_id: string;
+  label: string;
+  created_at: string;
+  actor: { id: string; username: string };
+  project_state_hash: string;
+  media_policy: "included_as_bytes" | "metadata_only";
+  task_ledger_policy: "included" | "excluded";
+  files: Array<{ path: string; archive_path: string; sha256: string; bytes: number; kind: "media" | "metadata" }>;
+  task_ledger: Array<{ job_type: string; job_id: string; archive_path: string; sha256: string; bytes: number }>;
+  credential_policy: string;
+  restore_policy: string;
+}
+
+async function projectBackupJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, credentials: "include" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Project backup request failed (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export function listProjectBackups(projectId: string): Promise<{ project_id: string; backups: ProjectBackupSummary[] }> {
+  return projectBackupJson(`${API_BASE}/project-backups/${encodeURIComponent(projectId)}`, { cache: "no-store" });
+}
+
+export function createProjectBackup(
+  projectId: string,
+  input: { label?: string; include_media: boolean; include_task_ledger: boolean },
+): Promise<ProjectBackupSummary> {
+  return projectBackupJson<ProjectBackupSummary>(`${API_BASE}/project-backups/${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function getProjectBackup(projectId: string, backupId: string): Promise<{ manifest: ProjectBackupManifest; summary: ProjectBackupSummary }> {
+  return projectBackupJson(`${API_BASE}/project-backups/${encodeURIComponent(projectId)}/${encodeURIComponent(backupId)}`, { cache: "no-store" });
+}
+
+export function projectBackupDownloadUrl(projectId: string, backupId: string): string {
+  return `${API_BASE}/project-backups/${encodeURIComponent(projectId)}/${encodeURIComponent(backupId)}/download`;
+}
+
+export async function downloadProjectBackup(projectId: string, backupId: string): Promise<Blob> {
+  const response = await fetch(projectBackupDownloadUrl(projectId, backupId), { credentials: "include" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Project backup download failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
+export function restoreProjectBackup(
+  projectId: string,
+  backupId: string,
+  input: { target_project_id: string; overwrite: boolean; restore_task_ledger: boolean },
+): Promise<Record<string, any>> {
+  return projectBackupJson<Record<string, any>>(`${API_BASE}/project-backups/${encodeURIComponent(projectId)}/${encodeURIComponent(backupId)}/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
