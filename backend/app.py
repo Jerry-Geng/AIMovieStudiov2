@@ -127,6 +127,7 @@ from api.routes_driver_config import router as driver_config_router
 from api.routes_workflow_templates import router as workflow_templates_router
 from api.routes_director_templates import router as director_templates_router
 from api.routes_auth import router as auth_router
+from api.routes_comments import router as comments_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -167,3 +168,4 @@ app.include_router(driver_config_router, prefix="/api/driver-config", tags=["Dri
 app.include_router(workflow_templates_router, prefix="/api/settings", tags=["Workflow Templates"])
 app.include_router(director_templates_router, prefix="/api/director-templates", tags=["Director Templates"])
 app.include_router(auth_router, prefix="/api", tags=["Auth"])
+app.include_router(comments_router, prefix="/api/comments", tags=["Comments"])

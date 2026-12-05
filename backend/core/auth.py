@@ -26,7 +26,7 @@ AUTH_VAULT_DIR = Path(__file__).resolve().parent.parent / "assets"
 PASSWORD_ITERATIONS = 310_000
 DEFAULT_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 ROLES = ("owner", "editor", "generator", "reviewer", "viewer")
-PERMISSIONS = ("read", "edit", "generate", "export", "members")
+PERMISSIONS = ("read", "edit", "generate", "export", "members", "comment")
 
 _STATE_LOCK = threading.RLock()
 
@@ -330,10 +330,10 @@ def has_permission(role: Optional[str], permission: str) -> bool:
     if role == "admin":
         return True
     allowed = {
-        "owner": {"read", "edit", "generate", "export", "members"},
-        "editor": {"read", "edit", "generate", "export"},
+        "owner": {"read", "edit", "generate", "export", "members", "comment"},
+        "editor": {"read", "edit", "generate", "export", "comment"},
         "generator": {"read", "generate"},
-        "reviewer": {"read"},
+        "reviewer": {"read", "comment"},
         "viewer": {"read"},
     }
     return permission in allowed.get(role or "", set())

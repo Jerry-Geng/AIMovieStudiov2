@@ -4986,3 +4986,118 @@ export function removeProjectMember(projectId: string, userId: string) {
     method: "DELETE",
   });
 }
+
+export type CommentTargetType = "scene" | "shot" | "asset" | "take" | "timeline_clip";
+export type CommentStatus = "open" | "in_progress" | "resolved" | "reopened" | "wont_fix";
+
+export interface CommentReference {
+  target_type: CommentTargetType;
+  target_id: string;
+  version?: string | null;
+  label?: string;
+}
+
+export interface ProjectComment {
+  id: string;
+  project_id: string;
+  thread_id: string;
+  parent_id?: string | null;
+  target: {
+    target_type: CommentTargetType;
+    target_id: string;
+    version: string;
+    snapshot: Record<string, any>;
+  };
+  target_state: {
+    state: "current" | "stale" | "missing";
+    current_version: string | null;
+    current_snapshot: Record<string, any> | null;
+  };
+  body: string;
+  author: { id: string; username: string };
+  assignee_id?: string | null;
+  references: CommentReference[];
+  status: CommentStatus;
+  revision: number;
+  reply_count: number;
+  created_at: string;
+  updated_at: string;
+  resolved_at?: string | null;
+  resolved_by?: { id: string; username: string } | null;
+}
+
+export interface ProjectCommentsResponse {
+  project_id: string;
+  comments: ProjectComment[];
+}
+
+export async function listProjectComments(
+  projectId: string,
+  filters: { targetType?: CommentTargetType; targetId?: string; status?: CommentStatus; assignedTo?: string; includeResolved?: boolean } = {},
+): Promise<ProjectCommentsResponse> {
+  const params = new URLSearchParams();
+  if (filters.targetType) params.set("target_type", filters.targetType);
+  if (filters.targetId) params.set("target_id", filters.targetId);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.assignedTo) params.set("assigned_to", filters.assignedTo);
+  if (filters.includeResolved !== undefined) params.set("include_resolved", String(filters.includeResolved));
+  const query = params.toString();
+  const response = await fetch(`${API_BASE}/comments/${encodeURIComponent(projectId)}${query ? `?${query}` : ""}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Failed to load comments: ${response.status}`);
+  return response.json();
+}
+
+export async function createProjectComment(
+  projectId: string,
+  input: {
+    target_type: CommentTargetType;
+    target_id: string;
+    target_version?: string;
+    body: string;
+    parent_id?: string;
+    assignee_id?: string;
+    references?: CommentReference[];
+  },
+): Promise<ProjectComment> {
+  const response = await fetch(`${API_BASE}/comments/${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Failed to create comment: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function updateProjectComment(
+  projectId: string,
+  commentId: string,
+  input: { body?: string; status?: CommentStatus; assignee_id?: string | null; references?: CommentReference[]; expected_revision?: number },
+): Promise<ProjectComment> {
+  const response = await fetch(`${API_BASE}/comments/${encodeURIComponent(projectId)}/${encodeURIComponent(commentId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Failed to update comment: ${response.status}`);
+  }
+  return response.json();
+}
+
+export function resolveProjectComment(projectId: string, commentId: string): Promise<ProjectComment> {
+  return updateCommentStatus(projectId, commentId, "resolve");
+}
+
+export function reopenProjectComment(projectId: string, commentId: string): Promise<ProjectComment> {
+  return updateCommentStatus(projectId, commentId, "reopen");
+}
+
+async function updateCommentStatus(projectId: string, commentId: string, action: "resolve" | "reopen"): Promise<ProjectComment> {
+  const response = await fetch(`${API_BASE}/comments/${encodeURIComponent(projectId)}/${encodeURIComponent(commentId)}/${action}`, { method: "POST" });
+  if (!response.ok) throw new Error(`Failed to ${action} comment: ${response.status}`);
+  return response.json();
+}

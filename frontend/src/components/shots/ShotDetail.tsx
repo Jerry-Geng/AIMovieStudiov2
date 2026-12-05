@@ -28,6 +28,7 @@ import { VideoReviewPanel } from "./VideoReviewPanel";
 import { VideoEditPanel } from "./VideoEditPanel";
 import { FrameCleanupPanel } from "./FrameCleanupPanel";
 import { ReferencePackagePanel } from "./ReferencePackagePanel";
+import { ReviewCommentsPanel } from "../shared/ReviewCommentsPanel";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 
 interface Props {
@@ -512,6 +513,12 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
 
           {/* Frame review and video retake */}
           <VideoReviewPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
+          <ReviewCommentsPanel
+            projectId={projectId}
+            targetType="shot"
+            targetId={shot.id}
+            targetLabel={shot.name}
+          />
           <VideoEditPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
           {shot.video_clip_path && (
             <RetakePanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
