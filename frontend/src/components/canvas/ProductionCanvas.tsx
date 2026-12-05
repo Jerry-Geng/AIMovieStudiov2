@@ -8,6 +8,10 @@ import {
 } from "@xyflow/react";
 import { Copy, Download, Plus, StickyNote, Trash2, Upload, X } from "lucide-react";
 import {
+  buildGeneratorGroup, GeneratorGroupPanel, parseGeneratorGroup,
+  type GeneratorGroupConfig, type GeneratorGroupKind,
+} from "@/components/canvas/GeneratorGroupPanel";
+import {
   controlProductionNodeRun, fetchCanvasState, fetchShots, runProductionNode, saveCanvasState,
   type AssetResponse, type CanvasManualEdge,
   type CanvasPosition, type CanvasViewport, type ProductionGraph, type ProductionNode,
@@ -373,6 +377,9 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const [draftConfig, setDraftConfig] = useState("{}");
   const [editorError, setEditorError] = useState("");
   const [graphActionError, setGraphActionError] = useState("");
+  const [showGeneratorGroupPicker, setShowGeneratorGroupPicker] = useState(false);
+  const [generatorGroupKind, setGeneratorGroupKind] = useState<GeneratorGroupKind>("image");
+  const [generatorGroupShotIds, setGeneratorGroupShotIds] = useState<string[]>([]);
   const importInput = useRef<HTMLInputElement>(null);
   const saved = useRef<ProjectCanvasState>(EMPTY);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
@@ -516,6 +523,60 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     });
     return latest;
   }, [productionGraph.runs]);
+
+  const selectedGeneratorGroup = useMemo<GeneratorGroupConfig | null>(() => (
+    selectedGraphNodeId
+      ? parseGeneratorGroup(productionGraph.nodes.find((node) => node.id === selectedGraphNodeId)?.config.generator_group)
+      : null
+  ), [productionGraph.nodes, selectedGraphNodeId]);
+
+  const openGeneratorGroupPicker = useCallback((kind: GeneratorGroupKind) => {
+    setGeneratorGroupKind(kind);
+    setGeneratorGroupShotIds(shots.filter((shot) => !shot.hidden).map((shot) => shot.id));
+    setGraphActionError("");
+    setShowGeneratorGroupPicker(true);
+  }, [shots]);
+
+  const createGeneratorGroupNode = useCallback(() => {
+    const selectedShots = shots.filter((shot) => generatorGroupShotIds.includes(shot.id));
+    if (!selectedShots.length) {
+      setGraphActionError("至少选择一个镜头才能创建生成器组");
+      return;
+    }
+    const node = createGraphNode(generatorGroupKind);
+    const group = buildGeneratorGroup(generatorGroupKind, selectedShots);
+    node.title = `${GRAPH_NODE_DEFINITIONS[generatorGroupKind].label}组 · ${group.items.length} 镜头`;
+    node.config = { generator_group: group };
+    const flowId = "graph:" + node.id;
+    saved.current.positions = { ...saved.current.positions, [flowId]: graphPosition() };
+    updateGraph((current) => ({ ...current, nodes: [...current.nodes, node] }));
+    setSelectedGraphNodeId(node.id);
+    setDraftTitle(node.title);
+    setDraftConfig(JSON.stringify(node.config, null, 2));
+    setEditorError("");
+    setGraphActionError("");
+    setShowGeneratorGroupPicker(false);
+  }, [generatorGroupKind, generatorGroupShotIds, graphPosition, shots, updateGraph]);
+
+  const saveGeneratorGroup = useCallback((group: GeneratorGroupConfig) => {
+    if (!selectedGraphNodeId) return;
+    updateGraph((current) => ({
+      ...current,
+      nodes: current.nodes.map((node) => node.id === selectedGraphNodeId
+        ? { ...node, config: { ...node.config, generator_group: group } }
+        : node),
+    }));
+    setDraftConfig((current) => {
+      try {
+        const parsed: unknown = JSON.parse(current || "{}");
+        const base = isRecord(parsed) ? parsed : {};
+        return JSON.stringify({ ...base, generator_group: group }, null, 2);
+      } catch {
+        return JSON.stringify({ generator_group: group }, null, 2);
+      }
+    });
+    setEditorError("");
+  }, [selectedGraphNodeId, updateGraph]);
 
   const updateNote = useCallback((noteId: string, text: string) => {
     setNodes((current) => current.map((node) =>
@@ -912,6 +973,15 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
           className="flex items-center gap-1 rounded-md border border-cyan-400/30 px-2 py-1 text-[10px] text-cyan-200 hover:border-cyan-300/60 hover:text-cyan-100">
           <Plus className="h-3 w-3" />添加节点
         </button>
+        <select aria-label="生成器组类型" value={generatorGroupKind} onChange={(event) => setGeneratorGroupKind(event.target.value as GeneratorGroupKind)}
+          className="ml-1 h-7 rounded-md border border-studio-border bg-studio-panel px-2 text-[10px] text-studio-text outline-none focus:border-studio-accent">
+          <option value="image">图片组</option>
+          <option value="video">视频组</option>
+        </select>
+        <button type="button" onClick={() => openGeneratorGroupPicker(generatorGroupKind)}
+          className="flex items-center gap-1 rounded-md border border-emerald-400/30 px-2 py-1 text-[10px] text-emerald-200 hover:border-emerald-300/60 hover:text-emerald-100">
+          <Plus className="h-3 w-3" />从镜头建组
+        </button>
         <button type="button" onClick={exportGraph} disabled={!productionGraph.nodes.length}
           className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-accent disabled:cursor-not-allowed disabled:opacity-40">
           <Download className="h-3 w-3" />导出
@@ -948,6 +1018,46 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
             }}
             maskColor="rgba(15, 18, 25, 0.72)" />
         </ReactFlow>
+        {showGeneratorGroupPicker && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/30 p-6">
+            <div className="w-full max-w-xl rounded-xl border border-emerald-400/30 bg-studio-panel p-4 shadow-2xl">
+              <div className="flex items-center gap-2">
+                <div className="flex-1">
+                  <p className="text-sm font-semibold text-studio-text">从镜头创建{generatorGroupKind === "image" ? "图片" : "视频"}生成器组</p>
+                  <p className="mt-1 text-[10px] text-studio-muted">先选择镜头，创建后仍可在组内逐镜头修改参数和参考图。</p>
+                </div>
+                <button type="button" className="rounded p-1 text-studio-muted hover:bg-white/10 hover:text-studio-text"
+                  onClick={() => setShowGeneratorGroupPicker(false)}><X className="h-4 w-4" /></button>
+              </div>
+              <div className="mt-3 flex items-center gap-2 text-[10px] text-studio-muted">
+                <button type="button" className="underline hover:text-studio-text"
+                  onClick={() => setGeneratorGroupShotIds(shots.filter((shot) => !shot.hidden).map((shot) => shot.id))}>全选</button>
+                <button type="button" className="underline hover:text-studio-text"
+                  onClick={() => setGeneratorGroupShotIds([])}>清空</button>
+                <span className="ml-auto">已选 {generatorGroupShotIds.length} 个</span>
+              </div>
+              <div className="mt-2 max-h-72 space-y-1 overflow-y-auto rounded-md border border-studio-border p-2">
+                {shots.filter((shot) => !shot.hidden).map((shot) => (
+                  <label key={shot.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-white/5">
+                    <input type="checkbox" checked={generatorGroupShotIds.includes(shot.id)}
+                      onChange={(event) => setGeneratorGroupShotIds((current) => event.target.checked
+                        ? [...current, shot.id]
+                        : current.filter((id) => id !== shot.id))} />
+                    <span className="flex-1 truncate text-studio-text">{shot.name}</span>
+                    <span className="text-[10px] text-studio-muted">镜头 {shot.sequence_order + 1}</span>
+                  </label>
+                ))}
+                {!shots.filter((shot) => !shot.hidden).length && <p className="p-4 text-center text-xs text-studio-muted">当前项目没有可用镜头。</p>}
+              </div>
+              <div className="mt-3 flex justify-end gap-2">
+                <button type="button" className="rounded-md border border-studio-border px-3 py-1.5 text-xs text-studio-muted hover:text-studio-text"
+                  onClick={() => setShowGeneratorGroupPicker(false)}>取消</button>
+                <button type="button" disabled={!generatorGroupShotIds.length} className="rounded-md bg-emerald-500/20 px-3 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={createGeneratorGroupNode}>创建生成器组</button>
+              </div>
+            </div>
+          </div>
+        )}
         {selectedGraphNode && (
           <aside className="absolute right-3 top-3 z-10 w-[330px] rounded-xl border border-cyan-400/30 bg-studio-panel/95 p-4 shadow-2xl backdrop-blur">
             <div className="flex items-center gap-2">
@@ -966,6 +1076,14 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
               <textarea value={draftConfig} onChange={(event) => setDraftConfig(event.target.value)} rows={8}
                 className="mt-1 w-full resize-y rounded-md border border-studio-border bg-studio-bg px-2 py-1.5 font-mono text-[10px] leading-4 text-studio-text outline-none focus:border-cyan-400" />
             </label>
+            {selectedGeneratorGroup && (
+              <GeneratorGroupPanel
+                key={selectedGraphNode.id}
+                projectId={projectId}
+                config={selectedGeneratorGroup}
+                onSave={saveGeneratorGroup}
+              />
+            )}
             {editorError && <p className="mt-2 text-[10px] text-studio-danger">{editorError}</p>}
             <div className="mt-3 flex items-center gap-2">
               <button type="button" onClick={saveGraphNode}
