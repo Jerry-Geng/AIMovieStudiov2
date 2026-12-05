@@ -3061,6 +3061,108 @@ export async function transcribeSubtitles(
 }
 
 // =============================================================================
+// Timeline suggestion API
+// =============================================================================
+
+export interface TimelineBeatMarker {
+  time: number;
+  strength?: number;
+  label?: string | null;
+}
+
+export interface TimelineSuggestionOptions {
+  maxShotDuration?: number;
+  gapThreshold?: number;
+  beatToleranceSeconds?: number;
+  beatIntervalSeconds?: number | null;
+  snapToBeat?: boolean;
+  compactGaps?: boolean;
+  maxOperations?: number;
+}
+
+export interface TimelineSuggestionOperation {
+  id: string;
+  type: "update_clip";
+  trackType: "video";
+  trackId: string;
+  clipId: string;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  reason: string;
+  category: string;
+  confidence: number;
+}
+
+export interface TimelineSuggestionInsight {
+  id: string;
+  kind: string;
+  clipId?: string;
+  severity: "info" | "low" | "medium" | "high";
+  message: string;
+}
+
+export interface TimelineSuggestion {
+  id: string;
+  project_id: string;
+  status: "proposed" | "applied" | "rejected";
+  created_at: string;
+  base_hash: string;
+  summary: string;
+  metrics: Record<string, number>;
+  options: Record<string, unknown>;
+  operations: TimelineSuggestionOperation[];
+  insights: TimelineSuggestionInsight[];
+  applied_at?: string;
+  rejected_at?: string;
+  applied_operation_ids?: string[];
+  result_hash?: string;
+}
+
+export async function analyzeTimelineSuggestions(
+  projectId: string,
+  timeline: TimelineState,
+  beatMarkers: TimelineBeatMarker[] = [],
+  options: TimelineSuggestionOptions = {},
+): Promise<TimelineSuggestion> {
+  const response = await fetch(`${API_BASE}/timeline-suggestions/${encodeURIComponent(projectId)}/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ timeline, beatMarkers, options }),
+  });
+  return subtitleResponse(response, "Failed to analyze timeline");
+}
+
+export async function listTimelineSuggestions(
+  projectId: string,
+  status?: TimelineSuggestion["status"],
+): Promise<{ project_id: string; suggestions: TimelineSuggestion[] }> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const response = await fetch(`${API_BASE}/timeline-suggestions/${encodeURIComponent(projectId)}${query}`);
+  return subtitleResponse(response, "Failed to load timeline suggestions");
+}
+
+export async function applyTimelineSuggestion(
+  projectId: string,
+  suggestionId: string,
+  operationIds?: string[],
+  expectedBaseHash?: string,
+): Promise<{ suggestion: TimelineSuggestion; timeline: TimelineState; applied_operation_ids: string[] }> {
+  const response = await fetch(`${API_BASE}/timeline-suggestions/${encodeURIComponent(projectId)}/${encodeURIComponent(suggestionId)}/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operationIds: operationIds ?? null, expectedBaseHash: expectedBaseHash ?? null }),
+  });
+  return subtitleResponse(response, "Failed to apply timeline suggestion");
+}
+
+export async function rejectTimelineSuggestion(projectId: string, suggestionId: string): Promise<TimelineSuggestion> {
+  const response = await fetch(`${API_BASE}/timeline-suggestions/${encodeURIComponent(projectId)}/${encodeURIComponent(suggestionId)}/reject`, {
+    method: "POST",
+  });
+  return subtitleResponse(response, "Failed to reject timeline suggestion");
+}
+
+// =============================================================================
 // Timeline Render API
 // =============================================================================
 

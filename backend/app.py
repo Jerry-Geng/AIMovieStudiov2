@@ -98,6 +98,7 @@ from api.routes_render import router as render_router
 from api.routes_audio import router as audio_router
 from api.routes_timeline import router as timeline_router
 from api.routes_subtitles import router as subtitles_router
+from api.routes_timeline_suggestions import router as timeline_suggestions_router
 from api.routes_export import router as export_router
 from api.routes_projects import router as projects_router
 from api.routes_settings import router as settings_router, load_api_keys_into_env
@@ -134,6 +135,7 @@ app.include_router(render_router, prefix="/api/render", tags=["Render"])
 app.include_router(audio_router, prefix="/api/audio", tags=["Audio"])
 app.include_router(timeline_router, prefix="/api/timeline", tags=["Timeline"])
 app.include_router(subtitles_router, prefix="/api/subtitles", tags=["Subtitles"])
+app.include_router(timeline_suggestions_router, prefix="/api/timeline-suggestions", tags=["Timeline Suggestions"])
 app.include_router(export_router, prefix="/api/export", tags=["Export"])
 app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
 app.include_router(screenplay_router, prefix="/api/screenplay", tags=["Screenplay"])

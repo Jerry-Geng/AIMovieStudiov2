@@ -56,6 +56,7 @@ import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api"
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { DissolvePreview } from "./DissolvePreview";
 import { SubtitleTrackPanel } from "./SubtitleTrackPanel";
+import { TimelineSuggestionPanel } from "./TimelineSuggestionPanel";
 import { planStoryboardPreview } from "@/lib/storyboardPreview";
 import { applyShotTimelineImports, planShotTimelineImports, timelinePictureEnd } from "@/lib/shotTimelineImport";
 import {
@@ -170,6 +171,9 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
 
   // Subtitle track editor
   const [showSubtitlePanel, setShowSubtitlePanel] = useState(false);
+
+  // Timeline suggestion review
+  const [showSuggestionPanel, setShowSuggestionPanel] = useState(false);
 
   // Transitions dropdown
   const [showTransitionsMenu, setShowTransitionsMenu] = useState(false);
@@ -2122,12 +2126,21 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
           >
             <Captions className="w-3.5 h-3.5" /> 字幕
           </button>
+          <button
+            type="button"
+            onClick={() => setShowSuggestionPanel((value) => !value)}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${showSuggestionPanel ? "bg-fuchsia-400/15 text-fuchsia-200" : "hover:bg-studio-border/40 hover:text-studio-text"}`}
+            title="智能剪辑建议"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> 剪辑建议
+          </button>
           {autoSaveState === "saving" && (<span className="flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> Saving...</span>)}
           {autoSaveState === "saved" && <span className="text-green-400/80">All changes saved</span>}
         </div>
       </div>
 
       {showSubtitlePanel && <SubtitleTrackPanel projectId={projectId} />}
+      {showSuggestionPanel && <TimelineSuggestionPanel projectId={projectId} />}
 
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="p-4 border-b border-studio-border bg-studio-bg">
