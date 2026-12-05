@@ -15,6 +15,7 @@ import { SceneVideoQueue } from "./SceneVideoQueue";
 import { ProjectBatchQueues } from "./ProjectBatchQueues";
 import { ShotCreatePanel } from "./ShotCreatePanel";
 import { StoryboardGrid } from "./StoryboardGrid";
+import { ShotGroupPanel } from "./ShotGroupPanel";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers, LayoutGrid,
   Loader2, RefreshCw, Copy, List,
@@ -32,12 +33,13 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
   const {
     shots, setShots, selectedShotId, setSelectedShotId, selectedSceneId, setSelectedSceneId,
     scenes, setScenes, imageDrivers, selectedStoryboardDriver,
-    assets, setActiveInspector,
+    assets, setActiveInspector, selectedVideoDriver,
   } = useStudioStore();
 
   const [showCreate, setShowCreate] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [fixedStoryboardOpen, setFixedStoryboardOpen] = useState(false);
+  const [shotGroupOpen, setShotGroupOpen] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const restoredQueueProjectRef = useRef<string | null>(null);
   const selectedSceneIdRef = useRef(selectedSceneId);
@@ -275,6 +277,14 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                 Fixed storyboard
               </button>
               <button
+                type="button"
+                onClick={() => setShotGroupOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Shot groups
+              </button>
+              <button
                 onClick={() => setShowCreate(!showCreate)}
                 disabled={!selectedSceneId}
                 title={!selectedSceneId ? "Select a scene first" : "Create new shot"}
@@ -302,6 +312,10 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
 
           {fixedStoryboardOpen && (
             <StoryboardGrid projectId={projectId} shots={shots} onClose={() => setFixedStoryboardOpen(false)} />
+          )}
+
+          {shotGroupOpen && (
+            <ShotGroupPanel projectId={projectId} shots={shots} videoModelId={selectedVideoDriver} onClose={() => setShotGroupOpen(false)} />
           )}
 
           {selectedSceneId && (

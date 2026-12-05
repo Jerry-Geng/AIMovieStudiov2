@@ -351,6 +351,47 @@ export interface StoryboardBoard {
   can_undo: boolean;
 }
 
+export type ShotGroupSource = "shots" | "storyboard" | "images";
+
+export interface ShotGroupItem {
+  id: string;
+  shot_id: string | null;
+  image_path: string | null;
+  name: string;
+  scene_id: string | null;
+  source_slot_id: string | null;
+}
+
+export interface ShotGroupSubmission {
+  id: string;
+  queue_batch_id: string;
+  shot_ids: string[];
+  item_ids: string[];
+  model_id: string;
+  duration_seconds: number;
+  resolution: "native" | "fast";
+  created_at: string;
+}
+
+export interface ShotGroup {
+  id: string;
+  project_id: string;
+  name: string;
+  source: ShotGroupSource;
+  source_layout_size: StoryboardLayoutSize | null;
+  items: ShotGroupItem[];
+  submissions: ShotGroupSubmission[];
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShotGroupBatchVideoResponse {
+  group: ShotGroup;
+  queue: Record<string, unknown>;
+  submission_id: string;
+}
+
 export interface ProjectResponse {
   id: string;
   name: string;
@@ -1021,6 +1062,88 @@ export async function undoStoryboard(
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "Failed to undo storyboard" }));
     throw new Error(typeof err.detail === "string" ? err.detail : "Failed to undo storyboard");
+  }
+  return resp.json();
+}
+
+export async function fetchShotGroups(projectId: string): Promise<ShotGroup[]> {
+  const resp = await fetch(`${API_BASE}/shot-groups/${encodeURIComponent(projectId)}`);
+  if (!resp.ok) throw new Error(`Failed to load shot groups (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function createShotGroup(
+  projectId: string,
+  request: { name: string; items: Array<{ shot_id?: string; image_path?: string; name?: string }> },
+): Promise<ShotGroup> {
+  const resp = await fetch(`${API_BASE}/shot-groups/${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to create shot group" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to create shot group");
+  }
+  return resp.json();
+}
+
+export async function createShotGroupFromStoryboard(
+  projectId: string,
+  request: { name: string; layout_size: StoryboardLayoutSize },
+): Promise<ShotGroup> {
+  const resp = await fetch(`${API_BASE}/shot-groups/${encodeURIComponent(projectId)}/from-storyboard`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to split storyboard into a group" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to split storyboard into a group");
+  }
+  return resp.json();
+}
+
+export async function updateShotGroup(
+  projectId: string,
+  groupId: string,
+  request: { name?: string; ordered_item_ids?: string[]; item_names?: Record<string, string> },
+): Promise<ShotGroup> {
+  const resp = await fetch(`${API_BASE}/shot-groups/${encodeURIComponent(projectId)}/${encodeURIComponent(groupId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to update shot group" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to update shot group");
+  }
+  return resp.json();
+}
+
+export async function sortShotGroup(projectId: string, groupId: string, mode: "scene" | "name"): Promise<ShotGroup> {
+  const resp = await fetch(`${API_BASE}/shot-groups/${encodeURIComponent(projectId)}/${encodeURIComponent(groupId)}/sort`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+  });
+  if (!resp.ok) throw new Error(`Failed to sort shot group (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function startShotGroupVideo(
+  projectId: string,
+  groupId: string,
+  request: { model_id: string; duration_seconds: number; resolution: "native" | "fast" },
+): Promise<ShotGroupBatchVideoResponse> {
+  const resp = await fetch(`${API_BASE}/shot-groups/${encodeURIComponent(projectId)}/${encodeURIComponent(groupId)}/batch-video`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to start group video queue" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to start group video queue");
   }
   return resp.json();
 }
