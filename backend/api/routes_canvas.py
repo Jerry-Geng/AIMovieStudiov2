@@ -1,5 +1,6 @@
 """Project canvas layout persistence."""
 
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import Dict, List
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from core.schemas.production_graph import ProductionGraph, migrate_production_graph
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -35,6 +37,7 @@ class CanvasViewport(BaseModel):
 
 
 class CanvasState(BaseModel):
+    graph: ProductionGraph = Field(default_factory=ProductionGraph)
     positions: Dict[str, CanvasPosition] = Field(default_factory=dict)
     notes: List[CanvasNote] = Field(default_factory=list, max_length=500)
     edges: List[CanvasManualEdge] = Field(default_factory=list, max_length=2_000)
@@ -59,8 +62,10 @@ async def get_canvas_state(project_id: str):
     if not state_file.exists():
         return CanvasState()
     try:
-        return CanvasState.model_validate_json(state_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        payload = json.loads(state_file.read_text(encoding="utf-8"))
+        payload["graph"] = migrate_production_graph(payload.get("graph")).model_dump(mode="json")
+        return CanvasState.model_validate(payload)
+    except (OSError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=500, detail="Canvas state is invalid") from exc
 
 

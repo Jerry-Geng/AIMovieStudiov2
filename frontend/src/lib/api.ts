@@ -429,7 +429,67 @@ export interface CanvasViewport {
   zoom: number;
 }
 
+export type ProductionPortType =
+  | "text" | "screenplay" | "asset" | "image"
+  | "video" | "audio" | "shot_plan" | "parameters";
+export type ProductionNodeKind =
+  | "text" | "screenplay" | "asset" | "image"
+  | "video" | "audio" | "timeline" | "export";
+export type ProductionRunStatus =
+  | "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled";
+
+export interface ProductionPort {
+  id: string;
+  name: string;
+  type: ProductionPortType;
+  required: boolean;
+  multiple: boolean;
+}
+
+export interface ProductionNode {
+  id: string;
+  kind: ProductionNodeKind;
+  title: string;
+  config: Record<string, unknown>;
+  inputs: ProductionPort[];
+  outputs: ProductionPort[];
+}
+
+export interface ProductionConnection {
+  id: string;
+  source_node_id: string;
+  source_port_id: string;
+  target_node_id: string;
+  target_port_id: string;
+}
+
+export interface ProductionRun {
+  id: string;
+  node_id: string;
+  status: ProductionRunStatus;
+  input_snapshot: Record<string, unknown>;
+  output_references: string[];
+  error: string | null;
+}
+
+export interface ProductionMediaReference {
+  id: string;
+  kind: "asset" | "image" | "video" | "audio" | "take" | "timeline_clip";
+  source_id: string;
+  version_id: string | null;
+  url: string | null;
+}
+
+export interface ProductionGraph {
+  schema_version: number;
+  nodes: ProductionNode[];
+  connections: ProductionConnection[];
+  runs: ProductionRun[];
+  media_references: ProductionMediaReference[];
+}
+
 export interface ProjectCanvasState {
+  graph: ProductionGraph;
   positions: Record<string, CanvasPosition>;
   notes: CanvasNote[];
   edges: CanvasManualEdge[];

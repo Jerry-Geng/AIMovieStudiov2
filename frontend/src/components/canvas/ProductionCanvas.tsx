@@ -34,7 +34,10 @@ type Props = {
   onOpenNode: (kind: "asset" | "scene" | "shot", id: string, sceneId?: string | null) => void;
 };
 
-const EMPTY: ProjectCanvasState = { positions: {}, notes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+const EMPTY: ProjectCanvasState = {
+  graph: { schema_version: 1, nodes: [], connections: [], runs: [], media_references: [] },
+  positions: {}, notes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+};
 
 function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
   const note = data.kind === "note";
@@ -261,6 +264,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     if (!loaded || loadError) return;
     const timer = setTimeout(async () => {
       const state: ProjectCanvasState = {
+        graph: saved.current.graph || EMPTY.graph,
         positions: Object.fromEntries(nodes.map((node) => [node.id, node.position])),
         notes: nodes.filter((node) => node.data.kind === "note" && !!node.data.noteId)
           .map((node) => ({ id: node.data.noteId!, text: node.data.text || "" })),
