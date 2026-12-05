@@ -5201,3 +5201,105 @@ export function listProjectAudit(projectId: string, limit = 50): Promise<{ proje
 export function fetchProjectCosts(projectId: string): Promise<ProjectCostResponse> {
   return projectHistoryJson<ProjectCostResponse>(`${API_BASE}/project-history/${encodeURIComponent(projectId)}/costs`, { cache: "no-store" });
 }
+
+export type SyncDirection = "source_to_target" | "target_to_source" | "bidirectional";
+export type SyncResolution = "source_to_target" | "target_to_source" | "skip";
+export type SyncRecordStatus = "identical" | "source_only" | "target_only" | "source_changed" | "target_changed" | "conflict" | "missing";
+
+export interface SyncMapping {
+  id: string;
+  project_id: string;
+  name: string;
+  source_root: string;
+  target_root: string;
+  direction: SyncDirection;
+  include_globs: string[];
+  exclude_globs: string[];
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncFingerprint {
+  size: number;
+  mtime_ns: number;
+  sha256: string;
+}
+
+export interface SyncScanRecord {
+  relative_path: string;
+  source: SyncFingerprint | null;
+  target: SyncFingerprint | null;
+  status: SyncRecordStatus;
+  recommended: SyncResolution | null;
+}
+
+export interface SyncScan {
+  version: number;
+  scan_id: string;
+  mapping_id: string;
+  created_at: string;
+  source_root: string;
+  target_root: string;
+  direction: SyncDirection;
+  counts: Record<string, number>;
+  records: SyncScanRecord[];
+  delete_policy: "never";
+}
+
+async function syncJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, credentials: "include" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(payload.detail || `Sync request failed (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export function listSyncMappings(projectId: string): Promise<{ project_id: string; mappings: SyncMapping[]; delete_policy: "never" }> {
+  return syncJson(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings`, { cache: "no-store" });
+}
+
+export function createSyncMapping(
+  projectId: string,
+  input: Pick<SyncMapping, "name" | "source_root" | "target_root" | "direction"> & Partial<Pick<SyncMapping, "include_globs" | "exclude_globs" | "enabled">>,
+): Promise<SyncMapping> {
+  return syncJson<SyncMapping>(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateSyncMapping(projectId: string, mappingId: string, input: Partial<Pick<SyncMapping, "name" | "direction" | "include_globs" | "exclude_globs" | "enabled">>): Promise<SyncMapping> {
+  return syncJson<SyncMapping>(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings/${encodeURIComponent(mappingId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteSyncMapping(projectId: string, mappingId: string): Promise<{ status: string; mapping_id: string; files_deleted: number }> {
+  return syncJson(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings/${encodeURIComponent(mappingId)}`, { method: "DELETE" });
+}
+
+export function scanSyncMapping(projectId: string, mappingId: string): Promise<SyncScan> {
+  return syncJson<SyncScan>(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings/${encodeURIComponent(mappingId)}/scan`, { method: "POST" });
+}
+
+export function getSyncScan(projectId: string, mappingId: string, scanId: string): Promise<SyncScan> {
+  return syncJson<SyncScan>(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings/${encodeURIComponent(mappingId)}/scans/${encodeURIComponent(scanId)}`, { cache: "no-store" });
+}
+
+export function applySyncMapping(
+  projectId: string,
+  mappingId: string,
+  scanId: string,
+  resolutions: Array<{ relative_path: string; resolution: SyncResolution }>,
+): Promise<{ mapping_id: string; scan_id: string; applied: Array<{ relative_path: string; resolution: SyncResolution }>; skipped: string[]; files_deleted: number; delete_policy: "never" }> {
+  return syncJson(`${API_BASE}/sync/${encodeURIComponent(projectId)}/mappings/${encodeURIComponent(mappingId)}/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scan_id: scanId, resolutions }),
+  });
+}

@@ -19,7 +19,7 @@ _SCOPED_RESOURCES = {
     "shot-groups", "shot-rows", "reference-packages", "continuity-checks",
     "world-cards", "design-sheets", "shot-continuity", "video-reviews",
     "video-edits", "frame-cleanup", "delivery-presets", "director-templates",
-    "comments", "project-history",
+    "comments", "project-history", "sync",
 }
 
 _GENERATION_PREFIXES = (
@@ -98,6 +98,8 @@ def _permission(request: Request) -> str:
         return "members"
     if path.startswith("/api/comments") and method not in {"GET", "HEAD"}:
         return "comment"
+    if path.startswith("/api/sync") and path.endswith("/scan"):
+        return "read"
     if path.startswith("/api/settings") or path.startswith("/api/driver-config"):
         return "admin"
     if path.startswith("/api/model-catalog") and method not in {"GET", "HEAD"}:

@@ -131,6 +131,7 @@ from api.routes_director_templates import router as director_templates_router
 from api.routes_auth import router as auth_router
 from api.routes_comments import router as comments_router
 from api.routes_project_history import router as project_history_router
+from api.routes_sync import router as sync_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -173,3 +174,4 @@ app.include_router(director_templates_router, prefix="/api/director-templates", 
 app.include_router(auth_router, prefix="/api", tags=["Auth"])
 app.include_router(comments_router, prefix="/api/comments", tags=["Comments"])
 app.include_router(project_history_router, prefix="/api/project-history", tags=["Project History"])
+app.include_router(sync_router, prefix="/api/sync", tags=["Sync"])

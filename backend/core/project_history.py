@@ -74,7 +74,7 @@ def _metadata_files(project_dir: Path) -> list[Path]:
         if not path.is_file() or path.is_symlink():
             continue
         relative = path.relative_to(project_dir)
-        if ".history" in relative.parts or relative.name == "audit.json":
+        if ".history" in relative.parts or ".sync" in relative.parts or relative.name == "audit.json":
             continue
         if path.stat().st_size > MAX_METADATA_FILE_BYTES:
             raise ProjectHistoryError(f"Metadata file is too large: {relative}")
