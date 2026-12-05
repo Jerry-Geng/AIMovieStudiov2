@@ -1338,6 +1338,19 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
                     {selectedHistoryRun.error && (
                       <p className="mt-2 rounded-md border border-red-400/20 bg-red-950/20 p-2 text-[10px] text-red-200">{selectedHistoryRun.error}</p>
                     )}
+                    {!!(selectedHistoryRun.input_references || []).length && (
+                      <div className="mt-3 rounded-md border border-studio-border bg-studio-bg/40 px-2 py-2">
+                        <p className="text-[10px] text-studio-text">输入版本 / 来源引用</p>
+                        <div className="mt-1 space-y-1">
+                          {(selectedHistoryRun.input_references || []).map((referenceId) => {
+                            const reference = productionGraph.media_references.find((item) => item.id === referenceId);
+                            return <div key={referenceId} className="truncate text-[9px] text-cyan-200/80" title={referenceId}>
+                              {reference ? `${reference.source_id} · 版本 ${reference.version_id || "未指定"}` : referenceId}
+                            </div>;
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <details open className="mt-3 rounded-md border border-studio-border bg-studio-bg/40">
                       <summary className="cursor-pointer px-2 py-1.5 text-[10px] text-studio-text">生成配方 / 输入快照</summary>
                       <pre className="max-h-48 overflow-auto border-t border-studio-border px-2 py-2 font-mono text-[9px] leading-4 text-studio-muted">{JSON.stringify(selectedHistoryRun.input_snapshot, null, 2)}</pre>
@@ -1350,7 +1363,11 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
                         <div className="mt-1 space-y-1">
                           {selectedHistoryRun.output_references.map((reference) => (
                             <div key={reference} className="flex items-center gap-1 text-[9px]">
-                              <code className="min-w-0 flex-1 truncate text-cyan-200/80" title={reference}>{reference}</code>
+                              <code className="min-w-0 flex-1 truncate text-cyan-200/80" title={reference}>
+                                {productionGraph.media_references.find((item) => item.id === reference)?.version_id
+                                  ? `版本 ${productionGraph.media_references.find((item) => item.id === reference)?.version_id}`
+                                  : reference}
+                              </code>
                               {canOpenRunReference(reference) ? (
                                 <a className="shrink-0 text-cyan-200 underline hover:text-cyan-100" href={reference} target="_blank" rel="noreferrer">打开</a>
                               ) : (

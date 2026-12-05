@@ -475,6 +475,7 @@ export interface ProductionRun {
   node_id: string;
   status: ProductionRunStatus;
   input_snapshot: Record<string, unknown>;
+  input_references: string[];
   output_references: string[];
   error: string | null;
   created_at: string;
@@ -486,10 +487,12 @@ export interface ProductionRun {
 
 export interface ProductionMediaReference {
   id: string;
-  kind: "asset" | "image" | "video" | "audio" | "take" | "timeline_clip";
+  kind: "asset" | "shot" | "image" | "video" | "audio" | "take" | "timeline_clip" | "node_output";
   source_id: string;
   version_id: string | null;
   url: string | null;
+  snapshot: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface ProductionGraph {
@@ -2219,16 +2222,50 @@ export async function fetchProductionNodeRuns(projectId: string): Promise<Produc
   return response.json();
 }
 
+export type MediaReferenceKind = ProductionMediaReference["kind"];
+
+export interface MediaReferenceInput {
+  id?: string;
+  kind: MediaReferenceKind;
+  source_id: string;
+  version_id?: string | null;
+  url?: string | null;
+  snapshot?: Record<string, unknown>;
+}
+
+export async function fetchMediaReferences(projectId: string): Promise<ProductionMediaReference[]> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}/media-references`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Failed to load media references: ${response.status}`);
+  return response.json();
+}
+
+export async function registerMediaReference(
+  projectId: string,
+  reference: MediaReferenceInput,
+): Promise<ProductionMediaReference> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}/media-references`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(reference),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to register media reference: ${response.status}`);
+  }
+  return response.json();
+}
+
 export async function runProductionNode(
   projectId: string,
   nodeId: string,
   scope: ProductionNodeRunScope = "single",
   inputSnapshot: Record<string, unknown> = {},
+  inputReferences: string[] = [],
 ): Promise<ProductionNodeRunResponse> {
   const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope, input_snapshot: inputSnapshot }),
+    body: JSON.stringify({ scope, input_snapshot: inputSnapshot, input_references: inputReferences }),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));

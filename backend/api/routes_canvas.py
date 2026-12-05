@@ -12,7 +12,13 @@ from typing import Any, Dict, List, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from core.logic.job_ledger import list_jobs, read_job, upsert_job
-from core.schemas.production_graph import ProductionGraph, ProductionNode, ProductionRun, migrate_production_graph
+from core.schemas.production_graph import (
+    ProductionGraph,
+    ProductionMediaReference,
+    ProductionNode,
+    ProductionRun,
+    migrate_production_graph,
+)
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -65,6 +71,16 @@ class CanvasState(BaseModel):
 class NodeRunRequest(BaseModel):
     scope: Literal["single", "downstream"] = "single"
     input_snapshot: Dict[str, Any] = Field(default_factory=dict)
+    input_references: List[str] = Field(default_factory=list, max_length=128)
+
+
+class MediaReferenceRequest(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    kind: Literal["asset", "shot", "image", "video", "audio", "take", "timeline_clip", "node_output"]
+    source_id: str = Field(min_length=1, max_length=128)
+    version_id: str | None = Field(default=None, max_length=128)
+    url: str | None = Field(default=None, max_length=4_096)
+    snapshot: Dict[str, Any] = Field(default_factory=dict)
 
 
 class NodeRunResponse(BaseModel):
@@ -118,6 +134,47 @@ async def save_canvas_state(project_id: str, state: CanvasState):
             temporary_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Could not save canvas state") from exc
     return state
+
+
+@router.get("/{project_id}/media-references", response_model=List[ProductionMediaReference])
+async def list_media_references(project_id: str):
+    state = await get_canvas_state(project_id)
+    return state.graph.media_references
+
+
+@router.post("/{project_id}/media-references", response_model=ProductionMediaReference, status_code=201)
+async def register_media_reference(project_id: str, request: MediaReferenceRequest):
+    _project_dir(project_id)
+    async with _node_run_lock(project_id):
+        state = await get_canvas_state(project_id)
+        if request.id:
+            same_id = next((item for item in state.graph.media_references if item.id == request.id), None)
+            if same_id:
+                if any(same_id.model_dump(mode="json")[key] != value for key, value in request.model_dump(mode="json", exclude_none=True).items()):
+                    raise HTTPException(status_code=409, detail="Media reference id already exists with different content")
+                return same_id
+        existing = next((item for item in state.graph.media_references if (
+            item.kind == request.kind
+            and item.source_id == request.source_id
+            and item.version_id == request.version_id
+            and item.url == request.url
+        )), None)
+        if existing:
+            return existing
+        reference = ProductionMediaReference(
+            id=request.id or f"media-{uuid.uuid4().hex}",
+            kind=request.kind,
+            source_id=request.source_id,
+            version_id=request.version_id,
+            url=request.url,
+            snapshot=request.snapshot,
+            created_at=_utc_now(),
+        )
+        state.graph = state.graph.model_copy(update={
+            "media_references": [*state.graph.media_references, reference],
+        })
+        await save_canvas_state(project_id, state)
+        return reference
 
 
 def _utc_now() -> str:
@@ -177,14 +234,23 @@ def _job_for_run(project_id: str, node: ProductionNode, run: ProductionRun) -> d
             "progress": run.progress,
             "attempt": run.attempt,
         },
-        result_snapshot={"output_references": run.output_references},
+        result_snapshot={
+            "input_references": run.input_references,
+            "output_references": run.output_references,
+        },
         error=run.error,
         clear_error=run.error is None,
         metadata={"node_id": node.id, "node_kind": node.kind, "attempt": run.attempt},
     )
 
 
-async def _persist_run_update(project_id: str, run_id: str, **updates: Any) -> tuple[ProductionRun, dict[str, Any]]:
+async def _persist_run_update(
+    project_id: str,
+    run_id: str,
+    *,
+    media_reference: ProductionMediaReference | None = None,
+    **updates: Any,
+) -> tuple[ProductionRun, dict[str, Any]]:
     async with _node_run_lock(project_id):
         state = await get_canvas_state(project_id)
         current = _find_run(state, run_id)
@@ -195,6 +261,11 @@ async def _persist_run_update(project_id: str, run_id: str, **updates: Any) -> t
             updates["duration_ms"] = _duration_ms(current.created_at, now)
         updated = current.model_copy(update={**updates, "updated_at": now})
         _replace_run(state, updated)
+        if media_reference is not None:
+            existing = [item for item in state.graph.media_references if item.id != media_reference.id]
+            state.graph = state.graph.model_copy(update={
+                "media_references": [*existing, media_reference],
+            })
         await save_canvas_state(project_id, state)
         return updated, _job_for_run(project_id, node, updated)
 
@@ -265,6 +336,21 @@ async def _run_node_worker(project_id: str, run_id: str) -> None:
             )
             return
         output_reference = f"node-run://{project_id}/{node.id}/{run_id}"
+        media_reference = ProductionMediaReference(
+            id=output_reference,
+            kind="node_output",
+            source_id=node.id,
+            version_id=f"{run_id}:attempt-{run.attempt}",
+            url=output_reference,
+            snapshot={
+                "run_id": run_id,
+                "attempt": run.attempt,
+                "node": node.model_dump(mode="json"),
+                "input_snapshot": run.input_snapshot,
+                "input_references": run.input_references,
+            },
+            created_at=_utc_now(),
+        )
         await _persist_run_update(
             project_id,
             run_id,
@@ -272,6 +358,7 @@ async def _run_node_worker(project_id: str, run_id: str) -> None:
             progress=100,
             output_references=[output_reference],
             error=None,
+            media_reference=media_reference,
         )
     except asyncio.CancelledError:
         raise
@@ -320,6 +407,10 @@ async def run_production_node(project_id: str, node_id: str, request: NodeRunReq
     async with _node_run_lock(project_id):
         state = await get_canvas_state(project_id)
         source_node = _find_node(state, node_id)
+        known_reference_ids = {reference.id for reference in state.graph.media_references}
+        unknown_references = [reference_id for reference_id in request.input_references if reference_id not in known_reference_ids]
+        if unknown_references:
+            raise HTTPException(status_code=422, detail=f"Unknown media reference: {unknown_references[0]}")
         target_ids = [node_id, *_downstream_node_ids(state.graph, node_id)] if request.scope == "downstream" else [node_id]
         for target_id in target_ids:
             if any(run.node_id == target_id and run.status in _ACTIVE_RUN_STATUSES for run in state.graph.runs):
@@ -331,6 +422,7 @@ async def run_production_node(project_id: str, node_id: str, request: NodeRunReq
             snapshot = {
                 "node": target_node.model_dump(mode="json"),
                 "provided": request.input_snapshot,
+                "input_references": list(request.input_references),
                 "scope": request.scope,
                 "triggered_by": source_node.id,
             }
@@ -343,6 +435,7 @@ async def run_production_node(project_id: str, node_id: str, request: NodeRunReq
                 updated_at=now,
                 attempt=1,
                 progress=0,
+                input_references=list(request.input_references),
             ))
         state.graph = state.graph.model_copy(update={"runs": [*state.graph.runs, *new_runs]})
         await save_canvas_state(project_id, state)
@@ -358,7 +451,10 @@ async def control_production_node_run(project_id: str, run_id: str, action: str)
         raise HTTPException(status_code=404, detail="Unknown production node run action")
     _project_dir(project_id)
     start_again = False
+    start_run_id = run_id
     cancel = False
+    retry_run: ProductionRun | None = None
+    retry_job: dict[str, Any] | None = None
     async with _node_run_lock(project_id):
         state = await get_canvas_state(project_id)
         current = _find_run(state, run_id)
@@ -382,25 +478,43 @@ async def control_production_node_run(project_id: str, run_id: str, action: str)
         elif action == "retry":
             if current.status not in {"failed", "cancelled", "skipped"}:
                 raise HTTPException(status_code=409, detail="Only failed, cancelled or skipped node runs can be retried")
-            updates = {
-                "status": "queued", "error": None, "output_references": [], "progress": 0,
-                "attempt": current.attempt + 1, "duration_ms": None,
-            }
+            now = _utc_now()
+            retry_run = ProductionRun(
+                id=f"run-{uuid.uuid4().hex}",
+                node_id=current.node_id,
+                status="queued",
+                input_snapshot=current.input_snapshot,
+                input_references=list(current.input_references),
+                output_references=[],
+                error=None,
+                created_at=now,
+                updated_at=now,
+                attempt=current.attempt + 1,
+                progress=0,
+                duration_ms=None,
+            )
+            state.graph = state.graph.model_copy(update={"runs": [*state.graph.runs, retry_run]})
+            await save_canvas_state(project_id, state)
+            retry_job = _job_for_run(project_id, node, retry_run)
             start_again = True
         else:
             if current.status in {"succeeded", "cancelled", "skipped"}:
                 raise HTTPException(status_code=409, detail="This node run cannot be skipped")
             updates = {"status": "skipped", "error": None, "progress": 100}
             cancel = True
-        now = _utc_now()
-        if updates.get("status") in _TERMINAL_RUN_STATUSES and "duration_ms" not in updates:
-            updates["duration_ms"] = _duration_ms(current.created_at, now)
-        updated = current.model_copy(update={**updates, "updated_at": now})
-        _replace_run(state, updated)
-        await save_canvas_state(project_id, state)
-        job = _job_for_run(project_id, node, updated)
+        if retry_run is None:
+            now = _utc_now()
+            if updates.get("status") in _TERMINAL_RUN_STATUSES and "duration_ms" not in updates:
+                updates["duration_ms"] = _duration_ms(current.created_at, now)
+            updated = current.model_copy(update={**updates, "updated_at": now})
+            _replace_run(state, updated)
+            await save_canvas_state(project_id, state)
+            job = _job_for_run(project_id, node, updated)
     if cancel:
         _cancel_node_task(run_id)
     if start_again:
-        _start_node_task(project_id, run_id)
+        start_run_id = retry_run.id if retry_run is not None else run_id
+        _start_node_task(project_id, start_run_id)
+    if retry_run is not None:
+        return NodeRunResponse(runs=[retry_run], jobs=[retry_job] if retry_job else [])
     return NodeRunResponse(runs=[updated], jobs=[job])

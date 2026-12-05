@@ -46,13 +46,14 @@ class ProductionNodeRunTest(unittest.TestCase):
         kwargs["root"] = self.ledger
         return job_ledger.list_jobs(*args, **kwargs)
 
-    def _put_graph(self, nodes, connections=None, runs=None):
+    def _put_graph(self, nodes, connections=None, runs=None, media_references=None):
         response = self.client.put("/canvas/demo", json={
             "graph": {
                 "schema_version": 1,
                 "nodes": nodes,
                 "connections": connections or [],
                 "runs": runs or [],
+                "media_references": media_references or [],
             },
         })
         self.assertEqual(response.status_code, 200, response.text)
@@ -105,8 +106,13 @@ class ProductionNodeRunTest(unittest.TestCase):
             [{"id": "text", "kind": "text", "outputs": [{"id": "text", "name": "文本", "type": "text"}]}],
             runs=[{
                 "id": "run-failed", "node_id": "text", "status": "failed", "error": "boom",
-                "input_snapshot": {"prompt": "synthetic"}, "attempt": 1, "progress": 100,
+                "input_snapshot": {"prompt": "synthetic"}, "input_references": ["media-input"],
+                "output_references": ["node-run://demo/text/old"], "attempt": 1, "progress": 100,
             }],
+            media_references=[
+                {"id": "media-input", "kind": "asset", "source_id": "cast", "version_id": "cast-v1", "url": "/assets/demo/cast/v1.png", "snapshot": {"name": "Ada"}},
+                {"id": "node-run://demo/text/old", "kind": "node_output", "source_id": "text", "version_id": "run-failed:attempt-1", "url": "node-run://demo/text/old", "snapshot": {"prompt": "old"}},
+            ],
         )
         response = self.client.post("/canvas/demo/runs/run-failed/retry")
         self.assertEqual(response.status_code, 200, response.text)
@@ -114,15 +120,26 @@ class ProductionNodeRunTest(unittest.TestCase):
         self.assertEqual(retried["status"], "queued")
         self.assertEqual(retried["attempt"], 2)
         self.assertIsNone(retried["error"])
+        self.assertNotEqual(retried["id"], "run-failed")
         self.assertIsNone(response.json()["jobs"][0]["error"])
-        self.client.post("/canvas/demo/runs/run-failed/stop")
+        persisted = self.client.get("/canvas/demo").json()["graph"]["runs"]
+        old = next(run for run in persisted if run["id"] == "run-failed")
+        self.assertEqual(old["output_references"], ["node-run://demo/text/old"])
+        self.assertEqual(old["input_references"], ["media-input"])
+        self.client.post(f"/canvas/demo/runs/{retried['id']}/stop")
 
     def test_completed_run_records_duration_for_history(self):
         self._put_graph([{
             "id": "text", "kind": "text", "config": {"control_duration_ms": 50},
             "outputs": [{"id": "text", "name": "文本", "type": "text"}],
         }])
-        started = self.client.post("/canvas/demo/nodes/text/run", json={"scope": "single"})
+        reference = self.client.post("/canvas/demo/media-references", json={
+            "kind": "take", "source_id": "shot-1", "version_id": "take-v1",
+            "url": "/assets/demo/shots/shot-1/take-v1.mp4", "snapshot": {"seed": 42},
+        }).json()
+        started = self.client.post("/canvas/demo/nodes/text/run", json={
+            "scope": "single", "input_references": [reference["id"]],
+        })
         self.assertEqual(started.status_code, 202, started.text)
         run_id = started.json()["runs"][0]["id"]
 
@@ -138,6 +155,13 @@ class ProductionNodeRunTest(unittest.TestCase):
         self.assertEqual(completed["status"], "succeeded")
         self.assertIsInstance(completed["duration_ms"], int)
         self.assertGreaterEqual(completed["duration_ms"], 0)
+        self.assertEqual(completed["input_references"], [reference["id"]])
+        output_id = completed["output_references"][0]
+        graph_state = self.client.get("/canvas/demo").json()["graph"]
+        output_reference = next(item for item in graph_state["media_references"] if item["id"] == output_id)
+        self.assertEqual(output_reference["kind"], "node_output")
+        self.assertEqual(output_reference["source_id"], "text")
+        self.assertEqual(output_reference["snapshot"]["input_references"], [reference["id"]])
 
 
 if __name__ == "__main__":

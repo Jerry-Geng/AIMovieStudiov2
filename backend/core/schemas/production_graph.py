@@ -79,6 +79,7 @@ class ProductionRun(BaseModel):
     node_id: str = Field(min_length=1, max_length=128)
     status: RunStatus
     input_snapshot: dict[str, Any] = Field(default_factory=dict)
+    input_references: list[str] = Field(default_factory=list, max_length=128)
     output_references: list[str] = Field(default_factory=list, max_length=128)
     error: str | None = Field(default=None, max_length=10_000)
     created_at: str = ""
@@ -90,10 +91,12 @@ class ProductionRun(BaseModel):
 
 class ProductionMediaReference(BaseModel):
     id: str = Field(min_length=1, max_length=128)
-    kind: Literal["asset", "image", "video", "audio", "take", "timeline_clip"]
+    kind: Literal["asset", "shot", "image", "video", "audio", "take", "timeline_clip", "node_output"]
     source_id: str = Field(min_length=1, max_length=128)
     version_id: str | None = Field(default=None, max_length=128)
     url: str | None = Field(default=None, max_length=4_096)
+    snapshot: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = ""
 
 
 class ProductionGraph(BaseModel):

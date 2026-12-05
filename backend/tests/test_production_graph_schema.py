@@ -50,12 +50,13 @@ class ProductionGraphSchemaTest(unittest.TestCase):
             "connections": [],
             "runs": [{
                 "id": "run-1", "node_id": "script", "status": "succeeded",
-                "input_snapshot": {"source_id": "script-v1"}, "output_references": ["plan-v1"], "error": None,
+                "input_snapshot": {"source_id": "script-v1"}, "input_references": [], "output_references": ["plan-v1"], "error": None,
                 "created_at": "", "updated_at": "", "attempt": 1, "progress": 0, "duration_ms": None,
             }],
             "media_references": [{
                 "id": "ref-1", "kind": "asset", "source_id": "cast",
                 "version_id": "cast-v2", "url": "/assets/demo/cast/v2.png",
+                "snapshot": {}, "created_at": "",
             }],
         }
         response = self.client.put("/canvas/demo", json={"graph": graph})
@@ -76,6 +77,31 @@ class ProductionGraphSchemaTest(unittest.TestCase):
         self.assertEqual(payload["groups"], groups)
         self.assertEqual(payload["graph"]["schema_version"], 1)
         self.assertEqual(self.client.get("/canvas/demo").json()["groups"], groups)
+
+    def test_media_reference_registration_is_idempotent_and_keeps_snapshot(self):
+        request = {
+            "kind": "asset",
+            "source_id": "cast",
+            "version_id": "cast-v2",
+            "url": "/assets/demo/cast/primary-v2.png",
+            "snapshot": {"name": "Ada", "prompt": "original"},
+        }
+        first = self.client.post("/canvas/demo/media-references", json=request)
+        self.assertEqual(first.status_code, 201, first.text)
+        reference = first.json()
+        self.assertEqual(reference["source_id"], "cast")
+        self.assertEqual(reference["version_id"], "cast-v2")
+        self.assertEqual(reference["snapshot"]["prompt"], "original")
+
+        second = self.client.post("/canvas/demo/media-references", json={
+            **request, "snapshot": {"name": "Ada", "prompt": "changed"},
+        })
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["id"], reference["id"])
+        self.assertEqual(second.json()["snapshot"]["prompt"], "original")
+        listed = self.client.get("/canvas/demo/media-references")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([item["id"] for item in listed.json()], [reference["id"]])
 
     def test_future_schema_is_rejected_without_overwriting_file(self):
         original = {"schema_version": 99, "nodes": []}
