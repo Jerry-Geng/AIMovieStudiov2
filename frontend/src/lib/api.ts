@@ -5303,3 +5303,73 @@ export function applySyncMapping(
     body: JSON.stringify({ scan_id: scanId, resolutions }),
   });
 }
+
+export interface UsageMetric {
+  jobs: number;
+  completed: number;
+  failed: number;
+  running: number;
+  estimated_wall_seconds: number;
+  actual_wall_seconds: number;
+  estimated_compute_seconds: number;
+  actual_compute_seconds: number;
+  estimated_cost: number;
+  actual_cost: number;
+  estimated_cost_available: number;
+  actual_cost_available: number;
+}
+
+export interface ProjectUsageTask {
+  task_id: string;
+  job_type: string;
+  job_id: string;
+  status: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  model_id: string;
+  modality: string;
+  user: { id: string; username: string };
+  scene_id?: string | null;
+  scene_name: string;
+  shot_id?: string | null;
+  estimated_wall_seconds?: number | null;
+  actual_wall_seconds?: number | null;
+  estimated_compute_seconds?: number | null;
+  actual_compute_seconds?: number | null;
+  estimated_vram_gb?: number | null;
+  actual_vram_gb?: number | null;
+  estimated_cost?: number | null;
+  actual_cost?: number | null;
+  cost_currency?: string | null;
+  output_count?: number | null;
+}
+
+export interface ProjectStorageUsage {
+  files: number;
+  bytes: number;
+  by_extension: Array<{ extension: string; files: number; bytes: number }>;
+  by_category: Array<{ category: string; files: number; bytes: number }>;
+  media_content_policy: "metadata_only_stat";
+}
+
+export interface ProjectUsageResponse {
+  project_id: string;
+  generated_at: string;
+  source: string;
+  totals: UsageMetric;
+  by_model: Array<UsageMetric & { id: string; label: string; modality: string }>;
+  by_user: Array<UsageMetric & { id: string; label: string; username: string }>;
+  by_scene: Array<UsageMetric & { id: string; label: string }>;
+  by_shot: Array<UsageMetric & { id: string; label: string }>;
+  tasks: ProjectUsageTask[];
+  task_count: number;
+  storage?: ProjectStorageUsage;
+}
+
+export function fetchProjectUsage(projectId: string, options: { taskLimit?: number; includeStorage?: boolean } = {}): Promise<ProjectUsageResponse> {
+  const params = new URLSearchParams();
+  if (options.taskLimit !== undefined) params.set("task_limit", String(options.taskLimit));
+  if (options.includeStorage !== undefined) params.set("include_storage", String(options.includeStorage));
+  const query = params.toString();
+  return syncJson<ProjectUsageResponse>(`${API_BASE}/usage/${encodeURIComponent(projectId)}${query ? `?${query}` : ""}`, { cache: "no-store" });
+}

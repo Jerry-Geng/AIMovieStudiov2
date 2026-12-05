@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from core.security import redact_sensitive
+from core.request_context import get_actor
 
 
 LEDGER_SCHEMA_VERSION = 1
@@ -84,6 +85,7 @@ def upsert_job(
 
     with _write_lock:
         previous = read_job(job_type, job_id, root) or {}
+        actor = get_actor() or previous.get("actor") or {"id": "local", "username": "Local User"}
         record = {
             "schema_version": LEDGER_SCHEMA_VERSION,
             "job_type": job_type,
@@ -92,6 +94,7 @@ def upsert_job(
             "status": status,
             "created_at": previous.get("created_at") or _now(),
             "updated_at": _now(),
+            "actor": actor,
             "request_snapshot": redact_sensitive(
                 request_snapshot if request_snapshot is not None
                 else previous.get("request_snapshot")

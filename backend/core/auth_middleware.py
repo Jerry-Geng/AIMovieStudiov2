@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from core import auth
+from core.request_context import reset_actor, set_actor
 
 
 _SCOPED_RESOURCES = {
@@ -19,7 +20,7 @@ _SCOPED_RESOURCES = {
     "shot-groups", "shot-rows", "reference-packages", "continuity-checks",
     "world-cards", "design-sheets", "shot-continuity", "video-reviews",
     "video-edits", "frame-cleanup", "delivery-presets", "director-templates",
-    "comments", "project-history", "sync",
+    "comments", "project-history", "sync", "usage",
 }
 
 _GENERATION_PREFIXES = (
@@ -148,4 +149,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 },
                 status_code=403,
             )
-        return await call_next(request)
+        actor_token = set_actor(user)
+        try:
+            return await call_next(request)
+        finally:
+            reset_actor(actor_token)
