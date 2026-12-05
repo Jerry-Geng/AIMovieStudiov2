@@ -36,6 +36,7 @@ export function EditorScene() {
   const aspectRatio = usePrevisStore((s) => s.aspectRatio);
   const isPlaying = usePrevisStore((s) => s.isPlaying);
   const snapEnabled = usePrevisStore((s) => s.snapEnabled);
+  const lights = usePrevisStore((s) => s.lights);
   const pushHistory = usePrevisStore((s) => s.pushHistory);
 
   const refMap = useRef(new Map<string, THREE.Group>());
@@ -172,6 +173,40 @@ export function EditorScene() {
       <ambientLight intensity={0.7} />
       <directionalLight position={[6, 8, 4]} intensity={0.9} castShadow />
       <directionalLight position={[-4, 3, -5]} intensity={0.3} color="#60a5fa" />
+      {lights.filter((light) => light.enabled).map((light) => {
+        if (light.kind === "point") {
+          return (
+            <pointLight
+              key={light.id}
+              position={light.position}
+              color={light.color}
+              intensity={light.intensity}
+              distance={light.distance}
+            />
+          );
+        }
+        if (light.kind === "spot") {
+          return (
+            <spotLight
+              key={light.id}
+              position={light.position}
+              color={light.color}
+              intensity={light.intensity}
+              distance={light.distance}
+              angle={THREE.MathUtils.degToRad(light.angle)}
+              penumbra={0.5}
+            />
+          );
+        }
+        return (
+          <directionalLight
+            key={light.id}
+            position={light.position}
+            color={light.color}
+            intensity={light.intensity}
+          />
+        );
+      })}
 
       {/* Solid ground plane (bright enough to read as a floor) */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]} receiveShadow>

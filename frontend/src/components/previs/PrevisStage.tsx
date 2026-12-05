@@ -83,6 +83,8 @@ export function PrevisStage() {
       if (!hydratedRef.current) return;
       if (
         s.proxies === prev.proxies &&
+        s.proxyAssetBindings === prev.proxyAssetBindings &&
+        s.lights === prev.lights &&
         s.proxyKeyframes === prev.proxyKeyframes &&
         s.cameraChannels === prev.cameraChannels &&
         s.trajectory === prev.trajectory &&
@@ -92,7 +94,8 @@ export function PrevisStage() {
         s.actionAxisAngle === prev.actionAxisAngle &&
         s.depthMode === prev.depthMode &&
         s.depthRange === prev.depthRange &&
-        s.renderResolution === prev.renderResolution
+        s.renderResolution === prev.renderResolution &&
+        s.boundShotId === prev.boundShotId
       ) {
         return;
       }

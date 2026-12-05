@@ -2987,6 +2987,34 @@ export async function savePrevisScene(
   return resp.json();
 }
 
+/** Apply a saved previs snapshot to a shot's generation recipe. */
+export async function applyPrevisToShot(
+  projectId: string,
+  shotId: string,
+  request: {
+    scene: import("./usePrevisStore").PrevisScenePayload;
+    motion_reference_path?: string | null;
+  },
+): Promise<{
+  status: string;
+  project_id: string;
+  shot_id: string;
+  previs_scene_version: number;
+  motion_reference_path: string | null;
+  camera_movement: Record<string, unknown>;
+}> {
+  const resp = await fetch(`${API_BASE}/previs/${projectId}/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ shot_id: shotId, ...request }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to apply previs to shot" }));
+    throw new Error(err.detail || "Failed to apply previs to shot");
+  }
+  return resp.json();
+}
+
 // Project AI director sessions. The director API returns proposals only;
 // applying a card to project data is intentionally a separate workflow.
 export type DirectorScope = "project" | "screenplay" | "scene" | "shot";

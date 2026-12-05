@@ -318,12 +318,38 @@ export function CameraDirector({ projectId }: { projectId: string }) {
   // and gets refreshed; a deliberately emptied slot (backend chain active)
   // stays empty. `undefined` means "not evaluated yet" (first render).
   const firstFrameOriginShotRef = useRef<string | null | undefined>(undefined);
+  // Tracks a motion reference auto-filled from the selected shot's previs
+  // recipe. Manual reference changes are not overwritten until the shot
+  // context changes.
+  const previsAutoRef = useRef<{ shotId: string; path: string } | null>(null);
 
   const selectedShot = useMemo(
     () => shots.find((s) => s.id === selectedShotId),
     [shots, selectedShotId]
   );
   const caps = getModelCaps(selectedModelId, videoDrivers);
+  const selectedPrevisReferencePath = typeof selectedShot?.generation_recipe?.params?.previs_reference_video_path === "string"
+    ? selectedShot.generation_recipe.params.previs_reference_video_path
+    : null;
+
+  // Selecting a shot restores the motion reference persisted by the previs
+  // stage. This effect intentionally does not depend on refVideoPath so an
+  // explicit handoff from the Previs stage remains the user's choice.
+  useEffect(() => {
+    const shotId = selectedShot?.id ?? null;
+    const previous = previsAutoRef.current;
+    if (previous && previous.shotId !== shotId && refVideoPath === previous.path) {
+      setRefVideoPath(null);
+    }
+    if (!shotId || !selectedPrevisReferencePath) {
+      previsAutoRef.current = null;
+      return;
+    }
+    if (previous?.shotId === shotId && previous.path === selectedPrevisReferencePath) return;
+    setRefVideoPath(selectedPrevisReferencePath);
+    if (caps.supportsR2V) setMode("r2v");
+    previsAutoRef.current = { shotId, path: selectedPrevisReferencePath };
+  }, [selectedShot?.id, selectedPrevisReferencePath, caps.supportsR2V]);
 
   // Previs handoff — when a previs recording arrives from the Previs stage,
   // apply it as the video reference and switch to Reference (r2v) mode so all

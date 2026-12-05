@@ -40,6 +40,20 @@ export interface ProxyObject {
   color: string;
 }
 
+export type PrevisLightKind = "point" | "directional" | "spot";
+
+export interface PrevisLight {
+  id: string;
+  label: string;
+  kind: PrevisLightKind;
+  position: [number, number, number];
+  color: string;
+  intensity: number;
+  distance: number;
+  angle: number;
+  enabled: boolean;
+}
+
 export type AspectRatioId = "4:3" | "16:9" | "2.35:1" | "2.39:1" | "1:1" | "9:16";
 
 export const FOCAL_LENGTHS = [14, 18, 24, 28, 35, 50, 85, 135] as const;
@@ -86,6 +100,9 @@ interface PrevisState {
   duplicateSelectedProxy: () => void;
   renameProxy: (id: string, label: string) => void;
   selectProxy: (id: string | null) => void;
+  /** Optional production-asset identity attached to a proxy placeholder. */
+  proxyAssetBindings: Record<string, string>;
+  bindProxyAsset: (proxyId: string, assetId: string | null) => void;
   /** True when the shot camera is the active selection (for TransformControls). */
   cameraSelected: boolean;
   selectCamera: (selected: boolean) => void;
@@ -98,6 +115,12 @@ interface PrevisState {
   /** Action axis angle (degrees) for the 180° line. */
   actionAxisAngle: number;
   setActionAxisAngle: (a: number) => void;
+
+  // --- Previs lighting ---
+  lights: PrevisLight[];
+  addLight: (kind: PrevisLightKind) => void;
+  updateLight: (id: string, patch: Partial<PrevisLight>) => void;
+  removeLight: (id: string) => void;
 
   // --- Trajectory + keyframes (Phase 3) ---
   trajectory: TrajectoryConfig;
@@ -160,6 +183,10 @@ interface PrevisState {
   isRecording: boolean;
   setIsRecording: (v: boolean) => void;
 
+  /** Shot that owns the current previs block, when explicitly linked. */
+  boundShotId: string | null;
+  setBoundShotId: (id: string | null) => void;
+
   /** URL of the previs recording saved to the project library. */
   savedPrevisUrl: string | null;
   setSavedPrevisUrl: (u: string | null) => void;
@@ -188,6 +215,9 @@ interface PrevisState {
 /** The subset of previs state that is undoable (authoring, not playback). */
 export interface PrevisSnapshot {
   proxies: ProxyObject[];
+  proxyAssetBindings: Record<string, string>;
+  lights: PrevisLight[];
+  boundShotId: string | null;
   proxyKeyframes: Record<string, ProxyKeyframe[]>;
   cameraChannels: CameraChannelKeyframes;
   keyframes: CameraKeyframe[];
@@ -199,6 +229,8 @@ export interface PrevisSnapshot {
 export interface PrevisScenePayload {
   version: number;
   proxies: ProxyObject[];
+  proxyAssetBindings?: Record<string, string>;
+  lights?: PrevisLight[];
   proxyKeyframes: Record<string, ProxyKeyframe[]>;
   cameraChannels: CameraChannelKeyframes;
   trajectory: TrajectoryConfig;
@@ -210,6 +242,7 @@ export interface PrevisScenePayload {
   depthMode: boolean;
   depthRange: number;
   renderResolution: RenderResolution;
+  boundShotId?: string | null;
 }
 
 function uid(): string {
@@ -222,6 +255,9 @@ const HISTORY_LIMIT = 50;
 function snapshotState(s: PrevisState): PrevisSnapshot {
   return {
     proxies: s.proxies,
+    proxyAssetBindings: s.proxyAssetBindings,
+    lights: s.lights,
+    boundShotId: s.boundShotId,
     proxyKeyframes: s.proxyKeyframes,
     cameraChannels: s.cameraChannels,
     keyframes: s.keyframes,
@@ -280,6 +316,26 @@ function defaultProxy(kind: ProxyKind): ProxyObject {
   };
 }
 
+function defaultLight(kind: PrevisLightKind, index: number): PrevisLight {
+  const presets: Record<PrevisLightKind, Omit<PrevisLight, "id" | "label" | "kind" | "enabled">> = {
+    directional: { position: [6, 8, 4], color: "#fff1d6", intensity: 1.2, distance: 20, angle: 45 },
+    spot: { position: [-4, 4, -5], color: "#9ecbff", intensity: 0.8, distance: 15, angle: 45 },
+    point: { position: [0, 4, 2], color: "#ffffff", intensity: 1, distance: 12, angle: 45 },
+  };
+  const labels: Record<PrevisLightKind, string> = {
+    directional: "Directional",
+    spot: "Spot",
+    point: "Point",
+  };
+  return {
+    id: uid(),
+    label: `${labels[kind]} ${index}`,
+    kind,
+    ...presets[kind],
+    enabled: true,
+  };
+}
+
 export const usePrevisStore = create<PrevisState>((set, get) => ({
   // Proxies
   proxies: [
@@ -322,10 +378,12 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
     get().pushHistory();
     set((s) => {
       const { [id]: _removed, ...rest } = s.proxyKeyframes;
+      const { [id]: _removedAsset, ...assetBindings } = s.proxyAssetBindings;
       return {
         proxies: s.proxies.filter((p) => p.id !== id),
         selectedProxyId: s.selectedProxyId === id ? null : s.selectedProxyId,
         proxyKeyframes: rest,
+        proxyAssetBindings: assetBindings,
       };
     });
   },
@@ -344,10 +402,14 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
       // Copy the source proxy's keyframe track (offset by 0 frames — same timing)
       const srcTrack = s.proxyKeyframes[src.id] ?? [];
       const copyTrack = srcTrack.map((k) => ({ ...k }));
+      const sourceAssetId = s.proxyAssetBindings[src.id];
       return {
         proxies: [...s.proxies, copy],
         selectedProxyId: copy.id,
         proxyKeyframes: { ...s.proxyKeyframes, [copy.id]: copyTrack },
+        proxyAssetBindings: sourceAssetId
+          ? { ...s.proxyAssetBindings, [copy.id]: sourceAssetId }
+          : s.proxyAssetBindings,
       };
     }),
   renameProxy: (id, label) =>
@@ -355,6 +417,16 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
       proxies: s.proxies.map((p) => (p.id === id ? { ...p, label } : p)),
     })),
   selectProxy: (id) => set({ selectedProxyId: id, cameraSelected: false }),
+  proxyAssetBindings: {},
+  bindProxyAsset: (proxyId, assetId) => {
+    get().pushHistory();
+    set((s) => {
+      const next = { ...s.proxyAssetBindings };
+      if (assetId) next[proxyId] = assetId;
+      else delete next[proxyId];
+      return { proxyAssetBindings: next };
+    });
+  },
   cameraSelected: false,
   selectCamera: (cameraSelected) =>
     set({ cameraSelected, selectedProxyId: cameraSelected ? null : get().selectedProxyId }),
@@ -372,6 +444,31 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
   setDepthRange: (depthRange) => set({ depthRange }),
   actionAxisAngle: 0,
   setActionAxisAngle: (actionAxisAngle) => set({ actionAxisAngle }),
+
+  // Previs lighting
+  lights: [
+    {
+      id: uid(), label: "Key 1", kind: "directional", position: [6, 8, 4],
+      color: "#fff1d6", intensity: 1.2, distance: 20, angle: 45, enabled: true,
+    },
+    {
+      id: uid(), label: "Fill 1", kind: "directional", position: [-4, 4, -5],
+      color: "#9ecbff", intensity: 0.5, distance: 15, angle: 45, enabled: true,
+    },
+  ],
+  addLight: (kind) => {
+    get().pushHistory();
+    set((s) => {
+      const count = s.lights.filter((light) => light.kind === kind).length + 1;
+      return { lights: [...s.lights, defaultLight(kind, count)] };
+    });
+  },
+  updateLight: (id, patch) =>
+    set((s) => ({ lights: s.lights.map((light) => (light.id === id ? { ...light, ...patch } : light)) })),
+  removeLight: (id) => {
+    get().pushHistory();
+    set((s) => ({ lights: s.lights.filter((light) => light.id !== id) }));
+  },
 
   // Trajectory + keyframes
   trajectory: { ...DEFAULT_TRAJECTORY, preset: "custom" },
@@ -567,6 +664,10 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
   savedPrevisUrl: null,
   setSavedPrevisUrl: (savedPrevisUrl) => set({ savedPrevisUrl }),
 
+  // Shot binding
+  boundShotId: null,
+  setBoundShotId: (boundShotId) => set({ boundShotId }),
+
   // Gizmo snapping
   snapEnabled: false,
   setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
@@ -604,8 +705,10 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
   serialize: () => {
     const s = get();
     return {
-      version: 1,
+      version: 2,
       proxies: s.proxies,
+      proxyAssetBindings: s.proxyAssetBindings,
+      lights: s.lights,
       proxyKeyframes: s.proxyKeyframes,
       cameraChannels: s.cameraChannels,
       trajectory: s.trajectory,
@@ -617,6 +720,7 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
       depthMode: s.depthMode,
       depthRange: s.depthRange,
       renderResolution: s.renderResolution,
+      boundShotId: s.boundShotId,
     };
   },
   hydrate: (data) =>
@@ -624,6 +728,8 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
       const channels = data.cameraChannels ?? emptyCameraChannels();
       return {
         proxies: data.proxies ?? s.proxies,
+        proxyAssetBindings: data.proxyAssetBindings ?? s.proxyAssetBindings,
+        lights: data.lights ?? s.lights,
         proxyKeyframes: data.proxyKeyframes ?? s.proxyKeyframes,
         cameraChannels: channels,
         keyframes: channelsToKeyframes(channels),
@@ -636,6 +742,7 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
         depthMode: data.depthMode ?? s.depthMode,
         depthRange: data.depthRange ?? s.depthRange,
         renderResolution: data.renderResolution ?? s.renderResolution,
+        boundShotId: data.boundShotId !== undefined ? data.boundShotId : s.boundShotId,
         currentFrame: 0,
         isPlaying: false,
         past: [],
@@ -649,6 +756,8 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
       proxies: [],
       selectedProxyId: null,
       cameraSelected: false,
+      proxyAssetBindings: {},
+      lights: [],
       proxyKeyframes: {},
       cameraChannels: channels,
       keyframes: channelsToKeyframes(channels),
@@ -656,6 +765,7 @@ export const usePrevisStore = create<PrevisState>((set, get) => ({
       currentFrame: 0,
       isPlaying: false,
       savedPrevisUrl: null,
+      boundShotId: null,
     });
   },
 }));

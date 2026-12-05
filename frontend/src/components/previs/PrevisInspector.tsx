@@ -3,11 +3,11 @@
 import { useState, useEffect } from "react";
 import {
   Loader2, Circle, Video, CheckCircle2, AlertCircle,
-  SlidersHorizontal, Camera, Layers, Save, Film,
+  SlidersHorizontal, Camera, Layers, Save, Film, Link2, Lightbulb, Plus, Trash2,
 } from "lucide-react";
-import { usePrevisStore, LENS_GROUPS, ASPECT_RATIOS, RENDER_RESOLUTIONS, type FocalLength, type RenderResolution } from "@/lib/usePrevisStore";
+import { usePrevisStore, LENS_GROUPS, ASPECT_RATIOS, RENDER_RESOLUTIONS, type FocalLength, type PrevisLightKind, type RenderResolution } from "@/lib/usePrevisStore";
 import { useStudioStore } from "@/lib/store";
-import { renderPrevisToMp4 } from "@/lib/api";
+import { applyPrevisToShot, fetchShots, renderPrevisToMp4 } from "@/lib/api";
 
 /**
  * Right-side inspector panel.
@@ -52,6 +52,15 @@ export function PrevisInspector({
 function TransformEditor({ proxy }: { proxy: NonNullable<ReturnType<typeof usePrevisStore.getState>["proxies"][number]> }) {
   const updateProxy = usePrevisStore((s) => s.updateProxy);
   const pushHistory = usePrevisStore((s) => s.pushHistory);
+  const proxyAssetBindings = usePrevisStore((s) => s.proxyAssetBindings);
+  const bindProxyAsset = usePrevisStore((s) => s.bindProxyAsset);
+  const assets = useStudioStore((s) => s.assets);
+
+  const assetOptions = assets.filter((asset) => {
+    if (proxy.kind === "character") return asset.type === "character";
+    if (proxy.kind === "set") return asset.type === "location" || asset.type === "prop" || asset.type === "style";
+    return true;
+  });
 
   const axes = [
     { key: "position" as const, label: "Pos", color: "#ef4444" },
@@ -105,6 +114,28 @@ function TransformEditor({ proxy }: { proxy: NonNullable<ReturnType<typeof usePr
           className="w-5 h-5 rounded cursor-pointer bg-transparent border border-studio-border"
         />
         <span className="text-[9px] text-studio-muted/40 font-mono">{proxy.color}</span>
+      </div>
+
+      {/* Link the proxy placeholder to a reusable production asset. The 3D
+          blockout remains lightweight; the binding is carried into the shot
+          recipe when the previs is applied. */}
+      <div className="flex flex-col gap-1 pt-1 border-t border-studio-border/60">
+        <label className="text-[8px] text-studio-muted/60 uppercase tracking-wider flex items-center gap-1">
+          <Link2 className="w-3 h-3" /> Production Asset
+        </label>
+        <select
+          value={proxyAssetBindings[proxy.id] ?? ""}
+          onChange={(e) => bindProxyAsset(proxy.id, e.target.value || null)}
+          className="w-full px-2 py-1.5 bg-studio-bg border border-studio-border rounded text-[10px] text-studio-text focus:outline-none focus:border-studio-accent/50"
+        >
+          <option value="">Use proxy placeholder</option>
+          {assetOptions.map((asset) => (
+            <option key={asset.id} value={asset.id}>{asset.name} · {asset.type}</option>
+          ))}
+        </select>
+        {assetOptions.length === 0 && (
+          <span className="text-[8px] text-studio-muted/40">No matching project assets yet.</span>
+        )}
       </div>
     </div>
   );
@@ -168,6 +199,8 @@ function CameraSettings() {
     depthMode, setDepthMode,
     depthRange, setDepthRange,
     cameraChannels, addChannelKeyframe, currentFrame,
+    lights, addLight, updateLight, removeLight,
+    boundShotId, setBoundShotId,
   } = usePrevisStore();
 
   const currentFrameRounded = Math.round(currentFrame);
@@ -284,6 +317,189 @@ function CameraSettings() {
           </p>
         </div>
       )}
+
+      <PrevisShotBinding
+        boundShotId={boundShotId}
+        setBoundShotId={setBoundShotId}
+      />
+
+      <PrevisLighting
+        lights={lights}
+        addLight={addLight}
+        updateLight={updateLight}
+        removeLight={removeLight}
+      />
+    </div>
+  );
+}
+
+function PrevisShotBinding({
+  boundShotId,
+  setBoundShotId,
+}: {
+  boundShotId: string | null;
+  setBoundShotId: (id: string | null) => void;
+}) {
+  const projectId = useStudioStore((s) => s.timeline.projectId);
+  const shots = useStudioStore((s) => s.shots);
+  const selectedShotId = useStudioStore((s) => s.selectedShotId);
+  const setShots = useStudioStore((s) => s.setShots);
+  const savedPrevisUrl = usePrevisStore((s) => s.savedPrevisUrl);
+  const [applying, setApplying] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const handleApply = async () => {
+    if (!boundShotId || !projectId || applying) return;
+    setApplying(true);
+    setMessage(null);
+    try {
+      const scene = usePrevisStore.getState().serialize();
+      await applyPrevisToShot(projectId, boundShotId, {
+        scene,
+        motion_reference_path: savedPrevisUrl || undefined,
+      });
+      // Refresh the global shot snapshot so switching straight back to the
+      // Camera Director immediately restores the newly applied reference.
+      try {
+        setShots(await fetchShots(projectId));
+      } catch (refreshError) {
+        console.warn("[Previs] applied, but failed to refresh shots:", refreshError);
+      }
+      setMessage(savedPrevisUrl ? "Scene + motion reference applied" : "Scene applied to shot");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Failed to apply previs");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5 pt-2 border-t border-studio-border/60">
+      <div className="flex items-center gap-1.5">
+        <Link2 className="w-3 h-3 text-studio-accent" />
+        <span className="text-[9px] text-studio-muted/60 uppercase tracking-wider font-semibold">Shot Binding</span>
+      </div>
+      <select
+        value={boundShotId ?? ""}
+        onChange={(e) => setBoundShotId(e.target.value || null)}
+        className="w-full px-2 py-1.5 bg-studio-bg border border-studio-border rounded text-[10px] text-studio-text focus:outline-none focus:border-studio-accent/50"
+      >
+        <option value="">No shot linked</option>
+        {shots.filter((shot: any) => !shot.hidden).map((shot) => (
+          <option key={shot.id} value={shot.id}>
+            {shot.sequence_order != null ? `${shot.sequence_order}. ` : ""}{shot.name || shot.id}
+          </option>
+        ))}
+      </select>
+      {!boundShotId && selectedShotId && (
+        <button
+          type="button"
+          onClick={() => setBoundShotId(selectedShotId)}
+          className="text-[9px] text-studio-accent hover:underline text-left"
+        >
+          Bind currently selected shot
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={!boundShotId || applying}
+        onClick={() => void handleApply()}
+        className="w-full px-2.5 py-1.5 bg-studio-accent/15 hover:bg-studio-accent/25 disabled:opacity-40 disabled:cursor-not-allowed border border-studio-accent/40 text-studio-accent rounded-lg text-[10px] font-semibold transition-colors"
+      >
+        {applying ? <><Loader2 className="w-3 h-3 inline mr-1 animate-spin" /> Applying...</> : "Apply previs to shot"}
+      </button>
+      {message && <span className="text-[8px] text-studio-muted/70 leading-relaxed">{message}</span>}
+    </div>
+  );
+}
+
+function PrevisLighting({
+  lights,
+  addLight,
+  updateLight,
+  removeLight,
+}: {
+  lights: ReturnType<typeof usePrevisStore.getState>["lights"];
+  addLight: (kind: PrevisLightKind) => void;
+  updateLight: (id: string, patch: Partial<ReturnType<typeof usePrevisStore.getState>["lights"][number]>) => void;
+  removeLight: (id: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 pt-2 border-t border-studio-border/60">
+      <div className="flex items-center gap-1.5">
+        <Lightbulb className="w-3 h-3 text-studio-warning" />
+        <span className="text-[9px] text-studio-muted/60 uppercase tracking-wider font-semibold">Lighting</span>
+        <div className="ml-auto flex gap-0.5">
+          {(["directional", "point", "spot"] as PrevisLightKind[]).map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              title={`Add ${kind} light`}
+              onClick={() => addLight(kind)}
+              className="px-1 py-0.5 text-[8px] text-studio-muted hover:text-studio-text bg-studio-panelHover rounded"
+            >
+              <Plus className="w-2.5 h-2.5 inline" /> {kind[0].toUpperCase()}
+            </button>
+          ))}
+        </div>
+      </div>
+      {lights.length === 0 && <span className="text-[8px] text-studio-muted/40">No editable lights. Add one above.</span>}
+      {lights.map((light) => (
+        <div key={light.id} className="flex flex-col gap-1 p-1.5 bg-studio-bg/60 border border-studio-border rounded-lg">
+          <div className="flex items-center gap-1">
+            <input
+              value={light.label}
+              onChange={(e) => updateLight(light.id, { label: e.target.value })}
+              className="min-w-0 flex-1 bg-transparent text-[9px] text-studio-text focus:outline-none"
+              aria-label="Light label"
+            />
+            <select
+              value={light.kind}
+              onChange={(e) => updateLight(light.id, { kind: e.target.value as PrevisLightKind })}
+              className="bg-studio-panel border border-studio-border rounded text-[8px] text-studio-muted px-1 py-0.5"
+            >
+              <option value="directional">Directional</option>
+              <option value="point">Point</option>
+              <option value="spot">Spot</option>
+            </select>
+            <input
+              type="checkbox"
+              checked={light.enabled}
+              onChange={(e) => updateLight(light.id, { enabled: e.target.checked })}
+              title="Enable light"
+            />
+            <button type="button" onClick={() => removeLight(light.id)} className="text-studio-muted/50 hover:text-studio-danger" title="Remove light">
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            <label className="flex items-center gap-1 text-[8px] text-studio-muted/60">Color
+              <input type="color" value={light.color} onChange={(e) => updateLight(light.id, { color: e.target.value })} className="w-5 h-4 bg-transparent" />
+            </label>
+            <label className="flex items-center gap-1 text-[8px] text-studio-muted/60">Power
+              <input type="number" min={0} max={10} step={0.1} value={light.intensity} onChange={(e) => updateLight(light.id, { intensity: Number(e.target.value) })} className="w-14 bg-studio-panel border border-studio-border rounded px-1 py-0.5 text-[9px] text-studio-text" />
+            </label>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(["X", "Y", "Z"] as const).map((axis, index) => (
+              <label key={axis} className="flex items-center gap-1 text-[8px] text-studio-muted/60">
+                {axis}
+                <input
+                  type="number"
+                  step={0.5}
+                  value={light.position[index]}
+                  onChange={(e) => {
+                    const position = [...light.position] as [number, number, number];
+                    position[index] = Number(e.target.value);
+                    updateLight(light.id, { position });
+                  }}
+                  className="w-full min-w-0 bg-studio-panel border border-studio-border rounded px-1 py-0.5 text-[9px] text-studio-text"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
