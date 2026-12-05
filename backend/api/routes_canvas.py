@@ -124,6 +124,21 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _duration_ms(started_at: str, finished_at: str) -> int | None:
+    if not started_at or not finished_at:
+        return None
+    try:
+        started = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        finished = datetime.fromisoformat(finished_at.replace("Z", "+00:00"))
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        if finished.tzinfo is None:
+            finished = finished.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return max(0, int((finished - started).total_seconds() * 1000))
+
+
 def _node_run_lock(project_id: str) -> asyncio.Lock:
     return _NODE_RUN_LOCKS.setdefault(project_id, asyncio.Lock())
 
@@ -174,7 +189,11 @@ async def _persist_run_update(project_id: str, run_id: str, **updates: Any) -> t
         state = await get_canvas_state(project_id)
         current = _find_run(state, run_id)
         node = _find_node(state, current.node_id)
-        updated = current.model_copy(update={**updates, "updated_at": _utc_now()})
+        now = _utc_now()
+        next_status = updates.get("status", current.status)
+        if next_status in _TERMINAL_RUN_STATUSES and "duration_ms" not in updates:
+            updates["duration_ms"] = _duration_ms(current.created_at, now)
+        updated = current.model_copy(update={**updates, "updated_at": now})
         _replace_run(state, updated)
         await save_canvas_state(project_id, state)
         return updated, _job_for_run(project_id, node, updated)
@@ -365,7 +384,7 @@ async def control_production_node_run(project_id: str, run_id: str, action: str)
                 raise HTTPException(status_code=409, detail="Only failed, cancelled or skipped node runs can be retried")
             updates = {
                 "status": "queued", "error": None, "output_references": [], "progress": 0,
-                "attempt": current.attempt + 1,
+                "attempt": current.attempt + 1, "duration_ms": None,
             }
             start_again = True
         else:
@@ -373,7 +392,10 @@ async def control_production_node_run(project_id: str, run_id: str, action: str)
                 raise HTTPException(status_code=409, detail="This node run cannot be skipped")
             updates = {"status": "skipped", "error": None, "progress": 100}
             cancel = True
-        updated = current.model_copy(update={**updates, "updated_at": _utc_now()})
+        now = _utc_now()
+        if updates.get("status") in _TERMINAL_RUN_STATUSES and "duration_ms" not in updates:
+            updates["duration_ms"] = _duration_ms(current.created_at, now)
+        updated = current.model_copy(update={**updates, "updated_at": now})
         _replace_run(state, updated)
         await save_canvas_state(project_id, state)
         job = _job_for_run(project_id, node, updated)

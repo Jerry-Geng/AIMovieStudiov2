@@ -85,6 +85,7 @@ class ProductionRun(BaseModel):
     updated_at: str = ""
     attempt: int = Field(default=1, ge=1, le=10_000)
     progress: int = Field(default=0, ge=0, le=100)
+    duration_ms: int | None = Field(default=None, ge=0, le=604_800_000)
 
 
 class ProductionMediaReference(BaseModel):

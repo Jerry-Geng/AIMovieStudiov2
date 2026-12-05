@@ -51,7 +51,7 @@ class ProductionGraphSchemaTest(unittest.TestCase):
             "runs": [{
                 "id": "run-1", "node_id": "script", "status": "succeeded",
                 "input_snapshot": {"source_id": "script-v1"}, "output_references": ["plan-v1"], "error": None,
-                "created_at": "", "updated_at": "", "attempt": 1, "progress": 0,
+                "created_at": "", "updated_at": "", "attempt": 1, "progress": 0, "duration_ms": None,
             }],
             "media_references": [{
                 "id": "ref-1", "kind": "asset", "source_id": "cast",

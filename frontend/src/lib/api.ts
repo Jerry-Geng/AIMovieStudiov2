@@ -481,6 +481,7 @@ export interface ProductionRun {
   updated_at: string;
   attempt: number;
   progress: number;
+  duration_ms: number | null;
 }
 
 export interface ProductionMediaReference {
@@ -2207,6 +2208,15 @@ export type ProductionNodeRunAction = "pause" | "resume" | "stop" | "retry" | "s
 export interface ProductionNodeRunResponse {
   runs: ProductionRun[];
   jobs: Array<Record<string, unknown>>;
+}
+
+export async function fetchProductionNodeRuns(projectId: string): Promise<ProductionNodeRunResponse> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}/runs`, { cache: "no-store" });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to load production node runs: ${response.status}`);
+  }
+  return response.json();
 }
 
 export async function runProductionNode(

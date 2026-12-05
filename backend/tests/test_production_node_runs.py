@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -115,6 +116,28 @@ class ProductionNodeRunTest(unittest.TestCase):
         self.assertIsNone(retried["error"])
         self.assertIsNone(response.json()["jobs"][0]["error"])
         self.client.post("/canvas/demo/runs/run-failed/stop")
+
+    def test_completed_run_records_duration_for_history(self):
+        self._put_graph([{
+            "id": "text", "kind": "text", "config": {"control_duration_ms": 50},
+            "outputs": [{"id": "text", "name": "文本", "type": "text"}],
+        }])
+        started = self.client.post("/canvas/demo/nodes/text/run", json={"scope": "single"})
+        self.assertEqual(started.status_code, 202, started.text)
+        run_id = started.json()["runs"][0]["id"]
+
+        deadline = time.monotonic() + 2
+        completed = None
+        while time.monotonic() < deadline:
+            listed = self.client.get("/canvas/demo/runs")
+            completed = next(run for run in listed.json()["runs"] if run["id"] == run_id)
+            if completed["status"] == "succeeded":
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(completed)
+        self.assertEqual(completed["status"], "succeeded")
+        self.assertIsInstance(completed["duration_ms"], int)
+        self.assertGreaterEqual(completed["duration_ms"], 0)
 
 
 if __name__ == "__main__":

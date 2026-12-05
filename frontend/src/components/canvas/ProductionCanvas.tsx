@@ -6,13 +6,13 @@ import {
   ReactFlowProvider, type Connection, type Edge, type Node, type OnEdgesChange,
   SelectionMode, type NodeProps, type NodeTypes, useNodesState, useReactFlow,
 } from "@xyflow/react";
-import { Copy, Download, Plus, StickyNote, Trash2, Upload, X } from "lucide-react";
+import { Copy, Download, History, Plus, StickyNote, Trash2, Upload, X } from "lucide-react";
 import {
   buildGeneratorGroup, GeneratorGroupPanel, parseGeneratorGroup,
   type GeneratorGroupConfig, type GeneratorGroupKind,
 } from "@/components/canvas/GeneratorGroupPanel";
 import {
-  controlProductionNodeRun, fetchCanvasState, fetchShots, runProductionNode, saveCanvasState,
+  controlProductionNodeRun, fetchCanvasState, fetchProductionNodeRuns, fetchShots, runProductionNode, saveCanvasState,
   type AssetResponse, type CanvasGroup, type CanvasManualEdge,
   type CanvasPosition, type CanvasViewport, type ProductionGraph, type ProductionNode,
   type ProductionNodeKind, type ProductionNodeRunAction, type ProductionPort, type ProductionPortType,
@@ -39,6 +39,7 @@ type NodeData = {
   onGraphOpen?: () => void;
   onRun?: (scope: "single" | "downstream") => void;
   onRunAction?: (action: ProductionNodeRunAction) => void;
+  onHistoryOpen?: () => void;
   onNoteChange?: (id: string, text: string) => void;
   onDeleteNote?: (id: string) => void;
 };
@@ -233,6 +234,24 @@ function runStatusLabel(status: ProductionRun["status"]): string {
   }[status];
 }
 
+function formatRunTime(value: string): string {
+  if (!value) return "时间未知";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString("zh-CN", { hour12: false });
+}
+
+function formatRunDuration(value: number | null): string {
+  if (value === null || value === undefined) return "未完成";
+  if (value < 1_000) return `${value} ms`;
+  return `${(value / 1_000).toFixed(value < 10_000 ? 2 : 1)} s`;
+}
+
+function canOpenRunReference(reference: string): boolean {
+  return reference.startsWith("/") || reference.startsWith("http://")
+    || reference.startsWith("https://") || reference.startsWith("file:");
+}
+
 function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
   const note = data.kind === "note";
   const graph = data.kind === "graph";
@@ -278,6 +297,10 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
                 <span>{run.progress}%</span>
               </div>
               <div className="mt-1 h-1 overflow-hidden rounded bg-studio-bg"><div className="h-full bg-cyan-400 transition-all" style={{ width: `${run.progress}%` }} /></div>
+              <div className="mt-1 flex items-center justify-between text-[9px] text-studio-muted">
+                <span>耗时 {formatRunDuration(run.duration_ms)}</span>
+                <span>{formatRunTime(run.updated_at)}</span>
+              </div>
               {run.error && <p className="mt-1 line-clamp-2 text-red-300">{run.error}</p>}
             </div>
           )}
@@ -342,6 +365,10 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
             ) : null}
             <button type="button" className="rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-cyan-400/50 hover:text-cyan-100"
               onClick={(event) => { event.stopPropagation(); data.onGraphOpen?.(); }}>编辑节点</button>
+            <button type="button" className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-cyan-400/50 hover:text-cyan-100"
+              onClick={(event) => { event.stopPropagation(); data.onHistoryOpen?.(); }}>
+              <History className="h-3 w-3" />历史{run ? ` (${run.attempt})` : ""}
+            </button>
           </div>
         </div>
       ) : (
@@ -376,6 +403,8 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [newGraphKind, setNewGraphKind] = useState<ProductionNodeKind>("text");
   const [selectedGraphNodeId, setSelectedGraphNodeId] = useState<string | null>(null);
+  const [historyNodeId, setHistoryNodeId] = useState<string | null>(null);
+  const [selectedHistoryRunId, setSelectedHistoryRunId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftConfig, setDraftConfig] = useState("{}");
   const [editorError, setEditorError] = useState("");
@@ -404,7 +433,13 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const applyRunResponse = useCallback((runs: ProductionRun[]) => {
     updateGraph((current) => {
       const byId = new Map(current.runs.map((run) => [run.id, run]));
+      let changed = false;
       runs.forEach((run) => byId.set(run.id, run));
+      runs.forEach((run) => {
+        const previous = current.runs.find((item) => item.id === run.id);
+        if (!previous || JSON.stringify(previous) !== JSON.stringify(run)) changed = true;
+      });
+      if (!changed && byId.size === current.runs.length) return current;
       return { ...current, runs: [...byId.values()] };
     });
   }, [updateGraph]);
@@ -428,6 +463,21 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       setGraphActionError(error instanceof Error ? error.message : "节点任务操作失败");
     }
   }, [applyRunResponse, projectId]);
+
+  useEffect(() => {
+    if (!loaded || !productionGraph.runs.some((run) => ["queued", "running"].includes(run.status))) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetchProductionNodeRuns(projectId);
+        if (active) applyRunResponse(response.runs);
+      } catch (error) {
+        console.warn("Could not refresh production node history:", error);
+      }
+    };
+    const timer = window.setInterval(() => { void refresh(); }, 1_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [applyRunResponse, loaded, productionGraph.runs, projectId]);
 
   const graphPosition = useCallback((): CanvasPosition => {
     const bounds = document.querySelector(".production-canvas-flow")?.getBoundingClientRect();
@@ -531,6 +581,17 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     return latest;
   }, [productionGraph.runs]);
 
+  const historyNode = useMemo(
+    () => productionGraph.nodes.find((node) => node.id === historyNodeId) || null,
+    [historyNodeId, productionGraph.nodes],
+  );
+  const historyRuns = useMemo(() => productionGraph.runs
+    .filter((run) => run.node_id === historyNodeId)
+    .slice()
+    .sort((a, b) => (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at)),
+  [historyNodeId, productionGraph.runs]);
+  const selectedHistoryRun = historyRuns.find((run) => run.id === selectedHistoryRunId) || historyRuns[0] || null;
+
   const selectedGeneratorGroup = useMemo<GeneratorGroupConfig | null>(() => (
     selectedGraphNodeId
       ? parseGeneratorGroup(productionGraph.nodes.find((node) => node.id === selectedGraphNodeId)?.config.generator_group)
@@ -608,15 +669,24 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     saved.current = EMPTY;
     setProductionGraph(EMPTY.graph);
     setSelectedGraphNodeId(null);
+    setHistoryNodeId(null);
     setEditorError("");
     setGraphActionError("");
     setNodes([]);
     setManualEdges([]);
     setGroups([]);
     setViewportState(EMPTY.viewport);
-    fetchCanvasState(projectId).then((state) => {
+    fetchCanvasState(projectId).then(async (state) => {
       if (!active) return;
-      saved.current = { ...EMPTY, ...state };
+      let graph = state.graph || EMPTY.graph;
+      try {
+        const history = await fetchProductionNodeRuns(projectId);
+        graph = { ...graph, runs: history.runs };
+      } catch (error) {
+        console.warn("Could not refresh production node history on load:", error);
+      }
+      if (!active) return;
+      saved.current = { ...EMPTY, ...state, graph };
       setProductionGraph(saved.current.graph || EMPTY.graph);
       setManualEdges(saved.current.edges || []);
       setGroups(saved.current.groups || []);
@@ -627,6 +697,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       saved.current = EMPTY;
       setProductionGraph(EMPTY.graph);
       setSelectedGraphNodeId(null);
+      setHistoryNodeId(null);
       setGraphActionError("");
       setManualEdges([]);
       setGroups([]);
@@ -711,6 +782,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
               const run = latestRunByNode.get(graphNode.id);
               if (run) void controlGraphRun(run.id, action);
             },
+            onHistoryOpen: () => { setHistoryNodeId(graphNode.id); setSelectedHistoryRunId(null); },
           },
         });
       });
@@ -728,7 +800,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       });
       return [...result, ...notes];
     });
-  }, [loaded, assets, scenes, shots, productionGraph.nodes, latestRunByNode, onOpenNode, openGraphEditor, runGraphNode, controlGraphRun, updateNote, deleteNote, setNodes]);
+  }, [loaded, assets, scenes, shots, productionGraph.nodes, latestRunByNode, onOpenNode, openGraphEditor, runGraphNode, controlGraphRun, updateNote, deleteNote, setHistoryNodeId, setNodes]);
 
   const autoEdges = useMemo<Edge[]>(() => {
     const ids = new Set(nodes.map((node) => node.id));
@@ -1224,6 +1296,80 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
               <button type="button" onClick={() => deleteGraphNode(selectedGraphNode.id)}
                 className="flex items-center gap-1 rounded-md border border-red-400/30 px-2 py-1.5 text-[10px] text-red-300 hover:border-red-300/60"><Trash2 className="h-3 w-3" />删除</button>
             </div>
+          </aside>
+        )}
+        {historyNode && (
+          <aside className={`absolute ${selectedGraphNode ? "right-[350px]" : "right-3"} top-3 z-10 flex max-h-[calc(100%-24px)] w-[360px] flex-col rounded-xl border border-cyan-400/30 bg-studio-panel/95 p-4 shadow-2xl backdrop-blur`}>
+            <div className="flex items-center gap-2">
+              <div className="flex-1">
+                <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                  <History className="h-3 w-3" />执行历史
+                </p>
+                <p className="mt-1 truncate text-[10px] text-studio-muted">{historyNode.title} · {historyRuns.length} 次运行</p>
+              </div>
+              <button type="button" className="rounded p-1 text-studio-muted hover:bg-white/10 hover:text-studio-text" title="关闭执行历史"
+                onClick={() => setHistoryNodeId(null)}><X className="h-4 w-4" /></button>
+            </div>
+            {!historyRuns.length ? (
+              <p className="mt-4 rounded-md border border-studio-border bg-studio-bg/50 p-3 text-xs text-studio-muted">这个节点还没有运行记录。</p>
+            ) : (
+              <>
+                <div className="mt-3 max-h-44 space-y-1 overflow-y-auto rounded-md border border-studio-border p-1">
+                  {historyRuns.map((run) => (
+                    <button key={run.id} type="button" onClick={() => setSelectedHistoryRunId(run.id)}
+                      className={`nodrag nopan flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] ${selectedHistoryRun?.id === run.id ? "bg-cyan-500/20 text-cyan-100" : "text-studio-muted hover:bg-white/5 hover:text-studio-text"}`}>
+                      <span className="min-w-0 flex-1 truncate">{runStatusLabel(run.status)} · 第 {run.attempt} 次</span>
+                      <span className="shrink-0">{formatRunDuration(run.duration_ms)}</span>
+                      <span className="shrink-0">{formatRunTime(run.updated_at)}</span>
+                    </button>
+                  ))}
+                </div>
+                {selectedHistoryRun && (
+                  <div className="mt-3 min-h-0 overflow-y-auto pr-1">
+                    <div className="flex items-center gap-2 rounded-md border border-cyan-400/20 bg-cyan-950/20 px-2 py-2 text-[10px]">
+                      <span className="font-semibold text-cyan-100">{runStatusLabel(selectedHistoryRun.status)}</span>
+                      <span className="text-studio-muted">第 {selectedHistoryRun.attempt} 次</span>
+                      <span className="ml-auto text-studio-muted">耗时 {formatRunDuration(selectedHistoryRun.duration_ms)}</span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-1 text-[9px] text-studio-muted">
+                      <span>开始：{formatRunTime(selectedHistoryRun.created_at)}</span>
+                      <span>更新：{formatRunTime(selectedHistoryRun.updated_at)}</span>
+                    </div>
+                    {selectedHistoryRun.error && (
+                      <p className="mt-2 rounded-md border border-red-400/20 bg-red-950/20 p-2 text-[10px] text-red-200">{selectedHistoryRun.error}</p>
+                    )}
+                    <details open className="mt-3 rounded-md border border-studio-border bg-studio-bg/40">
+                      <summary className="cursor-pointer px-2 py-1.5 text-[10px] text-studio-text">生成配方 / 输入快照</summary>
+                      <pre className="max-h-48 overflow-auto border-t border-studio-border px-2 py-2 font-mono text-[9px] leading-4 text-studio-muted">{JSON.stringify(selectedHistoryRun.input_snapshot, null, 2)}</pre>
+                    </details>
+                    <div className="mt-3 rounded-md border border-studio-border bg-studio-bg/40 px-2 py-2">
+                      <p className="text-[10px] text-studio-text">输出版本 / 结果引用</p>
+                      {!selectedHistoryRun.output_references.length ? (
+                        <p className="mt-1 text-[9px] text-studio-muted">本次运行没有输出引用。</p>
+                      ) : (
+                        <div className="mt-1 space-y-1">
+                          {selectedHistoryRun.output_references.map((reference) => (
+                            <div key={reference} className="flex items-center gap-1 text-[9px]">
+                              <code className="min-w-0 flex-1 truncate text-cyan-200/80" title={reference}>{reference}</code>
+                              {canOpenRunReference(reference) ? (
+                                <a className="shrink-0 text-cyan-200 underline hover:text-cyan-100" href={reference} target="_blank" rel="noreferrer">打开</a>
+                              ) : (
+                                <button type="button" className="nodrag nopan shrink-0 text-cyan-200 underline hover:text-cyan-100"
+                                  onClick={() => { void navigator.clipboard?.writeText(reference); setGraphActionError("结果引用已复制"); }}>复制</button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {['failed', 'cancelled', 'skipped'].includes(selectedHistoryRun.status) && (
+                      <button type="button" className="nodrag nopan mt-3 rounded-md bg-cyan-500/20 px-3 py-1.5 text-[10px] text-cyan-100 hover:bg-cyan-500/30"
+                        onClick={() => void controlGraphRun(selectedHistoryRun.id, "retry")}>重试本次运行</button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </aside>
         )}
         {loaded && visibleNodes.length === 0 && (
