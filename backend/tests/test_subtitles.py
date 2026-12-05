@@ -53,6 +53,7 @@ Second line
         listed = self.client.get("/subtitles/film")
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertEqual([item["id"] for item in listed.json()["tracks"]], [track["id"]])
+        self.assertEqual(listed.json()["style"]["template"], "classic")
 
         exported = self.client.get("/subtitles/film/export", params={"track_id": track["id"], "format": "vtt"})
         self.assertEqual(exported.status_code, 200, exported.text)
@@ -120,6 +121,37 @@ Second line
         deleted = self.client.delete(f"/subtitles/film/tracks/{track_id}")
         self.assertEqual(deleted.status_code, 200, deleted.text)
         self.assertEqual(self.client.get("/subtitles/film").json()["tracks"], [])
+
+    def test_style_is_shared_by_timeline_preview_data_and_ass_export(self):
+        response = self.client.put("/subtitles/film/style", json={
+            "template": "boxed",
+            "fontFamily": "Test Font",
+            "fontSize": 36,
+            "position": "top",
+            "backgroundOpacity": 0.8,
+            "offsetSeconds": 0.5,
+            "marginPercent": 10,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        style = response.json()
+        self.assertEqual(style["template"], "boxed")
+        self.assertEqual(style["position"], "top")
+        self.assertEqual(style["offsetSeconds"], 0.5)
+        self.assertEqual(self.client.get("/subtitles/film/style").json(), style)
+
+        saved = json.loads((self.project / "timeline.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["subtitleStyle"], style)
+        ass = routes_timeline._subtitle_ass_file([
+            {"enabled": True, "cues": [{"startTime": 1, "endTime": 2, "text": "Styled"}]},
+        ], self.project, "styled", style)
+        self.assertIsNotNone(ass)
+        try:
+            text = ass.read_text(encoding="utf-8")
+            self.assertIn("Style: Default,Test Font,36", text)
+            self.assertIn(",8,192,192,108,1", text)
+            self.assertIn("Dialogue: 0,0:00:01.50,0:00:02.50", text)
+        finally:
+            ass.unlink(missing_ok=True)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "Requires FFmpeg")
     def test_enabled_subtitles_are_added_to_timeline_ffmpeg_graph(self):

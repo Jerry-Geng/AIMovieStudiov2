@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 from core.logic.job_ledger import upsert_job
+from api.routes_subtitles import normalize_subtitle_style
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -49,6 +50,7 @@ async def get_timeline(project_id: str):
         "videoTracks": [],
         "audioTracks": [],
         "subtitleTracks": [],
+        "subtitleStyle": normalize_subtitle_style(None),
     }
 
 
@@ -317,10 +319,29 @@ def _ass_escape(value: str) -> str:
     )
 
 
-def _subtitle_ass_file(subtitle_tracks: object, output_dir: Path, job_id: str) -> Path | None:
-    """Write enabled timeline subtitle tracks to a temporary ASS file."""
+def _ass_color(value: object, opacity: object = 1.0, fallback: str = "#FFFFFF") -> str:
+    color = str(value or fallback).strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        color = fallback
+    try:
+        visible = min(1.0, max(0.0, float(opacity)))
+    except (TypeError, ValueError):
+        visible = 1.0
+    alpha = round((1.0 - visible) * 255)
+    red, green, blue = (int(color[index:index + 2], 16) for index in (1, 3, 5))
+    return f"&H{alpha:02X}{blue:02X}{green:02X}{red:02X}"
+
+
+def _subtitle_ass_file(
+    subtitle_tracks: object,
+    output_dir: Path,
+    job_id: str,
+    subtitle_style: object = None,
+) -> Path | None:
+    """Write enabled timeline subtitle tracks and the shared style to ASS."""
     if not isinstance(subtitle_tracks, list):
         return None
+    style = normalize_subtitle_style(subtitle_style)
     dialogues: list[tuple[float, float, str]] = []
     for track in subtitle_tracks:
         if not isinstance(track, dict) or track.get("enabled") is False:
@@ -332,8 +353,11 @@ def _subtitle_ass_file(subtitle_tracks: object, output_dir: Path, job_id: str) -
             if not isinstance(cue, dict):
                 continue
             try:
-                start = max(0.0, float(cue.get("startTime", 0)))
-                end = max(start + 0.01, float(cue.get("endTime", start + 1)))
+                offset = float(style.get("offsetSeconds", 0))
+                raw_start = float(cue.get("startTime", 0)) + offset
+                raw_end = float(cue.get("endTime", float(cue.get("startTime", 0)) + 1)) + offset
+                start = max(0.0, raw_start)
+                end = max(start + 0.01, raw_end)
             except (TypeError, ValueError):
                 continue
             text = str(cue.get("text") or "").strip()
@@ -347,12 +371,28 @@ def _subtitle_ass_file(subtitle_tracks: object, output_dir: Path, job_id: str) -
         return None
 
     dialogues.sort(key=lambda item: (item[0], item[1]))
-    font_name = os.getenv("SUBTITLE_FONT_NAME", "DejaVu Sans").strip() or "DejaVu Sans"
-    font_size = os.getenv("SUBTITLE_FONT_SIZE", "48").strip() or "48"
+    font_name = str(style.get("fontFamily") or os.getenv("SUBTITLE_FONT_NAME", "DejaVu Sans")).strip() or "DejaVu Sans"
     try:
-        float(font_size)
-    except ValueError:
-        font_size = "48"
+        font_size = float(style.get("fontSize", os.getenv("SUBTITLE_FONT_SIZE", "48")))
+    except (TypeError, ValueError):
+        font_size = 48
+    try:
+        margin_percent = float(style.get("marginPercent", 5))
+        outline_width = float(style.get("outlineWidth", 3))
+        shadow_x = float(style.get("shadowX", 1))
+        shadow_y = float(style.get("shadowY", 1))
+    except (TypeError, ValueError):
+        margin_percent, outline_width, shadow_x, shadow_y = 5, 3, 1, 1
+    margin_x = max(0, round(1920 * margin_percent / 100))
+    margin_y = max(0, round(1080 * margin_percent / 100))
+    position = str(style.get("position") or "bottom")
+    alignment = {"top": 8, "center": 5, "bottom": 2}.get(position, 2)
+    shadow = max(abs(shadow_x), abs(shadow_y))
+    primary_colour = _ass_color(style.get("color"), 1, "#FFFFFF")
+    outline_colour = _ass_color(style.get("outlineColor"), 1, "#000000")
+    back_colour = _ass_color(style.get("backgroundColor"), style.get("backgroundOpacity"), "#000000")
+    shadow_colour = _ass_color(style.get("shadowColor"), style.get("shadowOpacity"), "#000000")
+    has_background = float(style.get("backgroundOpacity", 0) or 0) > 0.001
     ass = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -363,12 +403,16 @@ def _subtitle_ass_file(subtitle_tracks: object, output_dir: Path, job_id: str) -
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,{_ass_escape(font_name)},{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H99000000,0,0,0,0,100,100,0,0,1,3,1,2,80,80,48,1",
+        f"Style: Box,{_ass_escape(font_name)},{font_size:g},&HFF000000,&HFF000000,&HFF000000,{back_colour},0,0,0,0,100,100,0,0,3,0,0,{alignment},{margin_x},{margin_x},{margin_y},1",
+        f"Style: Default,{_ass_escape(font_name)},{font_size:g},{primary_colour},{primary_colour},{outline_colour},{shadow_colour},0,0,0,0,100,100,0,0,1,{outline_width:g},{shadow:g},{alignment},{margin_x},{margin_x},{margin_y},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    ass.extend(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{text}" for start, end, text in dialogues)
+    for start, end, text in dialogues:
+        if has_background:
+            ass.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Box,,0,0,0,,{text}")
+        ass.append(f"Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{text}")
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=output_dir, prefix=f".{job_id}-subtitles-", suffix=".ass", delete=False,
     ) as file:
@@ -388,6 +432,7 @@ def _build_ffmpeg_command(
     height: int = 1080,
     fps: int = 24,
     subtitle_file: str | None = None,
+    subtitle_font_file: str | None = None,
 ) -> List[str]:
     """Export the timeline's placement, gaps, trim points and video speed."""
     cmd = ["ffmpeg", "-y"]
@@ -503,7 +548,7 @@ def _build_ffmpeg_command(
     if video_labels:
         video_output_label = "[vout]"
         if subtitle_file:
-            font_file = Path(os.getenv("SUBTITLE_FONT_FILE", "")).expanduser()
+            font_file = Path(subtitle_font_file or os.getenv("SUBTITLE_FONT_FILE", "")).expanduser()
             subtitle_filter = f"[vout]subtitles=filename='{_ffmpeg_filter_path(Path(subtitle_file))}'"
             if font_file.is_file():
                 subtitle_filter += f":fontsdir='{_ffmpeg_filter_path(font_file.parent)}'"
@@ -667,7 +712,13 @@ async def _run_render_job(job: dict):
             ) as f:
                 partial_path = Path(f.name)
 
-            subtitle_path = _subtitle_ass_file(timeline.get("subtitleTracks"), output_dir, job_id)
+            subtitle_style = normalize_subtitle_style(timeline.get("subtitleStyle"))
+            subtitle_path = _subtitle_ass_file(
+                timeline.get("subtitleTracks"),
+                output_dir,
+                job_id,
+                subtitle_style,
+            )
 
             cmd = await asyncio.to_thread(
                 _build_ffmpeg_command,
@@ -678,6 +729,7 @@ async def _run_render_job(job: dict):
                 height,
                 fps,
                 str(subtitle_path) if subtitle_path else None,
+                str(subtitle_style.get("fontFile") or "") or None,
             )
             if not cmd:
                 raise ValueError("No valid video or audio clips found in timeline. Check that clip sourceUrl paths resolve to local files.")

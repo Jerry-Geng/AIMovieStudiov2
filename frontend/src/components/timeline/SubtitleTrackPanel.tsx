@@ -18,8 +18,10 @@ import {
   subtitleExportUrl,
   transcribeSubtitles,
   updateSubtitleTrack,
+  updateSubtitleStyle,
+  DEFAULT_SUBTITLE_STYLE,
 } from "@/lib/api";
-import type { SubtitleCue, SubtitleTrack } from "@/lib/api";
+import type { SubtitleCue, SubtitleStyle, SubtitleStyleTemplate, SubtitleTrack } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
 
 interface SubtitleTrackPanelProps {
@@ -27,6 +29,13 @@ interface SubtitleTrackPanelProps {
 }
 
 type CueDraft = { start: string; end: string; text: string; speaker: string };
+
+const SUBTITLE_STYLE_PRESETS: Record<SubtitleStyleTemplate, Partial<SubtitleStyle>> = {
+  classic: {},
+  minimal: { backgroundOpacity: 0, outlineWidth: 0, shadowOpacity: 0.8, fontSize: 46 },
+  boxed: { backgroundOpacity: 0.78, outlineWidth: 0, shadowOpacity: 0, fontSize: 46 },
+  cinematic: { color: "#FFE8B0", backgroundOpacity: 0.3, outlineWidth: 2, shadowOpacity: 0.7, fontSize: 52, marginPercent: 7 },
+};
 
 function cueDraft(cue: SubtitleCue): CueDraft {
   return {
@@ -48,8 +57,12 @@ function trackInput(track: SubtitleTrack) {
 }
 
 export function SubtitleTrackPanel({ projectId }: SubtitleTrackPanelProps) {
-  const { timeline, setSubtitleTracks, pushUndoSnapshot } = useStudioStore();
+  const { timeline, setSubtitleTracks, setSubtitleStyle, pushUndoSnapshot } = useStudioStore();
   const tracks = timeline.subtitleTracks ?? [];
+  const timelineStyle = useMemo(
+    () => ({ ...DEFAULT_SUBTITLE_STYLE, ...(timeline.subtitleStyle ?? {}) }),
+    [timeline.subtitleStyle],
+  );
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(tracks[0]?.id ?? null);
   const [nameDraft, setNameDraft] = useState("");
   const [languageDraft, setLanguageDraft] = useState("");
@@ -59,6 +72,7 @@ export function SubtitleTrackPanel({ projectId }: SubtitleTrackPanelProps) {
   const [offset, setOffset] = useState("0");
   const [scale, setScale] = useState("1");
   const [cueDrafts, setCueDrafts] = useState<Record<string, CueDraft>>({});
+  const [styleDraft, setStyleDraft] = useState<SubtitleStyle>(timelineStyle);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -67,6 +81,33 @@ export function SubtitleTrackPanel({ projectId }: SubtitleTrackPanelProps) {
     () => tracks.find((track) => track.id === selectedTrackId) ?? tracks[0] ?? null,
     [selectedTrackId, tracks],
   );
+
+  useEffect(() => {
+    setStyleDraft(timelineStyle);
+  }, [timelineStyle]);
+
+  const saveStyle = async (style: SubtitleStyle) => {
+    pushUndoSnapshot();
+    setSubtitleStyle(style);
+    setError(null);
+    try {
+      const saved = await updateSubtitleStyle(projectId, style);
+      setStyleDraft(saved);
+      setSubtitleStyle(saved);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "字幕样式保存失败");
+    }
+  };
+
+  const patchStyle = (patch: Partial<SubtitleStyle>, persist = true) => {
+    const next = { ...styleDraft, ...patch };
+    setStyleDraft(next);
+    if (persist) void saveStyle(next);
+  };
+
+  const handleTemplateChange = (template: SubtitleStyleTemplate) => {
+    patchStyle({ ...SUBTITLE_STYLE_PRESETS[template], template });
+  };
 
   useEffect(() => {
     if (!selectedTrack) {
@@ -279,6 +320,75 @@ export function SubtitleTrackPanel({ projectId }: SubtitleTrackPanelProps) {
       </div>
 
       {error && <div className="mb-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[11px] text-red-300">{error}</div>}
+
+      <div className="mb-3 rounded border border-studio-border bg-studio-bg/60 p-2">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-studio-text">样式与安全区</span>
+          <span className="text-[10px] text-studio-muted">预览与 MP4 导出共用这些参数</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8 items-end">
+          <label className="text-[10px] text-studio-muted">模板
+            <select value={styleDraft.template} onChange={(event) => handleTemplateChange(event.target.value as SubtitleStyleTemplate)} className="studio-input mt-1 w-full text-[11px]">
+              <option value="classic">Classic</option>
+              <option value="minimal">Minimal</option>
+              <option value="boxed">Boxed</option>
+              <option value="cinematic">Cinematic</option>
+            </select>
+          </label>
+          <label className="text-[10px] text-studio-muted">位置
+            <select value={styleDraft.position} onChange={(event) => patchStyle({ position: event.target.value as SubtitleStyle["position"] })} className="studio-input mt-1 w-full text-[11px]">
+              <option value="top">顶部</option>
+              <option value="center">居中</option>
+              <option value="bottom">底部</option>
+            </select>
+          </label>
+          <label className="text-[10px] text-studio-muted">字号
+            <input type="number" min={8} max={200} step={1} value={styleDraft.fontSize} onChange={(event) => setStyleDraft({ ...styleDraft, fontSize: Number(event.target.value) || DEFAULT_SUBTITLE_STYLE.fontSize })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-full text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">字体
+            <input value={styleDraft.fontFamily} onChange={(event) => setStyleDraft({ ...styleDraft, fontFamily: event.target.value })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-full text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">文字色
+            <input type="color" value={styleDraft.color} onChange={(event) => patchStyle({ color: event.target.value })} className="mt-1 h-7 w-full cursor-pointer rounded border border-studio-border bg-studio-bg" />
+          </label>
+          <label className="text-[10px] text-studio-muted">描边宽
+            <input type="number" min={0} max={20} step={0.5} value={styleDraft.outlineWidth} onChange={(event) => setStyleDraft({ ...styleDraft, outlineWidth: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-full text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">背景透明度
+            <input type="number" min={0} max={1} step={0.05} value={styleDraft.backgroundOpacity} onChange={(event) => setStyleDraft({ ...styleDraft, backgroundOpacity: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-full text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">阴影透明度
+            <input type="number" min={0} max={1} step={0.05} value={styleDraft.shadowOpacity} onChange={(event) => setStyleDraft({ ...styleDraft, shadowOpacity: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-full text-[11px]" />
+          </label>
+        </div>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="text-[10px] text-studio-muted">描边色
+            <input type="color" value={styleDraft.outlineColor} onChange={(event) => patchStyle({ outlineColor: event.target.value })} className="mt-1 h-7 w-12 cursor-pointer rounded border border-studio-border bg-studio-bg" />
+          </label>
+          <label className="text-[10px] text-studio-muted">背景色
+            <input type="color" value={styleDraft.backgroundColor} onChange={(event) => patchStyle({ backgroundColor: event.target.value })} className="mt-1 h-7 w-12 cursor-pointer rounded border border-studio-border bg-studio-bg" />
+          </label>
+          <label className="text-[10px] text-studio-muted">阴影色
+            <input type="color" value={styleDraft.shadowColor} onChange={(event) => patchStyle({ shadowColor: event.target.value })} className="mt-1 h-7 w-12 cursor-pointer rounded border border-studio-border bg-studio-bg" />
+          </label>
+          <label className="text-[10px] text-studio-muted">阴影 X
+            <input type="number" min={-20} max={20} step={0.5} value={styleDraft.shadowX} onChange={(event) => setStyleDraft({ ...styleDraft, shadowX: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-16 text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">阴影 Y
+            <input type="number" min={-20} max={20} step={0.5} value={styleDraft.shadowY} onChange={(event) => setStyleDraft({ ...styleDraft, shadowY: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-16 text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">字体文件路径（可选）
+            <input value={styleDraft.fontFile} onChange={(event) => setStyleDraft({ ...styleDraft, fontFile: event.target.value })} onBlur={() => void saveStyle(styleDraft)} placeholder="/usr/share/fonts/...ttf" className="studio-input mt-1 w-64 text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">安全区边距 %
+            <input type="number" min={0} max={25} step={0.5} value={styleDraft.marginPercent} onChange={(event) => setStyleDraft({ ...styleDraft, marginPercent: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-20 text-[11px]" />
+          </label>
+          <label className="text-[10px] text-studio-muted">显示偏移 秒
+            <input type="number" step={0.01} value={styleDraft.offsetSeconds} onChange={(event) => setStyleDraft({ ...styleDraft, offsetSeconds: Number(event.target.value) || 0 })} onBlur={() => void saveStyle(styleDraft)} className="studio-input mt-1 w-20 text-[11px]" />
+          </label>
+          <label className="flex items-center gap-1.5 pb-1 text-[11px] text-studio-muted"><input type="checkbox" checked={styleDraft.safeAreaPreview} onChange={(event) => patchStyle({ safeAreaPreview: event.target.checked })} />预览安全区</label>
+        </div>
+      </div>
 
       <div className="grid grid-cols-[180px_minmax(0,1fr)] gap-3 min-h-[190px]">
         <div className="space-y-1 overflow-y-auto max-h-[280px] pr-1">

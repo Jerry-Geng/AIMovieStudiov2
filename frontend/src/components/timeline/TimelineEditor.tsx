@@ -51,6 +51,7 @@ import {
   Sparkles,
   Captions,
 } from "lucide-react";
+import { DEFAULT_SUBTITLE_STYLE } from "@/lib/api";
 import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { DissolvePreview } from "./DissolvePreview";
@@ -75,6 +76,15 @@ function seekPreviewVideo(video: HTMLVideoElement, sourceUrl: string, seconds: n
   }
   const time = Math.max(0, seconds);
   if (Math.abs(video.currentTime - time) > 0.001) video.currentTime = time;
+}
+
+function subtitleRgba(color: string, opacity: number): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(color);
+  if (!match) return `rgba(0, 0, 0, ${Math.max(0, Math.min(1, opacity))})`;
+  const red = Number.parseInt(match[1].slice(0, 2), 16);
+  const green = Number.parseInt(match[1].slice(2, 4), 16);
+  const blue = Number.parseInt(match[1].slice(4, 6), 16);
+  return `rgba(${red}, ${green}, ${blue}, ${Math.max(0, Math.min(1, opacity))})`;
 }
 
 const TIMELINE_FORMATS = [
@@ -775,14 +785,27 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   }, [audioLayouts, videoLayout]);
   const totalSeconds = Math.max(contentEnd, 10);
 
+  const subtitleStyle = useMemo(
+    () => ({ ...DEFAULT_SUBTITLE_STYLE, ...(timeline.subtitleStyle ?? {}) }),
+    [timeline.subtitleStyle],
+  );
   const activeSubtitleCues = useMemo(
     () => (timeline.subtitleTracks ?? [])
       .filter((track) => track.enabled)
       .flatMap((track) => track.cues)
-      .filter((cue) => playheadSeconds >= cue.startTime && playheadSeconds < cue.endTime)
+      .filter((cue) => {
+        const start = Math.max(0, cue.startTime + subtitleStyle.offsetSeconds);
+        const end = Math.max(start + 0.01, cue.endTime + subtitleStyle.offsetSeconds);
+        return playheadSeconds >= start && playheadSeconds < end;
+      })
       .slice(-3),
-    [playheadSeconds, timeline.subtitleTracks],
+    [playheadSeconds, subtitleStyle.offsetSeconds, timeline.subtitleTracks],
   );
+  const subtitlePositionStyle = subtitleStyle.position === "top"
+    ? { top: `${subtitleStyle.marginPercent}%` }
+    : subtitleStyle.position === "center"
+      ? { top: "50%", transform: "translateY(-50%)" }
+      : { bottom: `${subtitleStyle.marginPercent}%` };
 
   const getDropIndex = useCallback(
     (type: "video" | "audio", clipId: string, dropTimeSeconds: number) => {
@@ -2151,10 +2174,42 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                     className="absolute inset-0 w-full h-full object-contain"
                   />
                 )}
+                {subtitleStyle.safeAreaPreview && (
+                  <div
+                    className="absolute pointer-events-none rounded border border-dashed border-cyan-300/35"
+                    style={{ inset: `${subtitleStyle.marginPercent}%` }}
+                  />
+                )}
                 {activeSubtitleCues.length > 0 && (
-                  <div className="absolute inset-x-4 bottom-5 flex flex-col items-center gap-1 pointer-events-none">
+                  <div
+                    className="absolute inset-x-0 flex flex-col items-center gap-1 pointer-events-none"
+                    style={{
+                      ...subtitlePositionStyle,
+                      paddingLeft: `${subtitleStyle.marginPercent}%`,
+                      paddingRight: `${subtitleStyle.marginPercent}%`,
+                      containerType: "inline-size",
+                    }}
+                  >
                     {activeSubtitleCues.map((cue) => (
-                      <div key={cue.id} className="max-w-[92%] rounded bg-black/70 px-3 py-1 text-center text-sm leading-relaxed text-white shadow-lg whitespace-pre-wrap">
+                      <div
+                        key={cue.id}
+                        className="max-w-full rounded px-3 py-1 text-center leading-relaxed whitespace-pre-wrap"
+                        style={{
+                          color: subtitleStyle.color,
+                          fontFamily: subtitleStyle.fontFamily,
+                          fontSize: `clamp(12px, ${Math.max(0.5, subtitleStyle.fontSize / 19.2)}cqw, ${subtitleStyle.fontSize}px)`,
+                          backgroundColor: subtitleStyle.template === "minimal"
+                            ? "transparent"
+                            : subtitleRgba(subtitleStyle.backgroundColor, subtitleStyle.backgroundOpacity),
+                          WebkitTextStroke: subtitleStyle.outlineWidth > 0
+                            ? `${subtitleStyle.outlineWidth / 19.2}cqw ${subtitleStyle.outlineColor}`
+                            : "0 transparent",
+                          textShadow: subtitleStyle.shadowOpacity > 0
+                            ? `${subtitleStyle.shadowX / 19.2}cqw ${subtitleStyle.shadowY / 19.2}cqw ${Math.max(0.3, Math.abs(subtitleStyle.shadowX + subtitleStyle.shadowY) / 19.2)}cqw ${subtitleRgba(subtitleStyle.shadowColor, subtitleStyle.shadowOpacity)}`
+                            : "none",
+                          borderRadius: subtitleStyle.template === "boxed" ? "0.2em" : "0.35em",
+                        }}
+                      >
                         {cue.speaker ? `${cue.speaker}: ` : ""}{cue.text}
                       </div>
                     ))}

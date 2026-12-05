@@ -2882,6 +2882,49 @@ export interface SubtitleTrack {
   updatedAt?: string;
 }
 
+export type SubtitleStyleTemplate = "classic" | "minimal" | "boxed" | "cinematic";
+export type SubtitleStylePosition = "top" | "center" | "bottom";
+
+export interface SubtitleStyle {
+  template: SubtitleStyleTemplate;
+  fontFamily: string;
+  fontFile: string;
+  fontSize: number;
+  color: string;
+  backgroundColor: string;
+  backgroundOpacity: number;
+  outlineColor: string;
+  outlineWidth: number;
+  shadowColor: string;
+  shadowOpacity: number;
+  shadowX: number;
+  shadowY: number;
+  position: SubtitleStylePosition;
+  marginPercent: number;
+  safeAreaPreview: boolean;
+  offsetSeconds: number;
+}
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
+  template: "classic",
+  fontFamily: "DejaVu Sans",
+  fontFile: "",
+  fontSize: 48,
+  color: "#FFFFFF",
+  backgroundColor: "#000000",
+  backgroundOpacity: 0.55,
+  outlineColor: "#000000",
+  outlineWidth: 3,
+  shadowColor: "#000000",
+  shadowOpacity: 0.75,
+  shadowX: 1,
+  shadowY: 1,
+  position: "bottom",
+  marginPercent: 5,
+  safeAreaPreview: true,
+  offsetSeconds: 0,
+};
+
 export interface TimelineState {
   projectId: string;
   fps: number;
@@ -2889,6 +2932,7 @@ export interface TimelineState {
   videoTracks: TimelineTrack[];
   audioTracks: TimelineTrack[];
   subtitleTracks?: SubtitleTrack[];
+  subtitleStyle?: SubtitleStyle;
 }
 
 export async function getTimeline(projectId: string): Promise<TimelineState> {
@@ -2925,9 +2969,23 @@ async function subtitleResponse<T>(response: Response, fallback: string): Promis
   return response.json();
 }
 
-export async function listSubtitleTracks(projectId: string): Promise<{ project_id: string; schema_version: number; tracks: SubtitleTrack[] }> {
+export async function listSubtitleTracks(projectId: string): Promise<{ project_id: string; schema_version: number; tracks: SubtitleTrack[]; style: SubtitleStyle }> {
   const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}`);
   return subtitleResponse(response, "Failed to load subtitle tracks");
+}
+
+export async function getSubtitleStyle(projectId: string): Promise<SubtitleStyle> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/style`);
+  return subtitleResponse(response, "Failed to load subtitle style");
+}
+
+export async function updateSubtitleStyle(projectId: string, style: Partial<SubtitleStyle>): Promise<SubtitleStyle> {
+  const response = await fetch(`${API_BASE}/subtitles/${encodeURIComponent(projectId)}/style`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(style),
+  });
+  return subtitleResponse(response, "Failed to update subtitle style");
 }
 
 export async function createSubtitleTrack(projectId: string, input: SubtitleTrackInput = {}): Promise<SubtitleTrack> {

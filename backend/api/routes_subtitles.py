@@ -23,6 +23,51 @@ router = APIRouter()
 VAULT_DIR = Path(__file__).resolve().parent.parent / "assets"
 _PROJECT_LOCKS: dict[str, asyncio.Lock] = {}
 _TIMELINE_SCHEMA_VERSION = 1
+_SUBTITLE_TEMPLATES = {"classic", "minimal", "boxed", "cinematic"}
+
+DEFAULT_SUBTITLE_STYLE: dict[str, Any] = {
+    "template": "classic",
+    "fontFamily": "DejaVu Sans",
+    "fontFile": "",
+    "fontSize": 48,
+    "color": "#FFFFFF",
+    "backgroundColor": "#000000",
+    "backgroundOpacity": 0.55,
+    "outlineColor": "#000000",
+    "outlineWidth": 3,
+    "shadowColor": "#000000",
+    "shadowOpacity": 0.75,
+    "shadowX": 1,
+    "shadowY": 1,
+    "position": "bottom",
+    "marginPercent": 5,
+    "safeAreaPreview": True,
+    "offsetSeconds": 0,
+}
+
+_SUBTITLE_TEMPLATE_OVERRIDES: dict[str, dict[str, Any]] = {
+    "classic": {},
+    "minimal": {
+        "backgroundOpacity": 0,
+        "outlineWidth": 0,
+        "shadowOpacity": 0.8,
+        "fontSize": 46,
+    },
+    "boxed": {
+        "backgroundOpacity": 0.78,
+        "outlineWidth": 0,
+        "shadowOpacity": 0,
+        "fontSize": 46,
+    },
+    "cinematic": {
+        "color": "#FFE8B0",
+        "backgroundOpacity": 0.3,
+        "outlineWidth": 2,
+        "shadowOpacity": 0.7,
+        "fontSize": 52,
+        "marginPercent": 7,
+    },
+}
 
 
 class SubtitleCueInput(BaseModel):
@@ -70,8 +115,54 @@ class TranscriptionRequest(BaseModel):
     name: str = Field(default="转写字幕", min_length=1, max_length=256)
 
 
+class SubtitleStyleInput(BaseModel):
+    template: Literal["classic", "minimal", "boxed", "cinematic"] = "classic"
+    fontFamily: str = Field(default="DejaVu Sans", min_length=1, max_length=128)
+    fontFile: str = Field(default="", max_length=4_096)
+    fontSize: float = Field(default=48, ge=8, le=200)
+    color: str = Field(default="#FFFFFF", min_length=4, max_length=9)
+    backgroundColor: str = Field(default="#000000", min_length=4, max_length=9)
+    backgroundOpacity: float = Field(default=0.55, ge=0, le=1)
+    outlineColor: str = Field(default="#000000", min_length=4, max_length=9)
+    outlineWidth: float = Field(default=3, ge=0, le=20)
+    shadowColor: str = Field(default="#000000", min_length=4, max_length=9)
+    shadowOpacity: float = Field(default=0.75, ge=0, le=1)
+    shadowX: float = Field(default=1, ge=-20, le=20)
+    shadowY: float = Field(default=1, ge=-20, le=20)
+    position: Literal["top", "center", "bottom"] = "bottom"
+    marginPercent: float = Field(default=5, ge=0, le=25)
+    safeAreaPreview: bool = True
+    offsetSeconds: float = Field(default=0, ge=-86_400, le=86_400)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _normalize_color(value: object, fallback: str) -> str:
+    candidate = str(value or "").strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", candidate):
+        return candidate.upper()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", candidate):
+        return "#" + "".join(char * 2 for char in candidate[1:]).upper()
+    return fallback
+
+
+def normalize_subtitle_style(raw: object) -> dict[str, Any]:
+    values = raw if isinstance(raw, dict) else {}
+    template = str(values.get("template") or DEFAULT_SUBTITLE_STYLE["template"])
+    if template not in _SUBTITLE_TEMPLATES:
+        template = "classic"
+    style = {**DEFAULT_SUBTITLE_STYLE, **_SUBTITLE_TEMPLATE_OVERRIDES.get(template, {}), **values}
+    style["template"] = template
+    style["fontFamily"] = re.sub(r"[^0-9A-Za-z\u00a0-\uffff ._-]", "", str(style.get("fontFamily") or "")).strip()[:128] or "DejaVu Sans"
+    style["fontFile"] = str(style.get("fontFile") or "").strip()[:4_096]
+    for field, fallback in (("color", "#FFFFFF"), ("backgroundColor", "#000000"), ("outlineColor", "#000000"), ("shadowColor", "#000000")):
+        style[field] = _normalize_color(style.get(field), fallback)
+    try:
+        return SubtitleStyleInput.model_validate(style).model_dump()
+    except ValueError:
+        return SubtitleStyleInput.model_validate(DEFAULT_SUBTITLE_STYLE).model_dump()
 
 
 def _lock(project_id: str) -> asyncio.Lock:
@@ -100,6 +191,7 @@ def _default_timeline(project_id: str) -> dict[str, Any]:
         "videoTracks": [],
         "audioTracks": [],
         "subtitleTracks": [],
+        "subtitleStyle": normalize_subtitle_style(DEFAULT_SUBTITLE_STYLE),
     }
 
 
@@ -115,6 +207,7 @@ def _load_timeline(project_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Project timeline.json is invalid")
     if not isinstance(timeline.get("subtitleTracks"), list):
         timeline["subtitleTracks"] = []
+    timeline["subtitleStyle"] = normalize_subtitle_style(timeline.get("subtitleStyle"))
     return timeline
 
 
@@ -387,7 +480,30 @@ print(json.dumps(segments, ensure_ascii=False))
 async def list_subtitle_tracks(project_id: str):
     _project_dir(project_id)
     timeline = _load_timeline(project_id)
-    return {"project_id": project_id, "schema_version": _TIMELINE_SCHEMA_VERSION, "tracks": [_normalize_track(track) for track in timeline.get("subtitleTracks", [])]}
+    return {
+        "project_id": project_id,
+        "schema_version": _TIMELINE_SCHEMA_VERSION,
+        "tracks": [_normalize_track(track) for track in timeline.get("subtitleTracks", [])],
+        "style": normalize_subtitle_style(timeline.get("subtitleStyle")),
+    }
+
+
+@router.get("/{project_id}/style")
+async def get_subtitle_style(project_id: str):
+    _project_dir(project_id)
+    return normalize_subtitle_style(_load_timeline(project_id).get("subtitleStyle"))
+
+
+@router.put("/{project_id}/style")
+async def update_subtitle_style(project_id: str, request: SubtitleStyleInput):
+    _project_dir(project_id)
+    async with _lock(project_id):
+        timeline = _load_timeline(project_id)
+        current = normalize_subtitle_style(timeline.get("subtitleStyle"))
+        current.update(request.model_dump(exclude_unset=True))
+        timeline["subtitleStyle"] = normalize_subtitle_style(current)
+        _save_timeline(project_id, timeline)
+    return timeline["subtitleStyle"]
 
 
 @router.post("/{project_id}/tracks", status_code=201)
