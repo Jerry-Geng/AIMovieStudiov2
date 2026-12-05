@@ -4,8 +4,9 @@ import { useState, useEffect, useRef } from "react";
 import { useStudioStore } from "@/lib/store";
 import {
   type ShotResponse, updateShot, generateShotFrame, checkShotFrameStatus,
-  saveImageFromUrl,
+  saveImageFromUrl, getShotLinkedReferencePaths, setShotAssetPrimaryVersion,
 } from "@/lib/api";
+import { useStudioLocale } from "@/components/LocaleProvider";
 import {
   Plus, Loader2, ImageIcon, Camera,
   Link2, X, Layers, Sparkles,
@@ -34,17 +35,20 @@ interface Props {
 
 export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Props) {
   const { imageDrivers, selectedStoryboardDriver, assets } = useStudioStore();
+  const zh = useStudioLocale() === "zh-CN";
 
   const [prompt, setPrompt] = useState(shot.generation_recipe?.params?.prompt_override || (shot.generation_recipe?.params?.user_prompt ?? (shot.description || shot.generation_recipe?.resolved_prompt || "")));
   const [negativePrompt, setNegativePrompt] = useState(shot.generation_recipe?.resolved_negative_prompt || "");
   const [showAssetPicker, setShowAssetPicker] = useState(false);
-  const [linkedImagePaths, setLinkedImagePaths] = useState<string[]>(shot.generation_recipe?.params?.linked_reference_paths ?? shot.generation_recipe?.reference_paths ?? []);
+  const [linkedImagePaths, setLinkedImagePaths] = useState(() => getShotLinkedReferencePaths(shot.generation_recipe));
   const [showImageLinker, setShowImageLinker] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const poll = useGenerationPolling();
   const submissionRef = useRef(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [updatingPin, setUpdatingPin] = useState<string | null>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
   const busy = submitting || poll.isRunning;
 
   // LoRA selections
@@ -62,7 +66,8 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
     const params = shot.generation_recipe?.params;
     setPrompt(params?.prompt_override || (params?.user_prompt ?? (shot.description || shot.generation_recipe?.resolved_prompt || "")));
     setNegativePrompt(shot.generation_recipe?.resolved_negative_prompt || "");
-    setLinkedImagePaths(params?.linked_reference_paths ?? shot.generation_recipe?.reference_paths ?? []);
+    setLinkedImagePaths(getShotLinkedReferencePaths(shot.generation_recipe));
+    setPinError(null);
     setLoras(params?.loras ?? []);
     setCheckpointOverride(params?.checkpoint_override ?? "");
     setUserSteps(params?.steps ?? null);
@@ -101,6 +106,19 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
     );
     await updateShot(projectId, shot.id, { assets: newAssets });
     await onRefresh();
+  };
+
+  const handleAssetVersionChange = async (assetId: string, version: number | null) => {
+    setUpdatingPin(assetId);
+    setPinError(null);
+    try {
+      await setShotAssetPrimaryVersion(projectId, shot.id, assetId, version);
+      await onRefresh();
+    } catch (error) {
+      setPinError(error instanceof Error ? error.message : (zh ? "参考图版本更新失败" : "Could not update the reference version"));
+    } finally {
+      setUpdatingPin(null);
+    }
   };
 
   const handleGenerateFrame = async () => {
@@ -274,29 +292,59 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
               </div>
             )}
 
+            {pinError && <p role="alert" className="mb-1.5 text-xs text-studio-danger">{pinError}</p>}
             <div className="flex gap-1.5 flex-wrap">
-              {(shot.assets || []).map((a: any, i: number) => (
-                <div key={i} className="group flex flex-col gap-1 px-2 py-1 bg-studio-panel rounded-lg border border-studio-border text-[10px]">
-                  <div className="flex items-center gap-1.5">
-                    {a.image_path && <img src={a.image_path} alt="" className="w-5 h-5 rounded object-cover" />}
-                    <span>{a.asset_name}</span>
-                    <span className="text-[9px] text-studio-muted capitalize">{a.role}</span>
-                    <button onClick={() => handleUnbindAsset(a.asset_id)} className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-studio-danger/20 text-studio-danger transition-all">
-                      <X className="w-2.5 h-2.5" />
-                    </button>
+              {(shot.assets || []).map((a: any) => {
+                const card = assets.find((asset) => asset.id === a.asset_id && asset.project_id === projectId);
+                const versions = card?.primary_image_versions ?? [];
+                const pin = a.primary_image_pin;
+                const sheet = card?.type === "character" && card.use_character_sheet_for_generation
+                  ? card.character_sheet_path : null;
+                const image = pin?.image_url || sheet || card?.primary_image || a.image_path;
+                const activeRefLabel = sheet ? (zh ? "跟随角色设定图" : "Follow character sheet")
+                  : (zh ? "跟随素材主图" : "Follow primary image");
+                return (
+                  <div key={a.asset_id} className="group flex flex-col gap-1 px-2 py-1 bg-studio-panel rounded-lg border border-studio-border text-[10px]">
+                    <div className="flex items-center gap-1.5">
+                      {image && <img src={image} alt="" className="w-5 h-5 rounded object-cover" />}
+                      <span>{a.asset_name}</span>
+                      <span className="text-[9px] text-studio-muted capitalize">{a.role ?? a.asset_type}</span>
+                      <button onClick={() => handleUnbindAsset(a.asset_id)} className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-studio-danger/20 text-studio-danger transition-all">
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                    <select
+                      value={a.retention || "fully_preserved"}
+                      onChange={(e) => handleAssetRetentionChange(a.asset_id, e.target.value)}
+                      className="text-[9px] bg-studio-bg border border-studio-border rounded px-1 py-0.5 focus:outline-none focus:border-studio-accent"
+                    >
+                      <option value="fully_preserved">Preserve Exactly</option>
+                      <option value="partially_preserved">Partial Match</option>
+                      <option value="attribute_transfer">Attribute Transfer</option>
+                      <option value="weak_reference">Loose Reference</option>
+                    </select>
+                    {(pin || versions.length > 0) && (
+                      <select data-locale-ignore
+                        value={pin?.version ?? ""}
+                        disabled={updatingPin !== null || busy}
+                        aria-label={(zh ? "参考图版本：" : "Reference version: ") + a.asset_name}
+                        onChange={(event) => { void handleAssetVersionChange(a.asset_id, event.target.value ? Number(event.target.value) : null); }}
+                        className="rounded border border-studio-border bg-studio-bg px-1 py-0.5 text-[9px] disabled:opacity-50"
+                      >
+                        <option value="">{activeRefLabel}</option>
+                        {pin && !versions.some((version) => version.version === pin.version) && (
+                          <option value={pin.version}>{zh ? "已锁定" : "Pinned"} v{pin.version}</option>
+                        )}
+                        {versions.map((version) => (
+                          <option key={version.version} value={version.version}>
+                            {zh ? "锁定主图" : "Pin primary image"} v{version.version}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
-                  <select
-                    value={a.retention || "fully_preserved"}
-                    onChange={(e) => handleAssetRetentionChange(a.asset_id, e.target.value)}
-                    className="text-[9px] bg-studio-bg border border-studio-border rounded px-1 py-0.5 focus:outline-none focus:border-studio-accent"
-                  >
-                    <option value="fully_preserved">Preserve Exactly</option>
-                    <option value="partially_preserved">Partial Match</option>
-                    <option value="attribute_transfer">Attribute Transfer</option>
-                    <option value="weak_reference">Loose Reference</option>
-                  </select>
-                </div>
-              ))}
+                );
+              })}
               {(shot.assets || []).length === 0 && <p className="text-[10px] text-studio-muted">No assets bound. Add assets for consistency.</p>}
             </div>
           </div>

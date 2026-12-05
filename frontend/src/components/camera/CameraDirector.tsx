@@ -1054,7 +1054,8 @@ export function CameraDirector({ projectId }: { projectId: string }) {
         setError("IA2V mode requires an audio clip for lip-sync");
         return;
       }
-      if (mode === "r2v" && refImagePaths.length === 0) {
+      const hasPinnedReference = selectedShot?.assets?.some((asset) => !!asset.primary_image_pin);
+      if (mode === "r2v" && refImagePaths.length === 0 && !hasPinnedReference) {
         setError("R2V mode requires at least one reference image");
         return;
       }

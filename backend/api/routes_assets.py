@@ -26,6 +26,7 @@ from core.schemas.asset import (
     Asset, AssetType, AssetStatus, AssetCreateRequest,
     AssetGenerateRequest, AssetResponse,
 )
+from core.logic.asset_primary_versions import primary_image_versions, project_primary_image_path
 
 router = APIRouter()
 
@@ -80,22 +81,8 @@ def _find_asset(project_id: str, asset_id: str) -> Optional[dict]:
     return None
 
 
-def _primary_image_versions(asset: dict) -> list[dict]:
-    versions = list(asset.get("primary_image_versions") or [])
-    current = asset.get("primary_image")
-    # Existing assets keep their original URL and become the first known version.
-    if current and not any(item["image_url"] == current for item in versions):
-        versions.append({
-            "version": max((item["version"] for item in versions), default=0) + 1,
-            "image_url": current,
-            "created_at": asset.get("updated_at") or asset.get("created_at"),
-            "generation_prompt": asset.get("generation_prompt"),
-        })
-    return versions
-
-
 def _asset_to_response(a: dict) -> dict:
-    versions = _primary_image_versions(a)
+    versions = primary_image_versions(a)
     return {
         "id": a["id"],
         "project_id": a["project_id"],
@@ -163,7 +150,7 @@ def _publish_primary_version(
     project_id: str, asset: dict, assets: list[dict], image_data: bytes, extension: str,
     generation_prompt: Optional[str] = None,
 ) -> dict:
-    versions = _primary_image_versions(asset)
+    versions = primary_image_versions(asset)
     version_number = max((item["version"] for item in versions), default=0) + 1
     folder = _version_asset_folder(project_id, asset["id"])
     folder.mkdir(parents=True, exist_ok=True)
@@ -537,18 +524,16 @@ async def upload_primary_image_version(project_id: str, asset_id: str, file: Upl
 
 @router.post("/{project_id}/{asset_id}/primary-image/versions/{version_number}/activate")
 async def activate_primary_image_version(project_id: str, asset_id: str, version_number: int):
-    folder = _version_asset_folder(project_id, asset_id)
+    _version_asset_folder(project_id, asset_id)
     assets = _load_assets(project_id)
     asset = next((item for item in assets if item["id"] == asset_id), None)
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
-    versions = _primary_image_versions(asset)
+    versions = primary_image_versions(asset)
     version = next((item for item in versions if item["version"] == version_number), None)
     if not version:
         raise HTTPException(status_code=404, detail="Primary image version not found")
-    prefix = f"/assets/{project_id}/"
-    path = (folder.parent / unquote(version["image_url"].removeprefix(prefix))).resolve()
-    if not version["image_url"].startswith(prefix) or not path.is_relative_to(folder.parent) or not path.is_file():
+    if project_primary_image_path(VAULT_DIR, project_id, version["image_url"]) is None:
         raise HTTPException(status_code=404, detail="Primary image file is missing from the project")
     if asset.get("primary_image") != version["image_url"]:
         asset["primary_image_versions"] = versions

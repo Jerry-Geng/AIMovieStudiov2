@@ -105,6 +105,9 @@ def sync_scene_recipe_into_shot(
         merged[asset_id] = dict(item)
         if not item.get("image_path") and asset_id in active_plan:
             merged[asset_id]["image_path"] = active_plan[asset_id]["image_path"]
+    for item in current_assets:
+        if isinstance(item, dict) and item.get("primary_image_pin") and item.get("asset_id") in merged:
+            merged[item["asset_id"]]["primary_image_pin"] = dict(item["primary_image_pin"])
 
     shot["assets"] = list(merged.values())
     shot["scene_asset_ids"] = active_recipe_ids

@@ -557,9 +557,7 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
     if kind == "frame":
         recipe = shot.get("generation_recipe") or {}
         params = recipe.get("params") or {}
-        references = params.get("linked_reference_paths")
-        if references is None:
-            references = recipe.get("reference_paths") or []
+        references = params.get("linked_reference_paths", recipe.get("reference_paths"))
         if not isinstance(references, list):
             references = []
         extra_params = {}

@@ -5,6 +5,7 @@ import { useStudioStore } from "@/lib/store";
 import {
   fetchShots, deleteShot, reorderShots, createShot,
   generateShotFrame, checkShotFrameStatus, updateShot,
+  getShotLinkedReferencePaths,
   fetchScenes, fetchRecoverableSceneQueue,
   type ShotResponse,
 } from "@/lib/api";
@@ -152,7 +153,7 @@ export function ShotComposer({ projectId, onRevealInspector }: {
     const recipeVAngle = recipe?.params?.vertical_angle;
     const recipeZoom = recipe?.params?.zoom;
     const recipePreset = recipe?.params?.composition_preset;
-    const recipeRefPaths = recipe?.params?.linked_reference_paths ?? recipe?.reference_paths;
+    const recipeRefPaths = getShotLinkedReferencePaths(recipe);
     const recipeLoras = recipe?.params?.loras;
 
     try {

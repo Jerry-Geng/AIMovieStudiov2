@@ -18,6 +18,7 @@ The H3 structured format produces named sections per the MiniMax H3 prompt guide
 
 import re
 from typing import Optional, List, Dict, Any, Tuple
+from core.logic.shot_asset_references import shot_asset_reference_image
 
 
 # Retention detail mapping — what "fully_preserved" means per asset type
@@ -85,7 +86,7 @@ def build_qwen_reference_prompt(
             instructions.append(f"{picture} provides the environment and composition reference.")
         for asset in shot_assets:
             record = asset_map.get(asset.get("asset_id"), {})
-            image = record.get("primary_image") or asset.get("image_path")
+            image = shot_asset_reference_image(asset, record)
             if image != path:
                 continue
             name = record.get("name") or asset.get("asset_name") or "subject"

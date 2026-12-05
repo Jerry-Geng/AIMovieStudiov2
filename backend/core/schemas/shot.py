@@ -46,12 +46,22 @@ class RetentionLevel(str, Enum):
     WEAK_REFERENCE = "weak_reference"
 
 
+class ShotPrimaryImagePin(BaseModel):
+    version: int = Field(gt=0, strict=True)
+    image_url: str
+
+
+class ShotPrimaryImagePinRequest(BaseModel):
+    version: Optional[int] = Field(gt=0, strict=True)
+
+
 class ShotAssetRef(BaseModel):
     """Reference to an asset attached to a shot."""
     asset_id: str
     asset_type: str
     asset_name: str
     image_path: Optional[str] = None
+    primary_image_pin: Optional[ShotPrimaryImagePin] = None
     retention: RetentionLevel = RetentionLevel.FULLY_PRESERVED
 
 

@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from core.schemas.shot import (
     Shot, ShotCreateRequest, ShotType, ShotStatus,
     ShotAssetRef, GenerationRecipe, ShotFrameGenerateRequest,
+    ShotPrimaryImagePinRequest,
     ShotVariationRequest, ShotVideoGenerateRequest, RetentionLevel,
     LongTakeRequest,
 )
@@ -39,6 +40,8 @@ from core.drivers.base import VideoGenerationRequest, VideoGenerationMode, Aspec
 from core.logic.prompt_builder import build_prompt, parse_dialogue_tags, build_qwen_reference_prompt, character_name_matches
 from core.logic.scene_recipe import build_scene_recipe_assets, sync_scene_recipe_into_shot
 from core.logic.screenplay_assets import can_sync_screenplay_assets, sync_screenplay_assets
+from core.logic.asset_primary_versions import primary_image_versions, project_primary_image_path
+from core.logic.shot_asset_references import shot_asset_reference_image
 from core.logic.video_take_recipe import restore_draft_request
 
 router = APIRouter()
@@ -276,7 +279,7 @@ async def create_shot(req: ShotCreateRequest):
         "script_breakdown_index": req.script_breakdown_index,
         "hidden": req.hidden,
         "sequence_order": len(_load_shots(req.project_id)),
-        "assets": [asset.model_dump() for asset in req.assets],
+        "assets": [asset.model_dump(exclude={"primary_image_pin"}) for asset in req.assets],
         "scene_asset_ids": [],
         "shot_asset_ids": list(dict.fromkeys(asset.asset_id for asset in req.assets)),
         "excluded_scene_asset_ids": [],
@@ -344,26 +347,25 @@ async def sync_shot_screenplay_assets(project_id: str, shot_id: str, scene_id: s
 # Shot Frame Generation (must be before /{project_id}/{shot_id} routes)
 # =============================================================================
 
-def _asset_reference_image(asset_record: Optional[dict], fallback_image: Optional[str] = None) -> Optional[str]:
-    if not isinstance(asset_record, dict):
-        return fallback_image
-    if (asset_record.get("type") == "character"
-            and asset_record.get("use_character_sheet_for_generation")
-            and asset_record.get("character_sheet_path")):
-        return asset_record["character_sheet_path"]
-    return asset_record.get("primary_image") or fallback_image
+def _required_asset_reference(binding: dict, record: Optional[dict], project_id: Optional[str]) -> Optional[str]:
+    image = shot_asset_reference_image(binding, record)
+    if binding.get("primary_image_pin") and (
+        not image or (project_id and project_primary_image_path(VAULT_DIR, project_id, image) is None)
+    ):
+        label = binding.get("asset_name") or binding.get("asset_id")
+        raise HTTPException(status_code=409, detail=f"Pinned primary image for '{label}' is missing")
+    return image
 
 
 def _shot_reference_paths(
     shot_assets: List[dict], asset_map: dict, continuity_paths: List[str],
     establishing_frame: Optional[str], explicit_paths: Optional[List[str]], model_id: str,
     reference_limit: Optional[int] = None,
+    project_id: Optional[str] = None,
 ) -> List[str]:
     required = [establishing_frame] if establishing_frame else []
     for asset in sorted(shot_assets, key=lambda a: a.get("role", a.get("asset_type")) != "location"):
-        image = _asset_reference_image(
-            asset_map.get(asset.get("asset_id")), asset.get("image_path")
-        )
+        image = _required_asset_reference(asset, asset_map.get(asset.get("asset_id")), project_id)
         if not image:
             raise HTTPException(status_code=400, detail=f"Recipe asset '{asset.get('asset_name') or asset.get('asset_id')}' has no reference image. Assign an image or remove it from the shot.")
         if image not in required:
@@ -530,10 +532,7 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
         retention = a.get("retention", "fully_preserved")
         full_asset = asset_map.get(asset_id, {})
         desc = full_asset.get("description", "")
-        # Prefer the asset's current primary_image (always up-to-date),
-        # falling back to the snapshot image_path only if the asset record
-        # is missing (e.g. asset was deleted but shot still references it).
-        img = full_asset.get("primary_image") or a.get("image_path")
+        img = shot_asset_reference_image(a, full_asset)
         if role == "location" and img:
             location_image = img
         elif role == "character":
@@ -711,6 +710,7 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
     ref_paths = _shot_reference_paths(
         shot_assets, asset_map, ref_paths, establishing_frame, req.reference_image_paths, req.model_id,
         reference_limit=driver.get_info().max_reference_images,
+        project_id=shot_project_id,
     )
     if req.model_id == "qwen_image_edit" and not (req.prompt_override and req.prompt_override.strip()):
         effective_prompt = build_qwen_reference_prompt(effective_prompt, shot_assets, asset_map, ref_paths, establishing_frame)
@@ -822,14 +822,14 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
             reference_paths=ref_paths,
             denoise=denoise,
         )
-        shot["generation_recipe"] = recipe.model_dump()
-        shot["status"] = ShotStatus.PLANNED.value
-        shots = _load_shots(shot_project_id)
-        for s in shots:
-            if s["id"] == req.shot_id:
-                s.update(shot)
-                break
-        _save_shots(shot_project_id, shots)
+        async with _vault_write_lock():
+            shots = _load_shots(shot_project_id)
+            for latest in shots:
+                if latest["id"] == req.shot_id:
+                    latest["generation_recipe"] = recipe.model_dump()
+                    latest["status"] = ShotStatus.PLANNED.value
+                    _save_shots(shot_project_id, shots)
+                    break
 
     return response.model_dump()
 
@@ -890,6 +890,22 @@ async def update_shot(project_id: str, shot_id: str, updates: dict):
 
             if assets_updated:
                 next_assets = updates.get("assets") or []
+                # Version pins are edited through their own endpoint. A stale
+                # full asset list (e.g. a retention edit) cannot replace them.
+                previous_pins = {
+                    item["asset_id"]: item["primary_image_pin"] for item in previous_assets
+                    if isinstance(item, dict) and item.get("asset_id") and item.get("primary_image_pin")
+                }
+                cleaned_assets = []
+                for item in next_assets:
+                    if not isinstance(item, dict):
+                        continue
+                    ref = {key: value for key, value in item.items() if key != "primary_image_pin"}
+                    if ref.get("asset_id") in previous_pins:
+                        ref["primary_image_pin"] = previous_pins[ref["asset_id"]]
+                    cleaned_assets.append(ref)
+                next_assets = cleaned_assets
+                updates = {**updates, "assets": next_assets}
                 if next_scene_id != previous_scene_id:
                     next_scene_asset_ids = set()
                     next_shot_asset_ids = {
@@ -997,6 +1013,44 @@ async def update_shot(project_id: str, shot_id: str, updates: dict):
 
             return s
     raise HTTPException(status_code=404, detail="Shot not found")
+
+
+@router.put("/{project_id}/{shot_id}/assets/{asset_id}/primary-version")
+async def set_shot_asset_primary_version(
+    project_id: str, shot_id: str, asset_id: str, req: ShotPrimaryImagePinRequest,
+):
+    if project_id in {"", ".", ".."} or "/" in project_id or "\\" in project_id:
+        raise HTTPException(status_code=400, detail="Invalid project id")
+    project_dir = VAULT_DIR.resolve() / project_id
+    if project_dir.resolve() != project_dir or not project_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Project not found")
+    async with _vault_write_lock():
+        shots = _load_shots(project_id)
+        shot = next((item for item in shots if item["id"] == shot_id), None)
+        if not shot:
+            raise HTTPException(status_code=404, detail="Shot not found")
+        binding = next((item for item in shot.get("assets", []) if item.get("asset_id") == asset_id), None)
+        if not binding:
+            raise HTTPException(status_code=404, detail="Asset is not bound to this shot")
+        pin = None
+        if req.version is not None:
+            asset = next((item for item in _load_assets(project_id) if item["id"] == asset_id), None)
+            version = next(
+                (item for item in primary_image_versions(asset) if item["version"] == req.version),
+                None,
+            ) if asset else None
+            if not version or project_primary_image_path(VAULT_DIR, project_id, version["image_url"]) is None:
+                raise HTTPException(status_code=404, detail="Primary image version is missing from this project")
+            pin = {"version": req.version, "image_url": version["image_url"]}
+
+        if binding.get("primary_image_pin") != pin:
+            if pin:
+                binding["primary_image_pin"] = pin
+            else:
+                binding.pop("primary_image_pin", None)
+            shot["updated_at"] = datetime.utcnow().isoformat()
+            _save_shots(project_id, shots)
+        return shot
 
 
 @router.delete("/video/take")
@@ -1171,6 +1225,7 @@ async def generate_shot_variation(req: ShotVariationRequest):
     ref_paths = _shot_reference_paths(
         inherited_assets, asset_map, [], source_shot["frame_image_path"], linked_paths, req.model_id,
         reference_limit=driver.get_info().max_reference_images,
+        project_id=req.project_id,
     )
     effective_prompt = req.prompt
     if req.model_id == "qwen_image_edit":
@@ -1486,6 +1541,7 @@ def _extract_first_frame(video_path: str, output_path: Path) -> bool:
 def _append_bound_video_references(
     driver, shot: dict, reference_paths: list[str], mode: VideoGenerationMode,
     asset_map: Optional[dict] = None,
+    project_id: Optional[str] = None,
 ) -> list[str]:
     """Append current shot-bound images when the selected R2V workflow accepts image references."""
     info = driver.get_info()
@@ -1498,10 +1554,12 @@ def _append_bound_video_references(
     for asset in shot.get("assets", []):
         if not isinstance(asset, dict):
             continue
-        image_path = _asset_reference_image(
-            asset_map.get(asset.get("asset_id")), asset.get("image_path")
-        )
-        if not isinstance(image_path, str) or not image_path or image_path in seen or len(merged) >= limit:
+        image_path = _required_asset_reference(asset, asset_map.get(asset.get("asset_id")), project_id)
+        if not image_path or image_path in seen:
+            continue
+        if len(merged) >= limit:
+            if asset.get("primary_image_pin"):
+                raise HTTPException(status_code=400, detail="Reduce the reference images to leave room for pinned asset images")
             continue
         merged.append(image_path)
         seen.add(image_path)
@@ -1619,7 +1677,7 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
     if not replaying_snapshot:
         video_asset_map = {a["id"]: a for a in _load_assets(req.project_id)}
         effective_ref_images = _append_bound_video_references(
-            driver, shot, effective_ref_images, mode, video_asset_map
+            driver, shot, effective_ref_images, mode, video_asset_map, project_id=req.project_id,
         )
 
     # Build effective prompt (with override support)

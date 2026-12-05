@@ -324,6 +324,7 @@ export interface ShotAssetRef {
   asset_type: string;
   asset_name: string;
   image_path: string | null;
+  primary_image_pin?: Pick<PrimaryImageVersion, "version" | "image_url"> | null;
   retention?: string;
 }
 
@@ -900,6 +901,30 @@ export async function updateShot(projectId: string, shotId: string, updates: any
     throw new Error(err.detail || "Failed to update shot");
   }
   return resp.json();
+}
+
+export async function setShotAssetPrimaryVersion(
+  projectId: string, shotId: string, assetId: string, version: number | null,
+): Promise<ShotResponse> {
+  const base = `${API_BASE}/shots/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}`;
+  const response = await fetch(`${base}/assets/${encodeURIComponent(assetId)}/primary-version`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(typeof payload.detail === "string" ? payload.detail : `Could not set reference version (HTTP ${response.status})`);
+  }
+  return response.json();
+}
+
+export function getShotLinkedReferencePaths(
+  recipe?: { params?: { linked_reference_paths?: string[] | null }; reference_paths?: string[] } | null,
+): string[] {
+  const params = recipe?.params;
+  if (params && "linked_reference_paths" in params) return params.linked_reference_paths ?? [];
+  return recipe?.reference_paths ?? [];
 }
 
 export async function syncShotScreenplayAssets(
