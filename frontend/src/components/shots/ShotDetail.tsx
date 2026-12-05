@@ -23,6 +23,7 @@ import { Lightbox } from "../shared/Lightbox";
 import { MultiAnglePanel } from "./MultiAnglePanel";
 import { VariationPanel } from "./VariationPanel";
 import { RetakePanel } from "./RetakePanel";
+import { ReferencePackagePanel } from "./ReferencePackagePanel";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 
 interface Props {
@@ -34,7 +35,7 @@ interface Props {
 }
 
 export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Props) {
-  const { imageDrivers, selectedStoryboardDriver, assets } = useStudioStore();
+  const { imageDrivers, selectedStoryboardDriver, selectedVideoDriver, assets } = useStudioStore();
   const zh = useStudioLocale() === "zh-CN";
 
   const [prompt, setPrompt] = useState(shot.generation_recipe?.params?.prompt_override || (shot.generation_recipe?.params?.user_prompt ?? (shot.description || shot.generation_recipe?.resolved_prompt || "")));
@@ -348,6 +349,19 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
               {(shot.assets || []).length === 0 && <p className="text-[10px] text-studio-muted">No assets bound. Add assets for consistency.</p>}
             </div>
           </div>
+
+          <ReferencePackagePanel
+            projectId={projectId}
+            shotId={shot.id}
+            assets={assets}
+            allShots={allShots}
+            imageDriverId={selectedStoryboardDriver}
+            videoDriverId={selectedVideoDriver}
+            onUseImageReferences={(paths) => {
+              setLinkedImagePaths(paths);
+              setShowImageLinker(false);
+            }}
+          />
 
           {/* Generate frame */}
           <div className="p-3 bg-studio-panel rounded-lg border border-studio-border">

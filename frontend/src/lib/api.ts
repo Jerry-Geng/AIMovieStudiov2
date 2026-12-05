@@ -353,6 +353,40 @@ export interface ShotRowsResponse {
   rows: ShotRow[];
 }
 
+export type ReferenceKind = "character" | "location" | "prop" | "style" | "first_frame" | "last_frame" | "motion";
+export type ReferenceOperation = "image" | "video";
+export type ReferenceMediaType = "image" | "video";
+
+export interface ReferencePackageEntry {
+  id: string;
+  kind: ReferenceKind;
+  path: string;
+  label: string;
+  asset_id?: string | null;
+  media_type: ReferenceMediaType;
+}
+
+export interface ReferencePackageValidation {
+  valid: boolean;
+  driver_id: string;
+  driver_name: string;
+  operation: ReferenceOperation;
+  limits: { max_reference_images: number; max_reference_videos: number; max_total_references: number };
+  counts: { image_references: number; video_references: number; total_references: number; first_frames: number; last_frames: number };
+  errors: string[];
+  warnings: string[];
+}
+
+export interface ReferencePackage {
+  project_id: string;
+  shot_id: string;
+  revision: number;
+  entries: ReferencePackageEntry[];
+  updated_at: string | null;
+  resolved: { image_paths: string[]; first_frame_path: string | null; last_frame_path: string | null; motion_paths: string[] };
+  validation: ReferencePackageValidation | null;
+}
+
 export type StoryboardLayoutSize = 9 | 25;
 
 export interface StoryboardCell {
@@ -1065,6 +1099,48 @@ export async function bulkUpdateShotRows(
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "Failed to update shot rows" }));
     throw new Error(typeof err.detail === "string" ? err.detail : "Failed to update shot rows");
+  }
+  return resp.json();
+}
+
+export async function fetchReferencePackage(projectId: string, shotId: string): Promise<ReferencePackage> {
+  const resp = await fetch(`${API_BASE}/reference-packages/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Failed to load reference package (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function saveReferencePackage(
+  projectId: string,
+  shotId: string,
+  entries: ReferencePackageEntry[],
+  expectedRevision: number,
+): Promise<ReferencePackage> {
+  const resp = await fetch(`${API_BASE}/reference-packages/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries, expected_revision: expectedRevision }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Failed to save reference package" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Reference package changed in another session");
+  }
+  return resp.json();
+}
+
+export async function validateReferencePackage(
+  projectId: string,
+  shotId: string,
+  driverId: string,
+  operation: ReferenceOperation,
+): Promise<ReferencePackage> {
+  const resp = await fetch(`${API_BASE}/reference-packages/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/validate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ driver_id: driverId, operation }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Reference package validation failed" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Reference package validation failed");
   }
   return resp.json();
 }
