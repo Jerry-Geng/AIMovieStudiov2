@@ -24,6 +24,7 @@ import { MultiAnglePanel } from "./MultiAnglePanel";
 import { VariationPanel } from "./VariationPanel";
 import { TargetedEditPanel } from "./TargetedEditPanel";
 import { RetakePanel } from "./RetakePanel";
+import { VideoReviewPanel } from "./VideoReviewPanel";
 import { ReferencePackagePanel } from "./ReferencePackagePanel";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
 
@@ -495,7 +496,8 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
             </div>
           )}
 
-          {/* Video retake */}
+          {/* Frame review and video retake */}
+          <VideoReviewPanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
           {shot.video_clip_path && (
             <RetakePanel shot={shot} projectId={projectId} onRefresh={onRefresh} />
           )}

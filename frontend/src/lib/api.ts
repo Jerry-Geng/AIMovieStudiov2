@@ -391,6 +391,85 @@ export interface VideoTake {
   retake_range?: [number, number];
 }
 
+export type VideoReviewMarkerCategory = "motion" | "identity" | "face" | "hands" | "background" | "lighting" | "audio" | "other";
+
+export interface VideoReviewMarker {
+  id?: string;
+  frame_index: number;
+  time_seconds: number;
+  category: VideoReviewMarkerCategory;
+  note: string;
+  prompt?: string | null;
+}
+
+export interface VideoReviewRecord {
+  id: string;
+  project_id: string;
+  shot_id: string;
+  take_id: string;
+  source_path: string;
+  markers: VideoReviewMarker[];
+  notes: string;
+  retake_prompt?: string | null;
+  retake_history: Array<{
+    take_id: string;
+    source_take_id: string;
+    source_path: string;
+    replacement_path: string;
+    retake_range?: [number, number] | null;
+    timeline_clip_ids: string[];
+    committed_at: string;
+  }>;
+  status: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VideoReviewTakeSummary {
+  id: string;
+  path: string;
+  selected: boolean;
+  model_id?: string | null;
+  prompt?: string | null;
+  created_at?: string | null;
+  retake_of?: string | null;
+  retake_range?: [number, number] | null;
+  review_id?: string | null;
+}
+
+export interface VideoReviewResponse {
+  project_id: string;
+  shot_id: string;
+  shot_name: string;
+  current_video_path: string | null;
+  selected_take_id: string | null;
+  takes: VideoReviewTakeSummary[];
+  reviews: VideoReviewRecord[];
+}
+
+export interface VideoReviewCommitResponse {
+  status: string;
+  review: VideoReviewRecord;
+  replacement_take_id: string;
+  timeline: {
+    updated_clip_ids: string[];
+    preserved_clip_fields: Record<string, {
+      startTime: number | null;
+      trimInSeconds: number | null;
+      trimOutSeconds: number | null;
+      groupId?: string | null;
+    }>;
+  };
+  source_relation: {
+    source_take_id: string;
+    replacement_take_id: string;
+    source_path: string;
+    replacement_path: string;
+    retake_range?: [number, number] | null;
+  };
+}
+
 export interface ShotResponse {
   id: string;
   project_id: string;
@@ -2030,6 +2109,91 @@ export async function retakeVideo(
     params.set("extra_params", JSON.stringify(extraParams));
   }
   const resp = await fetch(`${API_BASE}/shots/retake?${params}`, { method: "POST" });
+  return resp.json();
+}
+
+export async function fetchVideoReview(projectId: string, shotId: string): Promise<VideoReviewResponse> {
+  const resp = await fetch(`${API_BASE}/video-reviews/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}`);
+  if (!resp.ok) throw new Error(`Failed to load video review (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function attachVideoReviewSource(
+  projectId: string,
+  shotId: string,
+  sourcePath: string,
+  name?: string,
+): Promise<{ status: string; take_id: string; path: string }> {
+  const resp = await fetch(`${API_BASE}/video-reviews/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/source`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source_path: sourcePath, name }),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to attach video source");
+  }
+  return resp.json();
+}
+
+export async function saveVideoReview(
+  projectId: string,
+  shotId: string,
+  request: {
+    review_id?: string;
+    take_id: string;
+    source_path: string;
+    markers: VideoReviewMarker[];
+    notes?: string;
+    expected_revision?: number;
+  },
+): Promise<VideoReviewRecord> {
+  const resp = await fetch(`${API_BASE}/video-reviews/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/reviews`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to save video review");
+  }
+  return resp.json();
+}
+
+export async function buildVideoRetakePrompt(
+  projectId: string,
+  shotId: string,
+  reviewId: string,
+  instruction = "",
+): Promise<{ review_id: string; revision: number; prompt: string }> {
+  const resp = await fetch(`${API_BASE}/video-reviews/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ review_id: reviewId, instruction }),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to build retake prompt");
+  }
+  return resp.json();
+}
+
+export async function commitVideoReviewRetake(
+  projectId: string,
+  shotId: string,
+  reviewId: string,
+  takeId: string,
+  replaceTimeline = true,
+): Promise<VideoReviewCommitResponse> {
+  const resp = await fetch(`${API_BASE}/video-reviews/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/commit-retake`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ review_id: reviewId, take_id: takeId, replace_timeline: replaceTimeline }),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to commit retake");
+  }
   return resp.json();
 }
 
