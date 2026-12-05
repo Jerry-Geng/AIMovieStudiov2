@@ -59,7 +59,7 @@ if (!Array.isArray(projects)) {
 // reaches the backend beyond the project list.  The auth status endpoint is
 // available in both single-user and authenticated deployments; optional
 // repositories such as workflow templates may legitimately return 404.
-for (const path of ["/api/auth/status"]) {
+for (const path of ["/api/auth/status", "/api/resource-status"]) {
   const response = await request(path);
   parseJson(path, response.body);
 }

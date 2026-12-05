@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, Field
 from core.logic.job_ledger import upsert_job
+from core.resource_limits import ResourceLimits
 
 router = APIRouter()
 STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "scene_queues"
@@ -116,7 +117,7 @@ def _normalize_rate_limit(value: Any) -> float:
 def _normalize_attempts(value: Any, shot_ids: list[str]) -> dict:
     if value is None:
         return {}
-    if not isinstance(value, dict) or len(value) > 5000:
+    if not isinstance(value, dict) or len(value) > ResourceLimits.from_env().max_queue_shots:
         raise HTTPException(status_code=422, detail="Invalid queue attempt history")
     normalized = {}
     for shot_id, records in value.items():
@@ -263,7 +264,8 @@ def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
     rate_limit_seconds = _normalize_rate_limit(request.get("rateLimitSeconds"))
 
     scenes = request.get("scenes")
-    if not isinstance(scenes, list) or not scenes or len(scenes) > 500:
+    limits = ResourceLimits.from_env()
+    if not isinstance(scenes, list) or not scenes or len(scenes) > limits.max_queue_scenes:
         raise HTTPException(status_code=422, detail="Invalid project queue scene list")
     normalized_scenes = []
     seen_scenes = set()
@@ -291,7 +293,7 @@ def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
             raise HTTPException(status_code=422, detail="Project queue shot ids must be unique")
         seen_shots.update(shot_ids)
         total_shots += len(shot_ids)
-        if total_shots > 5000:
+        if total_shots > limits.max_queue_shots:
             raise HTTPException(status_code=422, detail="Project queue exceeds the shot limit")
         normalized_scenes.append({
             "sceneId": scene_id,
@@ -592,13 +594,14 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
     shot_ids = state.get("shotIds")
     completed_ids = state.get("completedShotIds")
     failed_shots = state.get("failedShots")
-    if not isinstance(shot_ids, list) or len(shot_ids) > 5000 or any(not isinstance(item, str) or not item or len(item) > 256 for item in shot_ids):
+    limits = ResourceLimits.from_env()
+    if not isinstance(shot_ids, list) or len(shot_ids) > limits.max_queue_shots or any(not isinstance(item, str) or not item or len(item) > 256 for item in shot_ids):
         raise HTTPException(status_code=422, detail="Invalid queue shot list")
     if len(set(shot_ids)) != len(shot_ids):
         raise HTTPException(status_code=422, detail="Queue shot ids must be unique")
-    if not isinstance(completed_ids, list) or len(completed_ids) > 5000 or any(not isinstance(item, str) or len(item) > 256 for item in completed_ids):
+    if not isinstance(completed_ids, list) or len(completed_ids) > limits.max_queue_shots or any(not isinstance(item, str) or len(item) > 256 for item in completed_ids):
         raise HTTPException(status_code=422, detail="Invalid completed shot list")
-    if not isinstance(failed_shots, list) or len(failed_shots) > 5000:
+    if not isinstance(failed_shots, list) or len(failed_shots) > limits.max_queue_shots:
         raise HTTPException(status_code=422, detail="Invalid failed shot list")
     normalized_failures = []
     for item in failed_shots:
@@ -1285,10 +1288,11 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
     if requested_ids is None:
         remaining_failures = []
     else:
+        limits = ResourceLimits.from_env()
         if (
             not isinstance(requested_ids, list)
             or not requested_ids
-            or len(requested_ids) > 5000
+            or len(requested_ids) > limits.max_queue_shots
             or any(not isinstance(shot_id, str) or not shot_id or len(shot_id) > 256 for shot_id in requested_ids)
         ):
             raise HTTPException(status_code=422, detail="Invalid retry shot list")

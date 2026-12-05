@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from core.auth_middleware import AuthMiddleware
 from core.audit_middleware import AuditMiddleware
+from core.resource_limits import ResourceGuardMiddleware, build_resource_status
 
 load_dotenv()
 
@@ -68,6 +69,7 @@ app.add_middleware(
 )
 app.add_middleware(AuthMiddleware)
 app.add_middleware(AuditMiddleware)
+app.add_middleware(ResourceGuardMiddleware)
 
 # Serve static asset files (images, videos, audio)
 app.mount("/assets", StaticFiles(directory=str(VAULT_DIR)), name="assets")
@@ -81,6 +83,12 @@ async def health_check():
         "version": "2.0.0",
         "timestamp": datetime.utcnow().isoformat(),
     }
+
+
+@app.get("/api/resource-status", tags=["System"])
+async def resource_status_check():
+    """Return non-media resource headroom for the local operator UI."""
+    return build_resource_status()
 
 
 @app.get("/", tags=["System"])
