@@ -92,6 +92,7 @@ async def root():
 from api.routes_assets import router as assets_router
 from api.routes_scenes import router as scenes_router
 from api.routes_shots import router as shots_router
+from api.routes_view_variants import router as view_variants_router
 from api.routes_generate import router as generate_router
 from api.routes_render import router as render_router
 from api.routes_audio import router as audio_router
@@ -122,6 +123,7 @@ app.include_router(projects_router, prefix="/api/projects", tags=["Projects"])
 app.include_router(assets_router, prefix="/api/assets", tags=["Assets"])
 app.include_router(scenes_router, prefix="/api/scenes", tags=["Scenes"])
 app.include_router(shots_router, prefix="/api/shots", tags=["Shots"])
+app.include_router(view_variants_router, prefix="/api/view-variants", tags=["View Variants"])
 app.include_router(generate_router, prefix="/api/generate", tags=["Generate"])
 app.include_router(render_router, prefix="/api/render", tags=["Render"])
 app.include_router(audio_router, prefix="/api/audio", tags=["Audio"])

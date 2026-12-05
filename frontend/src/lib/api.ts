@@ -487,6 +487,8 @@ export interface ShotResponse {
   excluded_scene_asset_ids?: string[];
   frame_image_path: string | null;
   angle_images: Record<string, string>;
+  view_variants?: ViewVariant[];
+  panorama_path?: string | null;
   video_clip_path: string | null;
   video_takes: VideoTake[];
   audio_clip_path: string | null;
@@ -498,6 +500,24 @@ export interface ShotResponse {
   created_at: string;
   updated_at: string;
   hidden?: boolean;
+}
+
+export type ViewVariantKind = "camera_angle" | "panorama";
+
+export interface ViewVariant {
+  id: string;
+  kind: ViewVariantKind;
+  label: string;
+  path: string;
+  source_shot_id: string;
+  source_image_path: string;
+  model_id: string;
+  prompt: string;
+  angle?: string | null;
+  projection?: string | null;
+  asset_id?: string | null;
+  metadata?: Record<string, any>;
+  registered_at?: string;
 }
 
 export type ShotRowColor = "none" | "red" | "amber" | "green" | "blue" | "purple";
@@ -1846,6 +1866,29 @@ export const CAMERA_ANGLE_PRESETS = [
   { value: "wide_shot", label: "Wide Shot", icon: "📐" },
   { value: "medium_shot", label: "Medium", icon: "📏" },
 ] as const;
+
+export async function fetchViewVariants(projectId: string, shotId: string): Promise<{ project_id: string; shot_id: string; variants: ViewVariant[] }> {
+  const resp = await fetch(`${API_BASE}/view-variants/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`Failed to load view variants (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function registerViewVariants(
+  projectId: string,
+  shotId: string,
+  variants: Array<Omit<ViewVariant, "id" | "registered_at"> & { id?: string }>,
+): Promise<{ project_id: string; shot_id: string; variants: ViewVariant[] }> {
+  const resp = await fetch(`${API_BASE}/view-variants/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ variants }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({}));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Failed to register view variants (HTTP ${resp.status})`);
+  }
+  return resp.json();
+}
 
 export async function generateCameraAngles(
   sourceImagePath: string,
