@@ -387,6 +387,59 @@ export interface ReferencePackage {
   validation: ReferencePackageValidation | null;
 }
 
+export type ContinuityCheckKind = "image" | "video";
+export type ContinuityCheckMode = "t2v" | "i2v" | "r2v" | "ia2v";
+
+export interface ContinuityCheckItemRequest {
+  shot_id: string;
+  model_id: string;
+  prompt: string;
+  prompt_confirmed: boolean;
+  width?: number;
+  height?: number;
+  duration_seconds?: number;
+  resolution?: "native" | "fast";
+  loras?: { name: string; strength: number }[];
+  reference_image_paths?: string[];
+  mode?: ContinuityCheckMode;
+  first_frame_path?: string;
+  last_frame_path?: string;
+  reference_video_path?: string;
+  reference_audio_path?: string;
+}
+
+export interface ContinuityIssue {
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  shot_id: string;
+  shot_name: string;
+  scene_id: string | null;
+  scene_name: string | null;
+  field?: string;
+  asset_id?: string;
+  path?: string;
+}
+
+export interface ContinuityCheckResult {
+  shot_id: string;
+  shot_name: string;
+  scene_id: string | null;
+  scene_name: string | null;
+  valid: boolean;
+  issues: ContinuityIssue[];
+}
+
+export interface ContinuityCheckResponse {
+  project_id: string;
+  kind: ContinuityCheckKind;
+  valid: boolean;
+  checked_count: number;
+  summary: { errors: number; warnings: number };
+  results: ContinuityCheckResult[];
+  issues: ContinuityIssue[];
+}
+
 export type StoryboardLayoutSize = 9 | 25;
 
 export interface StoryboardCell {
@@ -1141,6 +1194,23 @@ export async function validateReferencePackage(
   if (!resp.ok) {
     const error = await resp.json().catch(() => ({ detail: "Reference package validation failed" }));
     throw new Error(typeof error.detail === "string" ? error.detail : "Reference package validation failed");
+  }
+  return resp.json();
+}
+
+export async function checkContinuity(
+  projectId: string,
+  kind: ContinuityCheckKind,
+  items: ContinuityCheckItemRequest[],
+): Promise<ContinuityCheckResponse> {
+  const resp = await fetch(`${API_BASE}/continuity-checks/${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, items }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Continuity check failed" }));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Continuity check failed");
   }
   return resp.json();
 }

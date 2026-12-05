@@ -3,8 +3,11 @@
 import { useMemo, useState } from "react";
 import { Check, Loader2, Play, RotateCcw, Save, X } from "lucide-react";
 import {
+  checkContinuity,
   generateShotFrame,
   generateShotVideo,
+  type ContinuityCheckItemRequest,
+  type ContinuityCheckResponse,
   type ShotResponse,
 } from "@/lib/api";
 import { LoRASelector, type LoRASelection } from "@/components/shared/LoRASelector";
@@ -229,12 +232,19 @@ export function GeneratorGroupPanel({ projectId, config, onSave }: { projectId: 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [promptConfirmed, setPromptConfirmed] = useState(false);
+  const [continuity, setContinuity] = useState<ContinuityCheckResponse | null>(null);
+  const [checkError, setCheckError] = useState("");
 
   const updateDefault = <K extends EditableKey>(key: K, value: GeneratorGroupDefaults[K]) => {
     setDraft((current) => ({
       ...current, defaults: { ...current.defaults, [key]: value },
       items: current.items.map((item) => Object.prototype.hasOwnProperty.call(item.overrides || {}, key) ? item : { ...item, [key]: value }),
     }));
+    setContinuity(null);
+    setCheckError("");
+    if (key === "prompt" || key === "negative_prompt") setPromptConfirmed(false);
     setSaved(false);
   };
 
@@ -248,6 +258,11 @@ export function GeneratorGroupPanel({ projectId, config, onSave }: { projectId: 
         return { ...item, ...patch, overrides };
       }),
     }));
+    setContinuity(null);
+    setCheckError("");
+    if (Object.prototype.hasOwnProperty.call(patch, "prompt") || Object.prototype.hasOwnProperty.call(patch, "negative_prompt")) {
+      setPromptConfirmed(false);
+    }
     setSaved(false);
   };
 
@@ -255,7 +270,42 @@ export function GeneratorGroupPanel({ projectId, config, onSave }: { projectId: 
     setDraft((current) => ({ ...current, items: current.items.map((item) => item.id !== id ? item : {
       ...item, ...Object.fromEntries(EDITABLE_KEYS.map((key) => [key, current.defaults[key]])), overrides: {},
     }) }));
+    setContinuity(null);
+    setCheckError("");
+    setPromptConfirmed(false);
     setSaved(false);
+  };
+
+  const continuityItems = (): ContinuityCheckItemRequest[] => draft.items.map((item) => ({
+    shot_id: item.shot_id,
+    model_id: item.model_id,
+    prompt: item.prompt,
+    prompt_confirmed: promptConfirmed,
+    width: item.width,
+    height: item.height,
+    duration_seconds: item.duration_seconds,
+    resolution: item.resolution,
+    loras: item.loras,
+    reference_image_paths: item.reference_image_paths,
+    mode: item.mode || "t2v",
+    first_frame_path: item.first_frame_path,
+  }));
+
+  const runContinuityCheck = async (): Promise<boolean> => {
+    if (!draft.items.length || checking || submitting) return false;
+    setChecking(true);
+    setCheckError("");
+    try {
+      const result = await checkContinuity(projectId, draft.kind, continuityItems());
+      setContinuity(result);
+      return result.valid;
+    } catch (error) {
+      setContinuity(null);
+      setCheckError(error instanceof Error ? error.message : "连续性检查失败");
+      return false;
+    } finally {
+      setChecking(false);
+    }
   };
 
   const submitItem = async (item: GeneratorGroupItem) => {
@@ -268,7 +318,9 @@ export function GeneratorGroupPanel({ projectId, config, onSave }: { projectId: 
   };
 
   const submitGroup = async () => {
-    if (!draft.items.length || submitting) return;
+    if (!draft.items.length || submitting || checking) return;
+    const valid = await runContinuityCheck();
+    if (!valid) return;
     onSave(draft);
     setSubmitting(true);
     for (const item of draft.items) {
@@ -294,9 +346,19 @@ export function GeneratorGroupPanel({ projectId, config, onSave }: { projectId: 
         <p className="flex-1 text-[10px] font-semibold text-cyan-200">生成器组 · {draft.items.length} 个镜头</p>
         <span className="text-[9px] text-studio-muted">{completed}/{draft.items.length} 已提交</span>
         <button type="button" className="flex items-center gap-1 rounded border border-cyan-400/30 px-2 py-1 text-[9px] text-cyan-100 hover:bg-cyan-500/20" onClick={() => { onSave(draft); setSaved(true); }}><Save className="h-3 w-3" />保存组</button>
-        <button type="button" disabled={submitting || !draft.items.length} className="flex items-center gap-1 rounded bg-cyan-500/20 px-2 py-1 text-[9px] text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40" onClick={() => void submitGroup()}>{submitting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}提交组</button>
+        <button type="button" disabled={checking || submitting || !draft.items.length} className="flex items-center gap-1 rounded border border-amber-400/30 px-2 py-1 text-[9px] text-amber-100 hover:bg-amber-500/20 disabled:opacity-40" onClick={() => void runContinuityCheck()}>{checking ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}检查连续性</button>
+        <button type="button" disabled={checking || submitting || !draft.items.length} className="flex items-center gap-1 rounded bg-cyan-500/20 px-2 py-1 text-[9px] text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40" onClick={() => void submitGroup()}>{submitting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}提交组</button>
       </div>
       {saved && <p className="mt-1 text-[9px] text-emerald-300">生成器组已保存：默认值与单镜头覆写均已写入配置</p>}
+      <label className="mt-2 flex items-center gap-1.5 text-[9px] text-studio-muted">
+        <input type="checkbox" checked={promptConfirmed} onChange={(event) => { setPromptConfirmed(event.target.checked); setContinuity(null); }} />
+        我已逐镜头确认当前正向提示词
+      </label>
+      {checkError && <p className="mt-1 text-[9px] text-red-300">连续性检查失败：{checkError}</p>}
+      {continuity && <div className={`mt-1 rounded border p-2 text-[9px] ${continuity.valid ? "border-emerald-400/30 bg-emerald-950/20 text-emerald-200" : "border-red-400/30 bg-red-950/20 text-red-200"}`}>
+        <p>{continuity.valid ? "连续性检查通过，可以提交生成。" : `连续性检查未通过：${continuity.summary.errors} 个错误，${continuity.summary.warnings} 个警告。`}</p>
+        {!continuity.valid && <div className="mt-1 space-y-0.5">{continuity.issues.filter((issue) => issue.severity === "error").slice(0, 6).map((issue, index) => <p key={`${issue.code}-${issue.shot_id}-${index}`}>· {issue.shot_name}：{issue.message}</p>)}</div>}
+      </div>}
 
       <div className="mt-2 rounded-md border border-cyan-400/20 bg-studio-bg/50 p-2">
         <p className="text-[9px] font-semibold text-cyan-100">批量默认参数</p>
