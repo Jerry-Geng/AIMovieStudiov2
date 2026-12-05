@@ -82,12 +82,44 @@ export function retrySceneQueue(
   projectId: string,
   sceneId: string,
   kind: SceneQueueKind,
-  settings?: { modelId?: string; durationSeconds?: number; resolution?: "native" | "fast"; shotIds?: string[] },
+  settings?: {
+    modelId?: string;
+    fallbackModelIds?: string[];
+    modelCandidates?: string[];
+    retryPolicy?: QueueRetryPolicy;
+    rateLimitSeconds?: number;
+    durationSeconds?: number;
+    resolution?: "native" | "fast";
+    shotIds?: string[];
+  },
 ) {
   return postSceneQueueAction(projectId, sceneId, kind, "retry", settings);
 }
 
 export type ProjectQueueStatus = "running" | "paused" | "completed" | "failed";
+export interface QueueRetryPolicy {
+  maxAttempts: number;
+  backoffSeconds: number;
+  maxBackoffSeconds: number;
+}
+export interface QueueAttempt {
+  attempt: number;
+  modelId: string;
+  status: "submitting" | "submitted" | "completed" | "failed";
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+export interface QueueFailureSummary {
+  total: number;
+  completed: number;
+  failed: number;
+  pending: number;
+  attempts: number;
+  retriedShots: number;
+  fallbackShots: number;
+  byModel: Record<string, number>;
+}
 export interface ProjectQueueScenePlan {
   sceneId: string;
   shotIds: string[];
@@ -96,6 +128,7 @@ export interface ProjectQueueSceneState extends ProjectQueueScenePlan {
   status: "pending" | "running" | "completed" | "failed";
   completedShotIds: string[];
   failedShots: { shotId: string; name: string; error: string }[];
+  attempts?: Record<string, QueueAttempt[]>;
   retryShotIds?: string[];
   errorMessage?: string;
 }
@@ -105,6 +138,10 @@ export interface ProjectQueueState {
   projectId: string;
   kind: SceneQueueKind;
   modelId: string;
+  modelCandidates?: string[];
+  originalModelId?: string;
+  retryPolicy?: QueueRetryPolicy;
+  rateLimitSeconds?: number;
   durationSeconds?: number;
   resolution?: "native" | "fast";
   scenes: ProjectQueueSceneState[];
@@ -114,6 +151,7 @@ export interface ProjectQueueState {
   status: ProjectQueueStatus;
   updatedAt: string;
   errorMessage?: string;
+  failureSummary?: QueueFailureSummary;
 }
 export interface ProjectQueueSnapshot {
   state: ProjectQueueState | null;
@@ -123,6 +161,10 @@ export interface ProjectQueueSnapshot {
     completedShotIds: string[];
     failedShots: { shotId: string; name: string; error: string }[];
     activeShotId?: string;
+    activeModelId?: string;
+    retryShotId?: string;
+    retryAt?: number;
+    failureSummary?: QueueFailureSummary;
   } | null;
 }
 
@@ -161,6 +203,10 @@ export function startProjectQueue(
   request: {
     modelId: string;
     scenes: ProjectQueueScenePlan[];
+    fallbackModelIds?: string[];
+    modelCandidates?: string[];
+    retryPolicy?: QueueRetryPolicy;
+    rateLimitSeconds?: number;
     durationSeconds?: number;
     resolution?: "native" | "fast";
   },

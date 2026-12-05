@@ -33,6 +33,7 @@ class ProjectQueueRetryTest(unittest.IsolatedAsyncioTestCase):
         self.release = asyncio.Event()
         self.submitted = []
         self.fail_next = False
+        self.fail_models = set()
         self.approved_draft = {
             "id": "approved", "resolution": "fast", "approved_for_final": True, "model_id": "local-video",
         }
@@ -44,10 +45,14 @@ class ProjectQueueRetryTest(unittest.IsolatedAsyncioTestCase):
             }
 
         async def submit(kind, state, shot):
+            model_id = state.get("activeModelId", state["modelId"])
             self.submitted.append((
-                kind, state["sceneId"], shot["id"], state["modelId"],
+                kind, state["sceneId"], shot["id"], model_id,
                 state["resolution"], state["durationSeconds"], shot["video_takes"][0]["id"],
             ))
+            if model_id in self.fail_models:
+                self.fail_models.remove(model_id)
+                raise RuntimeError(f"{model_id} unavailable")
             if self.fail_next:
                 self.fail_next = False
                 raise RuntimeError("simulated submission failure")
@@ -158,3 +163,28 @@ class ProjectQueueRetryTest(unittest.IsolatedAsyncioTestCase):
         blocked = await self.http.post(self.url + "/retry", json={"sceneId": "a", "shotId": "one"})
         self.assertEqual(blocked.status_code, 409)
         self.assertEqual(self.submitted, [])
+
+    async def test_fallback_model_retries_same_input_and_records_batch_summary(self):
+        self.release.set()
+        self.fail_models.add("local-video")
+        response = await self.http.post(self.url + "/start", json={
+            "modelId": "local-video",
+            "fallbackModelIds": ["fallback-video"],
+            "retryPolicy": {"maxAttempts": 2, "backoffSeconds": 0, "maxBackoffSeconds": 0},
+            "rateLimitSeconds": 0,
+            "durationSeconds": 9,
+            "resolution": "native",
+            "scenes": [{"sceneId": "a", "shotIds": ["one"]}],
+        })
+        response.raise_for_status()
+        terminal = await self.wait_snapshot(lambda snapshot: snapshot["state"]["status"] == "completed")
+        self.assertEqual([submitted[3] for submitted in self.submitted], ["local-video", "fallback-video"])
+        scene = terminal["state"]["scenes"][0]
+        self.assertEqual(scene["completedShotIds"], ["one"])
+        self.assertEqual([attempt["modelId"] for attempt in scene["attempts"]["one"]], ["local-video", "fallback-video"])
+        self.assertEqual(scene["attempts"]["one"][0]["status"], "failed")
+        self.assertEqual(scene["attempts"]["one"][1]["status"], "completed")
+        self.assertEqual(terminal["state"]["failureSummary"]["fallbackShots"], 1)
+        self.assertEqual(terminal["state"]["failureSummary"]["retriedShots"], 1)
+        self.assertEqual(terminal["state"]["failureSummary"]["failed"], 0)
+        self.assertEqual(terminal["state"]["failureSummary"]["byModel"], {"local-video": 1, "fallback-video": 1})

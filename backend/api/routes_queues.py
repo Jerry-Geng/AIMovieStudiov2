@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import time
 import uuid
 import tempfile
 from datetime import datetime, timezone
@@ -19,10 +20,17 @@ STATE_DIR = Path(__file__).resolve().parent.parent / ".state" / "scene_queues"
 _queue_locks: Dict[str, asyncio.Lock] = {}
 _ALLOWED_KINDS = {"frame", "video"}
 _ALLOWED_STATUSES = {"running", "paused", "completed", "failed"}
+_DEFAULT_MAX_ATTEMPTS = 1
+_DEFAULT_BACKOFF_SECONDS = 0.5
+_DEFAULT_MAX_BACKOFF_SECONDS = 4.0
+_DEFAULT_RATE_LIMIT_SECONDS = 0.0
 _ALLOWED_FIELDS = {
     "version", "projectId", "sceneId", "modelId", "durationSeconds", "resolution",
     "shotIds", "completedShotIds", "failedShots", "activeShotId", "batchId",
-    "activeJobId", "activeTakeId", "status", "updatedAt", "runner",
+    "activeJobId", "activeTakeId", "activeModelId", "status", "updatedAt", "runner",
+    "modelCandidates", "fallbackModelIds", "originalModelId", "retryPolicy",
+    "rateLimitSeconds", "attempts", "nextModelIndex", "retryShotId", "retryAt",
+    "failureSummary", "errorMessage",
 }
 
 
@@ -57,6 +65,189 @@ def _project_queue_path(project_id: str, kind: str) -> Path:
     return STATE_DIR / f"project-{digest}.json"
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _normalize_model_candidates(model_id: str, requested: Any = None) -> list[str]:
+    if requested is None:
+        requested = []
+    if not isinstance(requested, list) or len(requested) > 8:
+        raise HTTPException(status_code=422, detail="Invalid fallback model list")
+    values = [model_id, *requested]
+    candidates = []
+    for value in values:
+        if not isinstance(value, str) or not value or len(value) > 256:
+            raise HTTPException(status_code=422, detail="Invalid fallback model id")
+        if value not in candidates:
+            candidates.append(value)
+    return candidates
+
+
+def _normalize_retry_policy(value: Any, candidate_count: int) -> dict:
+    if value is None:
+        value = {}
+    if not isinstance(value, dict) or set(value) - {"maxAttempts", "backoffSeconds", "maxBackoffSeconds"}:
+        raise HTTPException(status_code=422, detail="Invalid retry policy")
+    max_attempts = value.get("maxAttempts", max(_DEFAULT_MAX_ATTEMPTS, min(5, candidate_count)))
+    backoff = value.get("backoffSeconds", _DEFAULT_BACKOFF_SECONDS)
+    max_backoff = value.get("maxBackoffSeconds", _DEFAULT_MAX_BACKOFF_SECONDS)
+    if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= 5:
+        raise HTTPException(status_code=422, detail="Invalid retry attempt limit")
+    if any(isinstance(item, bool) or not isinstance(item, (int, float)) for item in (backoff, max_backoff)):
+        raise HTTPException(status_code=422, detail="Invalid retry backoff")
+    if not 0 <= backoff <= 300 or not 0 <= max_backoff <= 900 or max_backoff < backoff:
+        raise HTTPException(status_code=422, detail="Invalid retry backoff")
+    return {
+        "maxAttempts": max_attempts,
+        "backoffSeconds": round(float(backoff), 3),
+        "maxBackoffSeconds": round(float(max_backoff), 3),
+    }
+
+
+def _normalize_rate_limit(value: Any) -> float:
+    if value is None:
+        return _DEFAULT_RATE_LIMIT_SECONDS
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 60:
+        raise HTTPException(status_code=422, detail="Invalid queue rate limit")
+    return round(float(value), 3)
+
+
+def _normalize_attempts(value: Any, shot_ids: list[str]) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > 5000:
+        raise HTTPException(status_code=422, detail="Invalid queue attempt history")
+    normalized = {}
+    for shot_id, records in value.items():
+        if shot_id not in shot_ids or not isinstance(records, list) or len(records) > 20:
+            raise HTTPException(status_code=422, detail="Invalid queue attempt history")
+        entries = []
+        for record in records:
+            if not isinstance(record, dict):
+                raise HTTPException(status_code=422, detail="Invalid queue attempt record")
+            model_id = record.get("modelId")
+            attempt = record.get("attempt")
+            status = record.get("status")
+            if (
+                isinstance(attempt, bool) or not isinstance(attempt, int) or not 1 <= attempt <= 20
+                or not isinstance(model_id, str) or not model_id or len(model_id) > 256
+                or not isinstance(status, str) or status not in {"submitting", "submitted", "completed", "failed"}
+            ):
+                raise HTTPException(status_code=422, detail="Invalid queue attempt record")
+            entry = {"attempt": attempt, "modelId": model_id, "status": status}
+            for field, limit in (("error", 4000), ("startedAt", 64), ("finishedAt", 64)):
+                field_value = record.get(field)
+                if field_value is not None:
+                    if not isinstance(field_value, str) or len(field_value) > limit:
+                        raise HTTPException(status_code=422, detail="Invalid queue attempt record")
+                    entry[field] = field_value
+            entries.append(entry)
+        normalized[shot_id] = entries
+    return normalized
+
+
+def _refresh_failure_summary(state: dict) -> None:
+    if state.get("sceneId"):
+        shot_ids = list(state.get("shotIds", []))
+        completed = set(state.get("completedShotIds", []))
+        failures = state.get("failedShots", [])
+        attempts_by_shot = state.get("attempts") or {}
+    else:
+        shot_ids = [
+            shot_id
+            for scene in state.get("scenes", [])
+            for shot_id in scene.get("shotIds", [])
+        ]
+        completed = {
+            shot_id
+            for scene in state.get("scenes", [])
+            for shot_id in scene.get("completedShotIds", [])
+        }
+        failures = [
+            failure
+            for scene in state.get("scenes", [])
+            for failure in scene.get("failedShots", [])
+        ]
+        attempts_by_shot = {
+            shot_id: records
+            for scene in state.get("scenes", [])
+            for shot_id, records in (scene.get("attempts") or {}).items()
+        }
+    failed_ids = {
+        item.get("shotId") for item in failures
+        if isinstance(item, dict) and item.get("shotId")
+    }
+    by_model: dict[str, int] = {}
+    retried_shots = 0
+    fallback_shots = 0
+    attempt_count = 0
+    original_model = state.get("originalModelId")
+    for shot_id, records in attempts_by_shot.items():
+        if not isinstance(records, list):
+            continue
+        attempt_count += len(records)
+        if len(records) > 1:
+            retried_shots += 1
+        if original_model and any(item.get("modelId") != original_model for item in records if isinstance(item, dict)):
+            fallback_shots += 1
+        for item in records:
+            if isinstance(item, dict) and isinstance(item.get("modelId"), str):
+                by_model[item["modelId"]] = by_model.get(item["modelId"], 0) + 1
+    state["failureSummary"] = {
+        "total": len(shot_ids),
+        "completed": len(completed),
+        "failed": len(failed_ids),
+        "pending": max(0, len(set(shot_ids)) - len(completed) - len(failed_ids)),
+        "attempts": attempt_count,
+        "retriedShots": retried_shots,
+        "fallbackShots": fallback_shots,
+        "byModel": by_model,
+    }
+
+
+def _record_attempt_start(state: dict, shot_id: str, model_id: str) -> None:
+    attempts = state.setdefault("attempts", {})
+    records = attempts.setdefault(shot_id, [])
+    records.append({
+        "attempt": len(records) + 1,
+        "modelId": model_id,
+        "status": "submitting",
+        "startedAt": _now_iso(),
+    })
+
+
+def _update_attempt(state: dict, shot_id: str, status: str, error: Optional[str] = None) -> None:
+    records = (state.get("attempts") or {}).get(shot_id) or []
+    if not records:
+        return
+    record = records[-1]
+    record["status"] = status
+    if error:
+        record["error"] = str(error)[:4000]
+    if status in {"submitted", "completed", "failed"}:
+        record["finishedAt"] = _now_iso()
+
+
+def _schedule_retry(state: dict, shot_id: str) -> bool:
+    records = (state.get("attempts") or {}).get(shot_id) or []
+    policy = state.get("retryPolicy") or _normalize_retry_policy(None, len(state.get("modelCandidates") or [state.get("modelId")]))
+    if len(records) >= policy["maxAttempts"]:
+        return False
+    candidates = state.get("modelCandidates") or [state.get("modelId")]
+    indexes = state.setdefault("nextModelIndex", {})
+    current_index = indexes.get(shot_id, 0)
+    next_index = min(current_index + 1, len(candidates) - 1)
+    indexes[shot_id] = next_index
+    delay = min(
+        policy["backoffSeconds"] * (2 ** max(0, len(records) - 1)),
+        policy["maxBackoffSeconds"],
+    )
+    state["retryShotId"] = shot_id
+    state["retryAt"] = time.time() + delay
+    return True
+
+
 def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
     _validate_identity(project_id)
     if kind not in _ALLOWED_KINDS:
@@ -66,6 +257,10 @@ def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
     model_id = request.get("modelId")
     if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
         raise HTTPException(status_code=422, detail="Invalid queue model id")
+    requested_candidates = request.get("modelCandidates", request.get("fallbackModelIds"))
+    model_candidates = _normalize_model_candidates(model_id, requested_candidates)
+    retry_policy = _normalize_retry_policy(request.get("retryPolicy"), len(model_candidates))
+    rate_limit_seconds = _normalize_rate_limit(request.get("rateLimitSeconds"))
 
     scenes = request.get("scenes")
     if not isinstance(scenes, list) or not scenes or len(scenes) > 500:
@@ -104,6 +299,7 @@ def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
             "status": "pending",
             "completedShotIds": [],
             "failedShots": [],
+            "attempts": {},
         })
     if total_shots == 0:
         raise HTTPException(status_code=422, detail="Project queue requires at least one shot")
@@ -114,13 +310,18 @@ def _normalize_project_queue(project_id: str, kind: str, request: dict) -> dict:
         "projectId": project_id,
         "kind": kind,
         "modelId": model_id,
+        "modelCandidates": model_candidates,
+        "originalModelId": model_id,
+        "retryPolicy": retry_policy,
+        "rateLimitSeconds": rate_limit_seconds,
+        "attempts": {},
         "scenes": normalized_scenes,
         "completedSceneIds": [],
         "failedSceneIds": [],
         "currentSceneId": None,
         "status": "running",
         "runner": "server",
-        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "updatedAt": _now_iso(),
     }
     if kind == "video":
         duration = request.get("durationSeconds", 5)
@@ -143,7 +344,8 @@ async def _save_project_queue(project_id: str, kind: str, state: dict) -> dict:
     state["failedSceneIds"] = [
         item["sceneId"] for item in state.get("scenes", []) if item.get("status") == "failed"
     ]
-    state["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    _refresh_failure_summary(state)
+    state["updatedAt"] = _now_iso()
     await asyncio.to_thread(_write_state, _project_queue_path(project_id, kind), state)
     return state
 
@@ -199,6 +401,9 @@ def _record_project_child_result(entry: dict, child: dict) -> None:
         ]) if shot_id not in failures
     ]
     entry["failedShots"] = list(failures.values())
+    merged_attempts = dict(entry.get("attempts") or {})
+    merged_attempts.update(child.get("attempts") or {})
+    entry["attempts"] = merged_attempts
     entry["status"] = "failed" if failures or child.get("status") == "failed" else "completed"
     entry.pop("retryShotIds", None)
     entry.pop("errorMessage", None)
@@ -252,16 +457,26 @@ async def _run_project_queue_worker(project_id: str, kind: str) -> None:
                         continue
 
                 if not should_wait:
+                    child_shot_ids = entry.get("retryShotIds") or entry["shotIds"]
                     child_state = {
                         "version": 1,
                         "projectId": project_id,
                         "sceneId": current_scene_id,
                         "modelId": state["modelId"],
-                        "shotIds": entry.get("retryShotIds") or entry["shotIds"],
+                        "modelCandidates": list(state.get("modelCandidates") or [state["modelId"]]),
+                        "originalModelId": state.get("originalModelId", state["modelId"]),
+                        "retryPolicy": dict(state.get("retryPolicy") or {}),
+                        "rateLimitSeconds": state.get("rateLimitSeconds", _DEFAULT_RATE_LIMIT_SECONDS),
+                        "shotIds": child_shot_ids,
                         "completedShotIds": [],
                         "failedShots": [],
+                        "attempts": {
+                            shot_id: records
+                            for shot_id, records in (entry.get("attempts") or {}).items()
+                            if shot_id in child_shot_ids
+                        },
                         "status": "running",
-                        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "updatedAt": _now_iso(),
                         "batchId": state["batchId"],
                     }
                     if kind == "video":
@@ -301,6 +516,7 @@ def _read_state(path: Path) -> Optional[dict]:
 
 def _write_state(path: Path, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    _refresh_failure_summary(state)
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -319,7 +535,10 @@ def _write_state(path: Path, state: dict) -> None:
             job_type = "scene_queue" if state.get("sceneId") else "project_queue"
             request_snapshot = {
                 key: state.get(key)
-                for key in ("projectId", "sceneId", "kind", "modelId", "shotIds", "durationSeconds", "resolution")
+                for key in (
+                    "projectId", "sceneId", "kind", "modelId", "modelCandidates", "originalModelId",
+                    "retryPolicy", "rateLimitSeconds", "shotIds", "durationSeconds", "resolution",
+                )
                 if key in state
             }
             upsert_job(
@@ -360,6 +579,10 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
     model_id = state.get("modelId")
     if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
         raise HTTPException(status_code=422, detail="Invalid queue model id")
+    requested_candidates = state.get("modelCandidates", state.get("fallbackModelIds"))
+    model_candidates = _normalize_model_candidates(model_id, requested_candidates)
+    retry_policy = _normalize_retry_policy(state.get("retryPolicy"), len(model_candidates))
+    rate_limit_seconds = _normalize_rate_limit(state.get("rateLimitSeconds"))
     resolution = state.get("resolution", "native")
     if kind == "video":
         resolution = _validate_video_resolution(model_id, resolution)
@@ -385,6 +608,15 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
         if any(not isinstance(value, str) or len(value) > limit for value, limit in ((shot_id, 256), (name, 512), (error, 4000))):
             raise HTTPException(status_code=422, detail="Invalid failed shot entry")
         normalized_failures.append({"shotId": shot_id, "name": name, "error": error})
+    attempts = _normalize_attempts(state.get("attempts"), shot_ids)
+    next_model_index = state.get("nextModelIndex") or {}
+    if not isinstance(next_model_index, dict) or len(next_model_index) > len(shot_ids):
+        raise HTTPException(status_code=422, detail="Invalid queue model retry index")
+    normalized_model_index = {}
+    for shot_id, index in next_model_index.items():
+        if shot_id not in shot_ids or isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(model_candidates):
+            raise HTTPException(status_code=422, detail="Invalid queue model retry index")
+        normalized_model_index[shot_id] = index
 
     updated_at = state.get("updatedAt")
     if not isinstance(updated_at, str) or len(updated_at) > 64:
@@ -396,22 +628,40 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
 
     normalized = {
         "version": 1, "projectId": project_id, "sceneId": scene_id,
-        "modelId": model_id, "shotIds": shot_ids,
+        "modelId": model_id, "modelCandidates": model_candidates,
+        "originalModelId": state.get("originalModelId", model_id),
+        "retryPolicy": retry_policy, "rateLimitSeconds": rate_limit_seconds,
+        "attempts": attempts, "nextModelIndex": normalized_model_index,
+        "shotIds": shot_ids,
         "completedShotIds": completed_ids, "failedShots": normalized_failures,
         "status": state["status"], "updatedAt": updated_at,
     }
+    if not isinstance(normalized["originalModelId"], str) or not normalized["originalModelId"] or len(normalized["originalModelId"]) > 256:
+        raise HTTPException(status_code=422, detail="Invalid original queue model id")
     batch_id = state.get("batchId")
     if batch_id is not None:
         if not isinstance(batch_id, str) or not batch_id or len(batch_id) > 64:
             raise HTTPException(status_code=422, detail="Invalid project batch id")
         normalized["batchId"] = batch_id
 
-    for field in ("activeShotId", "activeJobId", "activeTakeId"):
+    for field in ("activeShotId", "activeJobId", "activeTakeId", "activeModelId", "retryShotId"):
         value = state.get(field)
         if value is not None and (not isinstance(value, str) or len(value) > 256):
             raise HTTPException(status_code=422, detail=f"Invalid {field}")
         if value is not None:
+            if field == "retryShotId" and value not in shot_ids:
+                raise HTTPException(status_code=422, detail="Invalid retry shot id")
             normalized[field] = value
+    retry_at = state.get("retryAt")
+    if retry_at is not None:
+        if isinstance(retry_at, bool) or not isinstance(retry_at, (int, float)) or retry_at < 0:
+            raise HTTPException(status_code=422, detail="Invalid retry timestamp")
+        normalized["retryAt"] = float(retry_at)
+    error_message = state.get("errorMessage")
+    if error_message is not None:
+        if not isinstance(error_message, str) or len(error_message) > 4000:
+            raise HTTPException(status_code=422, detail="Invalid queue error")
+        normalized["errorMessage"] = error_message
     runner = state.get("runner")
     if runner is not None:
         if runner != "server":
@@ -428,6 +678,7 @@ def _normalize_state(project_id: str, scene_id: str, state: dict, kind: Optional
         normalized["durationSeconds"] = duration
     if kind == "video":
         normalized["resolution"] = resolution
+    _refresh_failure_summary(normalized)
     return normalized
 
 
@@ -496,6 +747,7 @@ _queue_workers: Dict[str, asyncio.Task] = {}
 _project_queue_workers: Dict[str, asyncio.Task] = {}
 _project_queue_locks: Dict[str, asyncio.Lock] = {}
 _QUEUE_POLL_SECONDS = 3
+_last_submit_monotonic = 0.0
 
 
 def _worker_key(project_id: str, scene_id: str, kind: str) -> str:
@@ -509,7 +761,7 @@ async def _checkpoint(path: Path, state: dict, preserve_control: bool = True) ->
             existing = await asyncio.to_thread(_read_state, path)
             if existing and existing.get("status") in {"running", "paused"} and state.get("status") in {"running", "paused"}:
                 state["status"] = existing["status"]
-        state["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        state["updatedAt"] = _now_iso()
         await asyncio.to_thread(_write_state, path, state)
 
 
@@ -550,6 +802,9 @@ def _failed_entry(state: dict, shot_id: str, name: str, message: str) -> None:
     state.pop("activeShotId", None)
     state.pop("activeJobId", None)
     state.pop("activeTakeId", None)
+    state.pop("activeModelId", None)
+    state.pop("retryShotId", None)
+    state.pop("retryAt", None)
 
 
 def _completed_entry(state: dict, shot_id: str) -> None:
@@ -558,6 +813,9 @@ def _completed_entry(state: dict, shot_id: str) -> None:
     state.pop("activeShotId", None)
     state.pop("activeJobId", None)
     state.pop("activeTakeId", None)
+    state.pop("activeModelId", None)
+    state.pop("retryShotId", None)
+    state.pop("retryAt", None)
 
 
 async def _get_queue_shot(project_id: str, scene_id: str, shot_id: str) -> Optional[dict]:
@@ -589,7 +847,7 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
         request = ShotFrameGenerateRequest(
             shot_id=shot["id"],
             prompt=params.get("user_prompt") or shot.get("description") or shot.get("name", ""),
-            model_id=state["modelId"],
+            model_id=state.get("activeModelId") or state["modelId"],
             negative_prompt=recipe.get("resolved_negative_prompt"),
             width=params.get("width") or 1344,
             height=params.get("height") or 768,
@@ -623,7 +881,7 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
     approved_drafts = [
         take for take in shot.get("video_takes", [])
         if take.get("resolution") == "fast" and take.get("approved_for_final")
-        and take.get("model_id") == state["modelId"]
+        and take.get("model_id") == (state.get("activeModelId") or state["modelId"])
     ]
     source_draft = next(
         (take for take in approved_drafts if take.get("selected")),
@@ -642,7 +900,7 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
         project_id=state["projectId"],
         shot_id=shot["id"],
         prompt=shot.get("description") or shot.get("name", ""),
-        model_id=state["modelId"],
+        model_id=state.get("activeModelId") or state["modelId"],
         mode="i2v",
         duration_seconds=duration_seconds,
         resolution=state.get("resolution", "native"),
@@ -657,9 +915,10 @@ async def _submit_queue_shot(kind: str, state: dict, shot: dict) -> dict:
 async def _poll_queue_job(kind: str, state: dict) -> dict:
     from api import routes_shots
 
+    model_id = state.get("activeModelId") or state["modelId"]
     if kind == "frame":
-        return await routes_shots.check_generation_status(state["activeJobId"], state["modelId"])
-    return await routes_shots.check_video_status(state["activeJobId"], state["modelId"])
+        return await routes_shots.check_generation_status(state["activeJobId"], model_id)
+    return await routes_shots.check_video_status(state["activeJobId"], model_id)
 
 
 async def _save_completed_frame(state: dict, shot_id: str, response: dict) -> None:
@@ -698,6 +957,35 @@ def _video_queue_candidate_action(state: dict, shot: dict) -> str:
             return "submit"
         raise RuntimeError("Approve a fast draft before rendering this shot at native resolution")
     return "completed" if shot.get("video_clip_path") else "submit"
+
+
+def _model_for_attempt(state: dict, shot_id: str) -> str:
+    candidates = state.get("modelCandidates") or [state["modelId"]]
+    indexes = state.get("nextModelIndex") or {}
+    index = indexes.get(shot_id, 0)
+    return candidates[min(max(0, index), len(candidates) - 1)]
+
+
+def _register_attempt_failure(state: dict, shot_id: str, name: str, message: str) -> bool:
+    _update_attempt(state, shot_id, "failed", message)
+    if _schedule_retry(state, shot_id):
+        state.pop("activeShotId", None)
+        state.pop("activeJobId", None)
+        state.pop("activeTakeId", None)
+        state.pop("activeModelId", None)
+        return True
+    _failed_entry(state, shot_id, name, message)
+    return False
+
+
+async def _throttle_submission(state: dict) -> None:
+    global _last_submit_monotonic
+    interval = max(0.0, float(state.get("rateLimitSeconds", _DEFAULT_RATE_LIMIT_SECONDS)))
+    if interval:
+        remaining = interval - (time.monotonic() - _last_submit_monotonic)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+    _last_submit_monotonic = time.monotonic()
 
 
 async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
@@ -744,7 +1032,12 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
                     await asyncio.sleep(_QUEUE_POLL_SECONDS)
                     continue
                 if status == "failed":
-                    _failed_entry(state, active_shot_id, active_shot_id, response.get("error_message") or "Generation failed")
+                    _register_attempt_failure(
+                        state,
+                        active_shot_id,
+                        active_shot_id,
+                        response.get("error_message") or "Generation failed",
+                    )
                     await _checkpoint(path, state)
                     continue
                 if status != "completed":
@@ -757,6 +1050,7 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
                         await _save_completed_frame(state, active_shot_id, response)
                     else:
                         await _verify_completed_video(state, active_shot_id)
+                    _update_attempt(state, active_shot_id, "completed")
                     _completed_entry(state, active_shot_id)
                 except Exception as exc:
                     _failed_entry(state, active_shot_id, active_shot_id, str(exc))
@@ -770,7 +1064,20 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
 
             completed = set(state.get("completedShotIds", []))
             failed = {item.get("shotId") for item in state.get("failedShots", [])}
-            shot_id = next((item for item in state.get("shotIds", []) if item not in completed and item not in failed), None)
+            retry_shot_id = state.get("retryShotId")
+            if retry_shot_id:
+                retry_at = float(state.get("retryAt") or 0)
+                remaining = retry_at - time.time()
+                if remaining > 0:
+                    await asyncio.sleep(min(remaining, _QUEUE_POLL_SECONDS))
+                    continue
+                state.pop("retryShotId", None)
+                state.pop("retryAt", None)
+                await _checkpoint(path, state)
+            shot_id = retry_shot_id or next(
+                (item for item in state.get("shotIds", []) if item not in completed and item not in failed),
+                None,
+            )
             if shot_id is None:
                 state["status"] = "failed" if state.get("failedShots") else "completed"
                 await _checkpoint(path, state)
@@ -779,6 +1086,7 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
             state["activeShotId"] = shot_id
             state.pop("activeJobId", None)
             state.pop("activeTakeId", None)
+            state["activeModelId"] = _model_for_attempt(state, shot_id)
             await _checkpoint(path, state)
             if state.get("status") == "paused":
                 state.pop("activeShotId", None)
@@ -802,10 +1110,20 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
                         await _checkpoint(path, state)
                         continue
 
+                _record_attempt_start(state, shot_id, state["activeModelId"])
+                await _checkpoint(path, state)
+                await _throttle_submission(state)
                 response = await _submit_queue_shot(kind, state, shot)
                 status = _status_value(response.get("status", ""))
                 if status == "failed":
-                    raise RuntimeError(response.get("error_message") or "Could not submit generation")
+                    _register_attempt_failure(
+                        state,
+                        shot_id,
+                        shot.get("name", shot_id),
+                        response.get("error_message") or "Could not submit generation",
+                    )
+                    await _checkpoint(path, state)
+                    continue
                 if status == "completed":
                     if kind == "frame":
                         await _save_completed_frame(state, shot_id, response)
@@ -814,8 +1132,10 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
                         # persistence remains identical to single-shot generation.
                         state["activeJobId"] = response.get("job_id")
                         state["activeTakeId"] = response.get("take_id")
+                        _update_attempt(state, shot_id, "submitted")
                         await _checkpoint(path, state)
                         continue
+                    _update_attempt(state, shot_id, "completed")
                     _completed_entry(state, shot_id)
                     await _checkpoint(path, state)
                     continue
@@ -829,11 +1149,17 @@ async def _run_queue_worker(project_id: str, scene_id: str, kind: str) -> None:
                     if not take_id:
                         raise RuntimeError("Video service did not return a take id")
                     state["activeTakeId"] = take_id
+                _update_attempt(state, shot_id, "submitted")
                 await _checkpoint(path, state)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                _failed_entry(state, shot_id, shot.get("name", shot_id) if shot else shot_id, str(exc))
+                _register_attempt_failure(
+                    state,
+                    shot_id,
+                    shot.get("name", shot_id) if shot else shot_id,
+                    str(exc),
+                )
                 await _checkpoint(path, state)
 
 
@@ -904,7 +1230,7 @@ async def start_scene_queue(project_id: str, scene_id: str, kind: str, state: Di
         if existing and existing.get("status") in {"running", "paused"}:
             raise HTTPException(status_code=409, detail="A queue is already active for this scene")
         normalized["runner"] = "server"
-        normalized["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        normalized["updatedAt"] = _now_iso()
         await asyncio.to_thread(_write_state, path, normalized)
     _start_worker(project_id, scene_id, kind)
     return {"state": normalized}
@@ -977,12 +1303,26 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
 
     if settings:
         model_id = settings.get("modelId")
+        requested_candidates = settings.get("modelCandidates", settings.get("fallbackModelIds"))
         duration = settings.get("durationSeconds")
         resolution = settings.get("resolution")
         if model_id is not None:
             if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
                 raise HTTPException(status_code=422, detail="Invalid queue model id")
             state["modelId"] = model_id
+        if requested_candidates is not None:
+            state["modelCandidates"] = _normalize_model_candidates(state["modelId"], requested_candidates)
+        elif model_id is not None:
+            state["modelCandidates"] = _normalize_model_candidates(
+                model_id,
+                (state.get("modelCandidates") or [])[1:],
+            )
+        if "retryPolicy" in settings:
+            state["retryPolicy"] = _normalize_retry_policy(settings.get("retryPolicy"), len(state.get("modelCandidates") or [state["modelId"]]))
+        elif not state.get("retryPolicy"):
+            state["retryPolicy"] = _normalize_retry_policy(None, len(state.get("modelCandidates") or [state["modelId"]]))
+        if "rateLimitSeconds" in settings:
+            state["rateLimitSeconds"] = _normalize_rate_limit(settings.get("rateLimitSeconds"))
         if duration is not None:
             if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 < duration <= 300:
                 raise HTTPException(status_code=422, detail="Invalid queue duration")
@@ -1001,6 +1341,12 @@ async def retry_scene_queue(project_id: str, scene_id: str, kind: str, settings:
     state.pop("activeShotId", None)
     state.pop("activeJobId", None)
     state.pop("activeTakeId", None)
+    state.pop("activeModelId", None)
+    state.pop("retryShotId", None)
+    state.pop("retryAt", None)
+    indexes = state.setdefault("nextModelIndex", {})
+    for shot_id in failed_ids:
+        indexes[shot_id] = 0
     state["status"] = "running"
     state["runner"] = "server"
     await _checkpoint(path, state, preserve_control=False)
@@ -1054,6 +1400,10 @@ async def get_project_queue(project_id: str, kind: str):
                     "completedShotIds": child.get("completedShotIds", []),
                     "failedShots": child.get("failedShots", []),
                     "activeShotId": child.get("activeShotId"),
+                    "activeModelId": child.get("activeModelId"),
+                    "retryShotId": child.get("retryShotId"),
+                    "retryAt": child.get("retryAt"),
+                    "failureSummary": child.get("failureSummary"),
                 }
         return {"state": state, "currentQueue": current_queue}
 

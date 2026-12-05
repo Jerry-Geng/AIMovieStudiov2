@@ -22,6 +22,10 @@ type QueueState = {
   projectId: string;
   sceneId: string;
   modelId: string;
+  modelCandidates?: string[];
+  originalModelId?: string;
+  retryPolicy?: { maxAttempts: number; backoffSeconds: number; maxBackoffSeconds: number };
+  rateLimitSeconds?: number;
   durationSeconds: number;
   resolution: ResolutionTier;
   shotIds: string[];
@@ -30,6 +34,12 @@ type QueueState = {
   activeShotId?: string;
   activeJobId?: string;
   activeTakeId?: string;
+  activeModelId?: string;
+  failureSummary?: {
+    attempts: number;
+    retriedShots: number;
+    fallbackShots: number;
+  };
   status: "running" | "paused" | "completed" | "failed";
   updatedAt: string;
 };
@@ -66,8 +76,12 @@ export function SceneVideoQueue({
   const { videoDrivers, selectedVideoDriver, setSelectedVideoDriver } = useStudioStore();
   const availableDrivers = useMemo(() => videoDrivers.filter((driver) => driver.supported_features?.includes("image_to_video")), [videoDrivers]);
   const selectedDriver = availableDrivers.find((driver) => driver.driver_id === selectedVideoDriver) || availableDrivers[0];
+  const fallbackDrivers = availableDrivers.filter((driver) => driver.driver_id !== selectedDriver?.driver_id);
   const [durationSeconds, setDurationSeconds] = useState(5);
   const [resolutionTier, setResolutionTier] = useState<ResolutionTier>("native");
+  const [fallbackModelIds, setFallbackModelIds] = useState<string[]>([]);
+  const [backoffSeconds, setBackoffSeconds] = useState(1);
+  const [rateLimitSeconds, setRateLimitSeconds] = useState(0.25);
   const [queue, setQueue] = useState<QueueState | null>(null);
   const mounted = useRef(false);
   const refreshShots = useCallback(async () => {
@@ -121,6 +135,9 @@ export function SceneVideoQueue({
           const queueDriver = availableDrivers.find((driver) => driver.driver_id === serverState!.modelId);
           if (queueDriver) setSelectedVideoDriver(queueDriver.driver_id);
           setResolutionTier(serverState.resolution);
+          setFallbackModelIds((serverState.modelCandidates || []).filter((modelId) => modelId !== serverState!.modelId));
+          setBackoffSeconds(serverState.retryPolicy?.backoffSeconds ?? 1);
+          setRateLimitSeconds(serverState.rateLimitSeconds ?? 0.25);
         }
         const completedSignature = serverState.completedShotIds.join("|");
         if (completedSignatureRef.current === null) completedSignatureRef.current = completedSignature;
@@ -187,6 +204,14 @@ export function SceneVideoQueue({
       projectId,
       sceneId,
       modelId: selectedDriver.driver_id,
+      modelCandidates: [selectedDriver.driver_id, ...fallbackModelIds.filter((modelId) => modelId !== selectedDriver.driver_id)],
+      originalModelId: selectedDriver.driver_id,
+      retryPolicy: {
+        maxAttempts: Math.max(1, 1 + fallbackModelIds.length),
+        backoffSeconds,
+        maxBackoffSeconds: Math.max(backoffSeconds, backoffSeconds * 4),
+      },
+      rateLimitSeconds,
       durationSeconds: Math.min(durationSeconds, selectedDriver.max_duration_seconds || durationSeconds),
       resolution: activeResolutionTier,
       shotIds,
@@ -211,6 +236,13 @@ export function SceneVideoQueue({
     if (!queue || failedCount === 0 || controlBusy) return;
     withControl(() => retrySceneQueue(projectId, sceneId, "video", {
       modelId: selectedDriver?.driver_id || queue.modelId,
+      fallbackModelIds: fallbackModelIds.filter((modelId) => modelId !== (selectedDriver?.driver_id || queue.modelId)),
+      retryPolicy: {
+        maxAttempts: Math.max(1, 1 + fallbackModelIds.length),
+        backoffSeconds,
+        maxBackoffSeconds: Math.max(backoffSeconds, backoffSeconds * 4),
+      },
+      rateLimitSeconds,
       durationSeconds,
       resolution: activeResolutionTier,
     }));
@@ -224,6 +256,13 @@ export function SceneVideoQueue({
     ) return;
     withControl(() => retrySceneQueue(projectId, sceneId, "video", {
       modelId: selectedDriver?.driver_id || queue.modelId,
+      fallbackModelIds: fallbackModelIds.filter((modelId) => modelId !== (selectedDriver?.driver_id || queue.modelId)),
+      retryPolicy: {
+        maxAttempts: Math.max(1, 1 + fallbackModelIds.length),
+        backoffSeconds,
+        maxBackoffSeconds: Math.max(backoffSeconds, backoffSeconds * 4),
+      },
+      rateLimitSeconds,
       durationSeconds,
       resolution: activeResolutionTier,
       shotIds: [shotId],
@@ -253,7 +292,8 @@ export function SceneVideoQueue({
               onChange={(value) => {
                 const nextDriver = availableDrivers.find((driver) => driver.driver_id === value);
                 setSelectedVideoDriver(value);
-              setResolutionTier((current) => nextDriver?.resolution_tiers?.includes(current) ? current : "native");
+                setFallbackModelIds((current) => current.filter((modelId) => modelId !== value));
+                setResolutionTier((current) => nextDriver?.resolution_tiers?.includes(current) ? current : "native");
               }}
               requirements={{ minDurationSeconds: durationSeconds }}
               compact
@@ -290,6 +330,53 @@ export function SceneVideoQueue({
             }}
             disabled={queueBusy || controlBusy}
             className="w-16 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text disabled:opacity-50"
+          />
+          秒
+        </label>
+        {fallbackDrivers.length > 0 && (
+          <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+            备用模型
+            <select
+              multiple
+              value={fallbackModelIds}
+              onChange={(event) => setFallbackModelIds(Array.from(event.target.selectedOptions, (option) => option.value))}
+              disabled={queueBusy || controlBusy}
+              className="h-8 max-w-40 rounded border border-studio-border bg-studio-bg px-1 py-0.5 text-[10px] text-studio-text disabled:opacity-50"
+              title="按选择顺序作为失败后的候选模型"
+            >
+              {fallbackDrivers.map((driver) => (
+                <option key={driver.driver_id} value={driver.driver_id}>{driver.display_name}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+          退避
+          <input
+            type="number"
+            min="0"
+            max="60"
+            step="0.5"
+            value={backoffSeconds}
+            onChange={(event) => setBackoffSeconds(Math.max(0, Math.min(60, event.target.valueAsNumber || 0)))}
+            disabled={queueBusy || controlBusy}
+            className="w-14 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text disabled:opacity-50"
+            title="失败后切换/重试前等待秒数"
+          />
+          秒
+        </label>
+        <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+          间隔
+          <input
+            type="number"
+            min="0"
+            max="60"
+            step="0.1"
+            value={rateLimitSeconds}
+            onChange={(event) => setRateLimitSeconds(Math.max(0, Math.min(60, event.target.valueAsNumber || 0)))}
+            disabled={queueBusy || controlBusy}
+            className="w-14 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text disabled:opacity-50"
+            title="同一生成设备两次提交之间的最小间隔"
           />
           秒
         </label>
@@ -338,11 +425,16 @@ export function SceneVideoQueue({
         <div className="mt-2">
           <div className="flex justify-between text-[10px] text-studio-muted">
             <span>{completedCount} 完成 · {failedCount} 失败 · 共 {queue.shotIds.length}</span>
-            {queue.activeShotId && <span>当前：{activeShotName}</span>}
+            {queue.activeShotId && <span>当前：{activeShotName}{queue.activeModelId ? ` · ${queue.activeModelId}` : ""}</span>}
           </div>
           <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-studio-bg">
             <div className="h-full rounded-full bg-studio-accent transition-all" style={{ width: progress + "%" }} />
           </div>
+          {queue.failureSummary && queue.failureSummary.attempts > queue.shotIds.length && (
+            <p className="mt-1 text-[10px] text-studio-muted">
+              已重试 {queue.failureSummary.retriedShots} 镜 · 备用模型接管 {queue.failureSummary.fallbackShots} 镜
+            </p>
+          )}
           {failedCount > 0 && (
             <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-[10px] text-studio-danger">
               {queue.failedShots.map((item) => (

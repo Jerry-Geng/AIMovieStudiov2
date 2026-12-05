@@ -86,6 +86,7 @@ export function ProjectBatchQueues({
   currentProjectRef.current = projectId;
   const shotsRequest = useRef(0);
   const queueRequest = useRef(0);
+  const hydratedQueueBatchRef = useRef<Record<SceneQueueKind, string | null>>({ frame: null, video: null });
   const [shotList, setShotList] = useState({
     projectId, shots: null as ShotResponse[] | null, loading: true, error: null as string | null,
   });
@@ -97,6 +98,9 @@ export function ProjectBatchQueues({
   });
   const [durationSeconds, setDurationSeconds] = useState(5);
   const [resolution, setResolution] = useState<"native" | "fast">("native");
+  const [fallbackModelIds, setFallbackModelIds] = useState<Record<SceneQueueKind, string[]>>({ frame: [], video: [] });
+  const [backoffSeconds, setBackoffSeconds] = useState(1);
+  const [rateLimitSeconds, setRateLimitSeconds] = useState(0.25);
   const [busyKind, setBusyKind] = useState<SceneQueueKind | null>(null);
   const [errors, setErrors] = useState<Record<SceneQueueKind, string>>({ frame: "", video: "" });
   const [retryFeedback, setRetryFeedback] = useState<{ ok: boolean; detail?: string } | null>(null);
@@ -105,10 +109,19 @@ export function ProjectBatchQueues({
     () => videoDrivers.filter((driver) => driver.supported_features?.includes("image_to_video")),
     [videoDrivers],
   );
+  const availableImageDrivers = useMemo(
+    () => imageDrivers.filter((driver) => driver.supported_features?.some((feature) => feature === "text_to_image" || feature === "image_to_image")),
+    [imageDrivers],
+  );
   const selectedVideo = availableVideoDrivers.find((driver) => driver.driver_id === selectedVideoDriver) || availableVideoDrivers[0];
   const resolutionTiers = selectedVideo?.resolution_tiers?.length ? selectedVideo.resolution_tiers : ["native"];
   const activeResolution: "native" | "fast" = resolutionTiers.includes(resolution) ? resolution : "native";
   const frameModelId = selectedStoryboardDriver || imageDrivers[0]?.driver_id || "";
+  const fallbackDrivers = (kind: SceneQueueKind) => {
+    const primary = kind === "frame" ? frameModelId : selectedVideo?.driver_id;
+    const drivers = kind === "frame" ? availableImageDrivers : availableVideoDrivers;
+    return drivers.filter((driver) => driver.driver_id !== primary);
+  };
   const ordered = useMemo(() => orderedScenes(scenes.filter((scene) => scene.project_id === projectId)), [scenes, projectId]);
   const framePlans = useMemo(
     () => buildScenePlans("frame", ordered, projectShots, "native"),
@@ -163,6 +176,25 @@ export function ProjectBatchQueues({
   }, [projectId]);
 
   useEffect(() => {
+    (Object.keys(queues) as SceneQueueKind[]).forEach((kind) => {
+      const state = queues[kind].state;
+      if (!state || state.projectId !== projectId || hydratedQueueBatchRef.current[kind] === state.batchId) return;
+      hydratedQueueBatchRef.current[kind] = state.batchId;
+      setFallbackModelIds((current) => ({
+        ...current,
+        [kind]: (state.modelCandidates || []).filter((modelId) => modelId !== state.modelId),
+      }));
+      setBackoffSeconds(state.retryPolicy?.backoffSeconds ?? 1);
+      setRateLimitSeconds(state.rateLimitSeconds ?? 0.25);
+      if (kind === "video") {
+        setDurationSeconds(state.durationSeconds || 5);
+        if (state.resolution) setResolution(state.resolution);
+        if (state.modelId) setSelectedVideoDriver(state.modelId);
+      }
+    });
+  }, [projectId, queues, setSelectedVideoDriver]);
+
+  useEffect(() => {
     const pollShots = () => { void refreshShots().catch(() => {}); };
     pollShots();
     void refreshQueues();
@@ -207,6 +239,13 @@ export function ProjectBatchQueues({
         if (!frameModelId) throw new Error("尚未选择分镜图模型");
         setQueueSnapshot(kind, await startProjectQueue(projectId, kind, {
           modelId: frameModelId,
+          fallbackModelIds: fallbackModelIds.frame.filter((modelId) => modelId !== frameModelId),
+          retryPolicy: {
+            maxAttempts: Math.max(1, 1 + fallbackModelIds.frame.length),
+            backoffSeconds,
+            maxBackoffSeconds: Math.max(backoffSeconds, backoffSeconds * 4),
+          },
+          rateLimitSeconds,
           scenes: plans,
         }));
       } else {
@@ -214,6 +253,13 @@ export function ProjectBatchQueues({
         const duration = Math.min(durationSeconds, selectedVideo.max_duration_seconds || durationSeconds);
         setQueueSnapshot(kind, await startProjectQueue(projectId, kind, {
           modelId: selectedVideo.driver_id,
+          fallbackModelIds: fallbackModelIds.video.filter((modelId) => modelId !== selectedVideo.driver_id),
+          retryPolicy: {
+            maxAttempts: Math.max(1, 1 + fallbackModelIds.video.length),
+            backoffSeconds,
+            maxBackoffSeconds: Math.max(backoffSeconds, backoffSeconds * 4),
+          },
+          rateLimitSeconds,
           durationSeconds: duration,
           resolution: activeResolution,
           scenes: plans,
@@ -279,6 +325,7 @@ export function ProjectBatchQueues({
     const canRetry = queue?.status === "failed" && queue.failedSceneIds.length > 0;
     const hasActiveQueue = anyQueueActive;
     const disabled = busyKind !== null || hasActiveQueue;
+    const queueFallbackDrivers = fallbackDrivers(kind);
     return (
       <section className="rounded-xl border border-studio-border bg-studio-panel/50 p-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -291,7 +338,13 @@ export function ProjectBatchQueues({
                 模型
                 <select
                   value={selectedVideo?.driver_id || ""}
-                  onChange={(event) => setSelectedVideoDriver(event.target.value)}
+                  onChange={(event) => {
+                    setSelectedVideoDriver(event.target.value);
+                    setFallbackModelIds((current) => ({
+                      ...current,
+                      video: current.video.filter((modelId) => modelId !== event.target.value),
+                    }));
+                  }}
                   disabled={hasActiveQueue || busyKind !== null || availableVideoDrivers.length === 0}
                   className="max-w-40 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text"
                 >
@@ -331,6 +384,56 @@ export function ProjectBatchQueues({
               )}
             </>
           )}
+          {queueFallbackDrivers.length > 0 && (
+            <label className={kind === "frame" ? "ml-auto flex items-center gap-1 text-[10px] text-studio-muted" : "flex items-center gap-1 text-[10px] text-studio-muted"}>
+              备用模型
+              <select
+                multiple
+                value={fallbackModelIds[kind]}
+                onChange={(event) => setFallbackModelIds((current) => ({
+                  ...current,
+                  [kind]: Array.from(event.target.selectedOptions, (option) => option.value),
+                }))}
+                disabled={hasActiveQueue || busyKind !== null}
+                className="h-8 max-w-40 rounded border border-studio-border bg-studio-bg px-1 py-0.5 text-[10px] text-studio-text disabled:opacity-50"
+                title="按选择顺序作为失败后的候选模型"
+              >
+                {queueFallbackDrivers.map((driver) => (
+                  <option key={driver.driver_id} value={driver.driver_id}>{driver.display_name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+            退避
+            <input
+              type="number"
+              min="0"
+              max="60"
+              step="0.5"
+              value={backoffSeconds}
+              onChange={(event) => setBackoffSeconds(Math.max(0, Math.min(60, event.target.valueAsNumber || 0)))}
+              disabled={hasActiveQueue || busyKind !== null}
+              className="w-14 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text"
+              title="失败后切换/重试前等待秒数"
+            />
+            秒
+          </label>
+          <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+            间隔
+            <input
+              type="number"
+              min="0"
+              max="60"
+              step="0.1"
+              value={rateLimitSeconds}
+              onChange={(event) => setRateLimitSeconds(Math.max(0, Math.min(60, event.target.valueAsNumber || 0)))}
+              disabled={hasActiveQueue || busyKind !== null}
+              className="w-14 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-studio-text"
+              title="同一生成设备两次提交之间的最小间隔"
+            />
+            秒
+          </label>
           <button
             type="button"
             onClick={() => { void runQueue(kind); }}
@@ -363,12 +466,17 @@ export function ProjectBatchQueues({
             <div className="flex justify-between text-[10px] text-studio-muted">
               <span>{completed} 完成 · {failed} 失败 · 共 {totalShots} 个镜头</span>
               {queue.currentSceneId && (
-                <span>当前：{currentSceneName} {activeQueue?.activeShotId ? `· ${activeQueue.activeShotId}` : ""}</span>
+                <span>当前：{currentSceneName} {activeQueue?.activeShotId ? `· ${activeQueue.activeShotId}` : ""}{activeQueue?.activeModelId ? ` · ${activeQueue.activeModelId}` : ""}</span>
               )}
             </div>
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-studio-bg">
               <div className="h-full rounded-full bg-studio-accent transition-all" style={{ width: progress + "%" }} />
             </div>
+            {queue.failureSummary && queue.failureSummary.attempts > totalShots && (
+              <p className="mt-1 text-[10px] text-studio-muted">
+                已重试 {queue.failureSummary.retriedShots} 镜 · 备用模型接管 {queue.failureSummary.fallbackShots} 镜
+              </p>
+            )}
             <details className="mt-2">
               <summary className="cursor-pointer text-[10px] text-studio-muted">
                 场次进度（{queue.completedSceneIds.length} 完成 · {queue.failedSceneIds.length} 失败 · 共 {queue.scenes.length} 场）
