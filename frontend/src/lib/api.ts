@@ -636,6 +636,84 @@ export interface VideoReviewCommitResponse {
   };
 }
 
+export type VideoEditScope = "visual" | "story" | "environment" | "style" | "region";
+
+export interface VideoEditRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface VideoEditRequestInput {
+  source_take_id: string;
+  scope: VideoEditScope;
+  instruction: string;
+  start_seconds: number;
+  end_seconds: number;
+  model_id: string;
+  seed?: number;
+  region?: VideoEditRegion;
+  extra_params?: Record<string, any>;
+}
+
+export interface VideoEditRequestRecord {
+  id: string;
+  project_id: string;
+  shot_id: string;
+  source_take_id: string;
+  source_path: string;
+  scope: VideoEditScope;
+  instruction: string;
+  start_seconds: number;
+  end_seconds: number;
+  model_id: string;
+  seed?: number | null;
+  region?: VideoEditRegion | null;
+  extra_params?: Record<string, any>;
+  compiled_prompt: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  job_id?: string | null;
+  replacement_take_id?: string | null;
+  error?: string | null;
+  accepted_at?: string | null;
+  rejected_at?: string | null;
+  rolled_back_at?: string | null;
+  replace_timeline?: boolean;
+  timeline_clip_ids?: string[];
+  rollback_timeline_clip_ids?: string[];
+  source_take?: VideoReviewTakeSummary | null;
+  replacement_take?: VideoReviewTakeSummary | null;
+}
+
+export interface VideoEditListResponse {
+  project_id: string;
+  shot_id: string;
+  requests: VideoEditRequestRecord[];
+}
+
+export interface VideoEditDecisionResponse extends VideoEditRequestRecord {
+  timeline?: {
+    updated_clip_ids: string[];
+    preserved_clip_fields: Record<string, {
+      startTime: number | null;
+      trimInSeconds: number | null;
+      trimOutSeconds: number | null;
+      groupId?: string | null;
+    }>;
+  };
+  source_relation?: {
+    source_take_id: string;
+    replacement_take_id: string;
+    source_path: string;
+    replacement_path: string;
+    edit_range?: [number, number];
+  };
+  generation?: ShotVideoResponse;
+}
+
 export interface ShotResponse {
   id: string;
   project_id: string;
@@ -2639,6 +2717,72 @@ export async function commitVideoReviewRetake(
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({}));
     throw new Error(typeof body.detail === "string" ? body.detail : "Failed to commit retake");
+  }
+  return resp.json();
+}
+
+export async function createVideoEditRequest(
+  projectId: string,
+  shotId: string,
+  request: VideoEditRequestInput,
+): Promise<VideoEditDecisionResponse> {
+  const resp = await fetch(`${API_BASE}/video-edits/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/edit-requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to submit video edit");
+  }
+  return resp.json();
+}
+
+export async function listVideoEditRequests(projectId: string, shotId: string): Promise<VideoEditListResponse> {
+  const resp = await fetch(`${API_BASE}/video-edits/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/edit-requests`);
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to load video edits");
+  }
+  return resp.json();
+}
+
+export async function acceptVideoEditRequest(
+  projectId: string,
+  shotId: string,
+  requestId: string,
+  replaceTimeline = true,
+): Promise<VideoEditDecisionResponse> {
+  const resp = await fetch(`${API_BASE}/video-edits/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/edit-requests/${encodeURIComponent(requestId)}/accept`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ replace_timeline: replaceTimeline }),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to accept video edit");
+  }
+  return resp.json();
+}
+
+export async function rejectVideoEditRequest(projectId: string, shotId: string, requestId: string): Promise<VideoEditRequestRecord> {
+  const resp = await fetch(`${API_BASE}/video-edits/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/edit-requests/${encodeURIComponent(requestId)}/reject`, {
+    method: "POST",
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to reject video edit");
+  }
+  return resp.json();
+}
+
+export async function rollbackVideoEditRequest(projectId: string, shotId: string, requestId: string): Promise<VideoEditDecisionResponse> {
+  const resp = await fetch(`${API_BASE}/video-edits/${encodeURIComponent(projectId)}/${encodeURIComponent(shotId)}/edit-requests/${encodeURIComponent(requestId)}/rollback`, {
+    method: "POST",
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to roll back video edit");
   }
   return resp.json();
 }
