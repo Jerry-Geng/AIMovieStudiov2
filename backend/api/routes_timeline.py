@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from core.logic.job_ledger import upsert_job
 from api.routes_subtitles import normalize_subtitle_style
+from api.routes_delivery_presets import resolve_delivery_preset
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -433,6 +434,7 @@ def _build_ffmpeg_command(
     fps: int = 24,
     subtitle_file: str | None = None,
     subtitle_font_file: str | None = None,
+    output_settings: Optional[dict] = None,
 ) -> List[str]:
     """Export the timeline's placement, gaps, trim points and video speed."""
     cmd = ["ffmpeg", "-y"]
@@ -561,13 +563,31 @@ def _build_ffmpeg_command(
         cmd.extend(["-map", video_output_label])
     if audio_labels:
         cmd.extend(["-map", "[aout]"])
-    cmd.extend([
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-        "-c:a", "aac", "-b:a", "192k",
-        "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
-        output_path,
-    ])
+    settings = output_settings or {}
+    container = str(settings.get("container") or "mp4")
+    video_codec = str(settings.get("video_codec") or "libx264")
+    video_preset = str(settings.get("video_preset") or "medium")
+    crf = int(settings.get("crf", 18))
+    video_bitrate = settings.get("video_bitrate")
+    audio_codec = str(settings.get("audio_codec") or "aac")
+    audio_bitrate = str(settings.get("audio_bitrate") or "192k")
+    audio_sample_rate = int(settings.get("audio_sample_rate", 48000))
+    audio_channels = int(settings.get("audio_channels", 2))
+    pixel_format = str(settings.get("pixel_format") or "yuv420p")
+    if video_labels:
+        cmd.extend(["-c:v", video_codec])
+        if not video_codec.startswith("libvpx"):
+            cmd.extend(["-preset", video_preset])
+        if video_bitrate:
+            cmd.extend(["-b:v", str(video_bitrate)])
+        else:
+            cmd.extend(["-crf", str(crf)])
+        cmd.extend(["-pix_fmt", pixel_format])
+    if audio_labels:
+        cmd.extend(["-c:a", audio_codec, "-b:a", audio_bitrate, "-ar", str(audio_sample_rate), "-ac", str(audio_channels)])
+    if container in {"mp4", "mov"}:
+        cmd.extend(["-movflags", "+faststart"])
+    cmd.extend(["-f", container, output_path])
     return cmd
 
 
@@ -628,7 +648,10 @@ def _save_render_job(job: dict):
         job["job_id"],
         project_id=job["project_id"],
         status=job["status"],
-        request_snapshot=job.get("timeline"),
+        request_snapshot={
+            "timeline": job.get("timeline"),
+            "delivery_preset": job.get("delivery_preset"),
+        },
         state=job,
         result_snapshot=_public_render_job(job),
         error=job.get("error_message"),
@@ -674,6 +697,8 @@ async def _run_render_job(job: dict):
     job_id = job["job_id"]
     project_id = job["project_id"]
     preset = job.get("preset", "source")
+    timeline = job.get("timeline") or {}
+    delivery_preset = job.get("delivery_preset")
     output_dir = VAULT_DIR / project_id / "renders"
     output_path = output_dir / f"render_{job_id}.mp4"
     partial_path = None
@@ -682,6 +707,11 @@ async def _run_render_job(job: dict):
     _save_render_job(job)
 
     try:
+        delivery_preset = delivery_preset or resolve_delivery_preset(project_id, preset, timeline, VAULT_DIR)
+        if not delivery_preset:
+            raise ValueError(f"Unknown delivery preset: {preset}")
+        extension = {"mp4": "mp4", "mov": "mov", "webm": "webm"}.get(delivery_preset.get("container"), "mp4")
+        output_path = output_dir / f"render_{job_id}.{extension}"
         project_dir = output_dir.parent
         if project_dir.resolve().parent != VAULT_DIR.resolve() or not project_dir.is_dir():
             raise ValueError("Project no longer exists")
@@ -696,13 +726,9 @@ async def _run_render_job(job: dict):
                 for track in timeline.get("audioTracks", [])
                 for clip in track.get("clips", [])
             ]
-            fmt = timeline.get("format", {})
-            width, height = {
-                "720p": (1280, 720),
-                "1080p": (1920, 1080),
-                "4k": (3840, 2160),
-            }.get(preset, (fmt.get("width", 1920), fmt.get("height", 1080)))
-            fps = timeline.get("fps", 24)
+            width = int(delivery_preset.get("width") or (timeline.get("format") or {}).get("width", 1920))
+            height = int(delivery_preset.get("height") or (timeline.get("format") or {}).get("height", 1080))
+            fps = int(delivery_preset.get("fps") or timeline.get("fps", 24))
 
             output_dir.mkdir(exist_ok=True)
             for stale in output_dir.glob(f".{job_id}-*.partial"):
@@ -713,12 +739,15 @@ async def _run_render_job(job: dict):
                 partial_path = Path(f.name)
 
             subtitle_style = normalize_subtitle_style(timeline.get("subtitleStyle"))
-            subtitle_path = _subtitle_ass_file(
-                timeline.get("subtitleTracks"),
-                output_dir,
-                job_id,
-                subtitle_style,
-            )
+            if delivery_preset.get("subtitle_mode", "burn_in") == "none":
+                subtitle_path = None
+            else:
+                subtitle_path = _subtitle_ass_file(
+                    timeline.get("subtitleTracks"),
+                    output_dir,
+                    job_id,
+                    subtitle_style,
+                )
 
             cmd = await asyncio.to_thread(
                 _build_ffmpeg_command,
@@ -730,11 +759,11 @@ async def _run_render_job(job: dict):
                 fps,
                 str(subtitle_path) if subtitle_path else None,
                 str(subtitle_style.get("fontFile") or "") or None,
+                delivery_preset,
             )
             if not cmd:
                 raise ValueError("No valid video or audio clips found in timeline. Check that clip sourceUrl paths resolve to local files.")
             cmd[1:1] = ["-nostdin", "-loglevel", "error"]
-            cmd[-1:-1] = ["-f", "mp4"]
             await _encode_mp4(cmd)
             if not partial_path.stat().st_size:
                 raise RuntimeError("FFmpeg produced an empty file")
@@ -816,6 +845,10 @@ async def render_timeline(project_id: str, preset: str = "source", timeline: Opt
     if not any(track.get("clips") for track in video_tracks):
         raise HTTPException(status_code=400, detail="Timeline has no video clips to render")
 
+    delivery_preset = resolve_delivery_preset(project_id, preset, timeline, VAULT_DIR)
+    if not delivery_preset:
+        raise HTTPException(status_code=422, detail="Unknown delivery preset")
+
     now = _render_timestamp()
     job = {
         "job_id": f"render_{uuid.uuid4().hex[:12]}",
@@ -826,6 +859,7 @@ async def render_timeline(project_id: str, preset: str = "source", timeline: Opt
         "created_at": now,
         "updated_at": now,
         "preset": preset,
+        "delivery_preset": delivery_preset,
         "timeline": timeline,
     }
     _save_render_job(job)
@@ -863,7 +897,7 @@ async def list_renders(project_id: str):
 
     renders = []
     for p in sorted(render_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-        if p.is_file() and p.suffix == ".mp4":
+        if p.is_file() and p.suffix.lower() in {".mp4", ".mov", ".webm"}:
             renders.append({
                 "filename": p.name,
                 "video_url": f"/assets/{project_id}/renders/{p.name}",

@@ -5,6 +5,7 @@ import { useStudioStore } from "@/lib/store";
 import {
   getTimeline, saveTimeline, fetchScenes, fetchShots,
   startTimelineRender, getLatestTimelineRender, getTimelineRenderStatus,
+  getDeliveryPresets, createDeliveryPreset, deleteDeliveryPreset,
   uploadVideoAsset, getVideoAssetUrl,
   uploadAudioReference, getAudioUrl,
 } from "@/lib/api";
@@ -52,7 +53,7 @@ import {
   Captions,
 } from "lucide-react";
 import { DEFAULT_SUBTITLE_STYLE } from "@/lib/api";
-import type { TransitionType, TimelineClip, TimelineRenderJob } from "@/lib/api";
+import type { TransitionType, TimelineClip, TimelineRenderJob, DeliveryPreset } from "@/lib/api";
 import { WaveformDisplay, ThumbnailStrip } from "./ClipVisuals";
 import { DissolvePreview } from "./DissolvePreview";
 import { SubtitleTrackPanel } from "./SubtitleTrackPanel";
@@ -193,7 +194,11 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   const [loopPlayback, setLoopPlayback] = useState(false);
 
   // Export presets
-  const [exportPreset, setExportPreset] = useState<"source" | "720p" | "1080p" | "4k">("source");
+  const [exportPreset, setExportPreset] = useState("source");
+  const [deliveryPresets, setDeliveryPresets] = useState<DeliveryPreset[]>([]);
+  const [showPresetManager, setShowPresetManager] = useState(false);
+  const [newPresetName, setNewPresetName] = useState("");
+  const [presetMessage, setPresetMessage] = useState<string | null>(null);
 
   // Clip properties panel
   const [showPropertiesPanel, setShowPropertiesPanel] = useState(false);
@@ -268,6 +273,53 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
   useEffect(() => {
     setTimelineProjectId(projectId);
   }, [projectId, setTimelineProjectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPresetMessage(null);
+    getDeliveryPresets(projectId).then((response) => {
+      if (!cancelled) setDeliveryPresets(response.presets || []);
+    }).catch((error) => {
+      if (!cancelled) setPresetMessage(error instanceof Error ? error.message : "加载交付预设失败");
+    });
+    return () => { cancelled = true; };
+  }, [projectId]);
+
+  const selectedDeliveryPreset = useMemo(
+    () => deliveryPresets.find((preset) => preset.id === exportPreset) || null,
+    [deliveryPresets, exportPreset],
+  );
+
+  const handleSaveDeliveryPreset = useCallback(async () => {
+    const name = newPresetName.trim();
+    if (!name || !selectedDeliveryPreset) {
+      setPresetMessage("先选择一个交付预设并填写新名称");
+      return;
+    }
+    try {
+      const { id: _id, ...preset } = selectedDeliveryPreset;
+      const created = await createDeliveryPreset(projectId, { ...preset, name, category: "custom" });
+      setDeliveryPresets((current) => [...current, created]);
+      setExportPreset(created.id);
+      setNewPresetName("");
+      setPresetMessage(`已保存预设：${created.name}`);
+    } catch (error) {
+      setPresetMessage(error instanceof Error ? error.message : "保存交付预设失败");
+    }
+  }, [newPresetName, projectId, selectedDeliveryPreset]);
+
+  const handleDeleteDeliveryPreset = useCallback(async () => {
+    if (!selectedDeliveryPreset || selectedDeliveryPreset.category !== "custom") return;
+    if (!window.confirm(`删除交付预设“${selectedDeliveryPreset.name}”？`)) return;
+    try {
+      await deleteDeliveryPreset(projectId, selectedDeliveryPreset.id);
+      setDeliveryPresets((current) => current.filter((preset) => preset.id !== selectedDeliveryPreset.id));
+      setExportPreset("source");
+      setPresetMessage("交付预设已删除");
+    } catch (error) {
+      setPresetMessage(error instanceof Error ? error.message : "删除交付预设失败");
+    }
+  }, [projectId, selectedDeliveryPreset]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2591,14 +2643,37 @@ export function TimelineEditor({ projectId = "default" }: TimelineEditorProps) {
                 <select
                   className="h-7 px-2 rounded-md bg-studio-bg border border-studio-border text-xs text-studio-muted hover:border-studio-accent/50 hover:text-studio-text transition-colors cursor-pointer"
                   value={exportPreset}
-                  onChange={(e) => setExportPreset(e.target.value as typeof exportPreset)}
-                  title="Export quality preset"
+                  onChange={(e) => setExportPreset(e.target.value)}
+                  title="成片交付预设"
                 >
-                  <option value="source">Source</option>
-                  <option value="720p">720p</option>
-                  <option value="1080p">1080p</option>
-                  <option value="4k">4K</option>
+                  {deliveryPresets.length > 0 ? deliveryPresets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>{preset.name}</option>
+                  )) : <>
+                    <option value="source">Source</option>
+                    <option value="720p">720p</option>
+                    <option value="1080p">1080p</option>
+                    <option value="4k">4K</option>
+                  </>}
                 </select>
+                <button
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-studio-border bg-studio-bg px-2 text-[10px] text-studio-muted hover:border-studio-accent/50 hover:text-studio-text transition-colors"
+                  onClick={() => setShowPresetManager((value) => !value)}
+                  title="保存或删除交付预设"
+                >
+                  <Settings className="h-3 w-3" /> 预设
+                </button>
+                {showPresetManager && (
+                  <div className="absolute z-30 mt-36 flex w-64 flex-col gap-1 rounded-lg border border-studio-border bg-studio-panel p-2 shadow-xl">
+                    <p className="text-[10px] font-medium text-studio-text">保存当前预设副本</p>
+                    <p className="text-[9px] text-studio-muted">会把当前选择的分辨率、帧率、音频、字幕和封装参数保存为项目预设。</p>
+                    <div className="flex gap-1">
+                      <input value={newPresetName} onChange={(event) => setNewPresetName(event.target.value)} placeholder="预设名称" className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[10px] text-studio-text" />
+                      <button onClick={() => void handleSaveDeliveryPreset()} className="rounded bg-studio-accent px-2 py-1 text-[10px] text-white">保存</button>
+                    </div>
+                    {selectedDeliveryPreset?.category === "custom" && <button onClick={() => void handleDeleteDeliveryPreset()} className="self-start text-[9px] text-studio-danger hover:underline">删除当前自定义预设</button>}
+                    {presetMessage && <p className="text-[9px] text-studio-muted">{presetMessage}</p>}
+                  </div>
+                )}
 
                 {/* Render to MP4 button */}
                 <button

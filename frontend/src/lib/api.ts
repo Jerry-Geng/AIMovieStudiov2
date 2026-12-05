@@ -3472,6 +3472,35 @@ export interface TimelineRenderJob {
   file_size?: number;
   created_at: string;
   updated_at: string;
+  preset?: string;
+  delivery_preset?: DeliveryPreset;
+}
+
+export interface DeliveryPreset {
+  id: string;
+  name: string;
+  category: string;
+  width: number | null;
+  height: number | null;
+  aspect_ratio: string;
+  fps_mode: "source" | "fixed";
+  fps: number;
+  video_codec: string;
+  video_preset: string;
+  crf: number;
+  video_bitrate?: string | null;
+  audio_codec: string;
+  audio_bitrate: string;
+  audio_sample_rate: number;
+  audio_channels: number;
+  pixel_format: string;
+  container: "mp4" | "mov" | "webm";
+  subtitle_mode: "burn_in" | "none";
+  notes?: string;
+}
+
+export interface DeliveryPresetInput extends Omit<DeliveryPreset, "id"> {
+  preset_id?: string;
 }
 
 export interface TimelineRenderItem {
@@ -3516,6 +3545,47 @@ export async function getLatestTimelineRender(projectId: string): Promise<Timeli
 export async function listTimelineRenders(projectId: string): Promise<{ project_id: string; renders: TimelineRenderItem[] }> {
   const resp = await fetch(`${API_BASE}/timeline/${projectId}/renders`);
   if (!resp.ok) throw new Error("Failed to list renders");
+  return resp.json();
+}
+
+export async function getDeliveryPresets(projectId: string): Promise<{ project_id: string; presets: DeliveryPreset[] }> {
+  const resp = await fetch(`${API_BASE}/delivery-presets/${encodeURIComponent(projectId)}`);
+  if (!resp.ok) throw new Error("Failed to load delivery presets");
+  return resp.json();
+}
+
+export async function createDeliveryPreset(projectId: string, preset: DeliveryPresetInput): Promise<DeliveryPreset> {
+  const resp = await fetch(`${API_BASE}/delivery-presets/${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(preset),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to create delivery preset");
+  }
+  return resp.json();
+}
+
+export async function updateDeliveryPreset(projectId: string, presetId: string, preset: DeliveryPresetInput): Promise<DeliveryPreset> {
+  const resp = await fetch(`${API_BASE}/delivery-presets/${encodeURIComponent(projectId)}/${encodeURIComponent(presetId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(preset),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to update delivery preset");
+  }
+  return resp.json();
+}
+
+export async function deleteDeliveryPreset(projectId: string, presetId: string): Promise<{ status: string; preset_id: string }> {
+  const resp = await fetch(`${API_BASE}/delivery-presets/${encodeURIComponent(projectId)}/${encodeURIComponent(presetId)}`, { method: "DELETE" });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to delete delivery preset");
+  }
   return resp.json();
 }
 
