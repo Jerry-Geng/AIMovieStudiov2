@@ -85,7 +85,7 @@
 - [x] LTV-23 资产提取和自动关联。识别角色、地点、道具、服装和风格，并输出唯一匹配、候选匹配或新建草稿卡；面板展示匹配理由、候选、冲突和待确认项，且只读会话与资产索引。已完成，代码提交 `316403d`，验证为后端完整回归 51 项和前端生产构建。
 - [x] LTV-24 镜头提示词编译器。根据剧本、资产卡、场景配方和模型能力生成可编辑的正向提示词、负向提示词及有序参考图，并保存与驱动输入一致的 `driver_request` 快照。已完成，代码提交 `f050061`，验证为后端完整回归 52 项和前端生产构建。
 - [x] LTV-25 Agent 结构化变更审批。把 Agent 建议表示成可比较的 patch，支持逐项接受、拒绝、撤销和批量应用；场景、镜头、资产使用列表快照，时间线使用对象字段快照，应用与撤销都做 before 冲突检查并要求显式确认。已完成，代码提交 `cb5e689`，验证为远程后端完整回归 54 项、`git diff --check` 和前端生产构建。
-- [ ] LTV-26 AI 导演 Skill 接口。提供本地 HTTP 或 CLI 接口，让外部 Agent 能读取项目摘要、创建计划、提交节点和查询任务。验收要求是接口权限、参数 schema、错误响应和幂等行为有测试。
+- [x] LTV-26 AI 导演 Skill 接口。提供受 `DIRECTOR_SKILL_TOKEN` 保护的本地 HTTP 接口，让外部 Agent 读取项目摘要、创建导演会话和创意计划、提交生产节点并查询脱敏任务状态；所有写操作要求 `Idempotency-Key`，同 key 同请求重放安全，不同请求复用 key 返回 409。已完成，代码提交 `e614261`，验证为定向测试 3 项、远程后端完整回归 57 项、生产 `app` 路由注册检查、`git diff --check` 和前端生产构建。
 
 ### 第四阶段　故事板与批量创作
 
@@ -159,6 +159,16 @@ LTV-XX [x] 功能名称，commit abcdef0，验证 测试命令
 ```
 
 当前优先顺序是 LTV-26、LTV-30、LTV-31、LTV-32、LTV-33、LTV-34、LTV-35。这些项目继续把外部 Agent 接口、故事板、分镜组、批量参数和提交前连续性检查连接成一条可审核、可恢复的生产主线。
+
+### 外部 Agent Skill 接口
+
+生产环境通过环境变量配置接口 token，不把 token 写入项目文件、README 或任务账本：
+
+```bash
+export DIRECTOR_SKILL_TOKEN='由部署环境注入的随机长 token'
+```
+
+请求使用 `Authorization: Bearer $DIRECTOR_SKILL_TOKEN`。只读接口为 `GET /api/director-skill/{project_id}/summary` 和 `GET /api/director-skill/{project_id}/jobs?status=&limit=`；写接口为 `POST /api/director-skill/{project_id}/sessions`、`POST /api/director-skill/{project_id}/sessions/{session_id}/creative-plans` 和 `POST /api/director-skill/{project_id}/nodes/{node_id}/run`。所有写请求都必须携带唯一的 `Idempotency-Key`，任务查询只返回状态、进度、结果摘要和错误，不返回原始请求快照。
 
 ## 在 fork 分支开发
 
