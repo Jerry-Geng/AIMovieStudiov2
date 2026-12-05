@@ -285,6 +285,76 @@ class DirectorSessionTest(unittest.TestCase):
         self.assertTrue(all(item["decision"] == "pending" for item in asset_plan["items"]))
         self.assertEqual(assets_path.read_text(encoding="utf-8"), original_assets)
 
+    def test_prompt_plan_compiles_editable_driver_request_and_reference_order(self):
+        assets = [
+            {"id": "location-station", "type": "location", "name": "车站大厅", "primary_image": "/assets/demo/station.png"},
+            {"id": "character-ada", "type": "character", "name": "Ada", "primary_image": "/assets/demo/ada.png"},
+        ]
+        assets_path = self.project_dir / "assets.json"
+        assets_path.write_text(json.dumps(assets, ensure_ascii=False, indent=2), encoding="utf-8")
+        original_assets = assets_path.read_text(encoding="utf-8")
+
+        session_id = self.client.post("/director/demo/sessions", json={}).json()["id"]
+        creative = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans",
+            json={"idea": "Ada 在车站寻找一台会说话的收音机"},
+        ).json()
+        creative_plan = creative["creative_plans"][0]
+        session_file = self.project_dir / "director_sessions.json"
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        blocks = next(item for item in session_data[0]["creative_plans"] if item["id"] == creative_plan["id"])["blocks"]
+        screenplay_block = next(block for block in blocks if block["kind"] == "screenplay")
+        screenplay_block["content"] = {
+            "scenes": [{
+                "scene_number": 1,
+                "name": "车站夜班",
+                "location": "车站大厅",
+                "description": "深夜的车站只剩下自动售票机的灯光。",
+                "shots": [{
+                    "name": "Ada 寻找收音机",
+                    "shot_type": "close_up",
+                    "description": "Ada 的手拨动收音机旋钮。",
+                    "character_asset_ids": ["character-ada"],
+                }],
+            }],
+        }
+        session_file.write_text(json.dumps(session_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        screenplay = self.client.post(
+            f"/director/demo/sessions/{session_id}/creative-plans/{creative_plan['id']}/screenplay-plans",
+        )
+        screenplay_plan = screenplay.json()["screenplay_plans"][0]
+        prompt = self.client.post(
+            f"/director/demo/sessions/{session_id}/screenplay-plans/{screenplay_plan['id']}/prompt-plans",
+            json={"model_id": "qwen_image", "model_capabilities": {"width": 1024, "supports_negative": True}, "negative_prompt": "manual negative"},
+        )
+        self.assertEqual(prompt.status_code, 201, prompt.text)
+        prompt_plan = prompt.json()["prompt_plans"][0]
+        self.assertEqual(prompt_plan["model_id"], "qwen_image")
+        self.assertEqual(len(prompt_plan["entries"]), 1)
+        entry = prompt_plan["entries"][0]
+        self.assertIn("Ada 的手拨动收音机旋钮", entry["positive_prompt"])
+        self.assertEqual(entry["negative_prompt"], "manual negative")
+        self.assertEqual([item["asset_id"] for item in entry["reference_order"]], ["location-station", "character-ada"])
+        self.assertEqual(entry["driver_request"]["prompt"], entry["positive_prompt"])
+        self.assertEqual(entry["driver_request"]["reference_image_paths"], ["/assets/demo/station.png", "/assets/demo/ada.png"])
+
+        entry["positive_prompt"] = "手工修改后的镜头提示词"
+        entry["negative_prompt"] = "手工负向词"
+        entry["reference_order"] = list(reversed(entry["reference_order"]))
+        updated = self.client.put(
+            f"/director/demo/sessions/{session_id}/prompt-plans/{prompt_plan['id']}",
+            json={"entries": [entry]},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        updated_entry = updated.json()["prompt_plans"][0]["entries"][0]
+        self.assertEqual(updated_entry["driver_request"]["prompt"], "手工修改后的镜头提示词")
+        self.assertEqual(updated_entry["driver_request"]["negative_prompt"], "手工负向词")
+        self.assertEqual(updated_entry["driver_request"]["reference_asset_ids"], ["character-ada", "location-station"])
+        self.assertFalse((self.project_dir / "scenes.json").exists())
+        self.assertFalse((self.project_dir / "shots.json").exists())
+        self.assertEqual(assets_path.read_text(encoding="utf-8"), original_assets)
+
 
 if __name__ == "__main__":
     unittest.main()

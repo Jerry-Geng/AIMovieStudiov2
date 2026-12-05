@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Bot, Check, Loader2, Plus, RotateCcw, Send, ThumbsDown, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronUp, Loader2, Plus, RotateCcw, Send, ThumbsDown, X } from "lucide-react";
 import {
   applyScreenplayPlan,
   createAssetPlan,
   createCreativePlan,
   createDirectorSession,
+  createPromptPlan,
   createScreenplayPlan,
   decideCreativeBlock,
   decideDirectorCard,
@@ -14,12 +15,14 @@ import {
   rewriteCreativeBlock,
   rollbackCreativeBlock,
   sendDirectorMessage,
+  updatePromptPlan,
   updateScreenplayPlan,
   updateDirectorSession,
   type CreativeBlock,
   type DirectorContext,
   type DirectorScope,
   type DirectorSession,
+  type PromptPlanEntry,
   type ScreenplayPlan,
   type ScreenplayScenePlan,
 } from "@/lib/api";
@@ -59,6 +62,9 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
   const [creativeBusy, setCreativeBusy] = useState(false);
   const [rewriteDrafts, setRewriteDrafts] = useState<Record<string, string>>({});
   const [screenplayDraft, setScreenplayDraft] = useState<ScreenplayScenePlan[] | null>(null);
+  const [promptModelId, setPromptModelId] = useState("qwen_image");
+  const [promptNegative, setPromptNegative] = useState("low quality, blurry, deformed, extra limbs, inconsistent identity, watermark, text");
+  const [promptDraft, setPromptDraft] = useState<PromptPlanEntry[] | null>(null);
   const [error, setError] = useState("");
 
   const activeSession = useMemo(
@@ -77,6 +83,10 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
     () => activeSession?.asset_plans?.slice().reverse().find((plan) => plan.screenplay_plan_id === activeScreenplayPlan?.id) || null,
     [activeScreenplayPlan?.id, activeSession],
   );
+  const activePromptPlan = useMemo(
+    () => activeSession?.prompt_plans?.slice().reverse().find((plan) => plan.screenplay_plan_id === activeScreenplayPlan?.id) || null,
+    [activeScreenplayPlan?.id, activeSession],
+  );
 
   useEffect(() => {
     if (!activeScreenplayPlan) {
@@ -88,6 +98,20 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
       shots: scene.shots.map((shot) => ({ ...shot })),
     })));
   }, [activeScreenplayPlan?.id, activeScreenplayPlan?.updated_at]);
+
+  useEffect(() => {
+    if (!activePromptPlan) {
+      setPromptDraft(null);
+      return;
+    }
+    setPromptModelId(activePromptPlan.model_id);
+    setPromptDraft(activePromptPlan.entries.map((entry) => ({
+      ...entry,
+      reference_order: entry.reference_order.map((reference) => ({ ...reference })),
+      model_capabilities: { ...entry.model_capabilities },
+      driver_request: { ...entry.driver_request },
+    })));
+  }, [activePromptPlan?.id, activePromptPlan?.updated_at]);
 
   const replaceSession = (next: DirectorSession) => {
     setSessions((current) => {
@@ -259,6 +283,53 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
       replaceSession(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "提取资产匹配计划失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const compilePrompts = async () => {
+    if (!activeSession || !activeScreenplayPlan || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await createPromptPlan(projectId, activeSession.id, activeScreenplayPlan.id, {
+        model_id: promptModelId.trim() || "qwen_image",
+        model_capabilities: { supports_negative: true, supports_ordered_references: true },
+        negative_prompt: promptNegative,
+      });
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "编译镜头提示词失败");
+    } finally {
+      setCreativeBusy(false);
+    }
+  };
+
+  const updatePromptEntry = (entryId: string, field: "positive_prompt" | "negative_prompt", value: string) => {
+    setPromptDraft((current) => current?.map((entry) => entry.id === entryId ? { ...entry, [field]: value } : entry) || null);
+  };
+
+  const movePromptReference = (entryId: string, index: number, delta: number) => {
+    setPromptDraft((current) => current?.map((entry) => {
+      if (entry.id !== entryId) return entry;
+      const target = index + delta;
+      if (target < 0 || target >= entry.reference_order.length) return entry;
+      const references = entry.reference_order.map((reference) => ({ ...reference }));
+      [references[index], references[target]] = [references[target], references[index]];
+      return { ...entry, reference_order: references.map((reference, order) => ({ ...reference, order })) };
+    }) || null);
+  };
+
+  const savePromptDraft = async () => {
+    if (!activeSession || !activePromptPlan || !promptDraft || creativeBusy) return;
+    try {
+      setCreativeBusy(true);
+      setError("");
+      const updated = await updatePromptPlan(projectId, activeSession.id, activePromptPlan.id, promptDraft);
+      replaceSession(updated);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "保存镜头提示词失败");
     } finally {
       setCreativeBusy(false);
     }
@@ -480,6 +551,8 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                       <span className="text-[9px] text-studio-muted">{activeScreenplayPlan.status === "draft" ? "草稿" : "已写入分镜"}</span>
                       <button type="button" disabled={creativeBusy} onClick={() => void createAssetMatchingPlan()}
                         className="ml-auto rounded bg-amber-500/15 px-1.5 py-1 text-[9px] text-amber-200 hover:bg-amber-500/25 disabled:opacity-40">{activeAssetPlan ? "重新提取资产" : "提取资产匹配"}</button>
+                      <button type="button" disabled={creativeBusy} onClick={() => void compilePrompts()}
+                        className="rounded bg-cyan-500/15 px-1.5 py-1 text-[9px] text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40">{activePromptPlan ? "重新编译提示词" : "编译提示词"}</button>
                     </div>
                     <p className="mt-1 text-[9px] leading-4 text-studio-muted">先编辑并保存；只有显式审批后才会创建项目场景和镜头。</p>
                   </div>
@@ -540,6 +613,49 @@ export function AIDirectorPanel({ projectId, onClose, onProjectChanged }: Props)
                           {item.match_type === "new" && <pre className="mt-1 max-h-20 overflow-auto rounded bg-studio-panel/80 p-1 font-mono text-[8px] leading-3 text-studio-muted">{JSON.stringify(item.proposed_asset, null, 2)}</pre>}
                         </article>
                       )) : <p className="text-[9px] text-studio-muted">没有从当前草稿提取到可匹配实体。</p>}
+                    </div>
+                  )}
+                  {activePromptPlan && promptDraft && (
+                    <div className="space-y-2 border-t border-cyan-400/20 pt-2">
+                      <div className="flex items-center gap-1">
+                        <h4 className="text-[10px] font-semibold text-cyan-100">镜头提示词编译器</h4>
+                        <span className="text-[9px] text-studio-muted">{promptDraft.length} 个镜头 · 保存后同步 driver_request</span>
+                      </div>
+                      <div className="flex gap-1">
+                        <input value={promptModelId} onChange={(event) => setPromptModelId(event.target.value)}
+                          className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-cyan-400" placeholder="模型 ID" />
+                        <input value={promptNegative} onChange={(event) => setPromptNegative(event.target.value)}
+                          className="min-w-0 flex-[2] rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-cyan-400" placeholder="重新编译时的默认负向提示词" />
+                      </div>
+                      {promptDraft.map((entry) => (
+                        <article key={entry.id} className="space-y-1.5 rounded border border-studio-border bg-studio-bg/60 p-1.5">
+                          <div className="flex items-center gap-1">
+                            <span className="min-w-0 flex-1 truncate text-[9px] text-studio-text">场景 {entry.scene_number} · {entry.shot_name}</span>
+                            <span className="text-[8px] text-studio-muted">{entry.model_id}</span>
+                          </div>
+                          <textarea value={entry.positive_prompt} onChange={(event) => updatePromptEntry(entry.id, "positive_prompt", event.target.value)} rows={4}
+                            className="w-full resize-y rounded border border-studio-border bg-studio-panel/70 px-1.5 py-1 text-[9px] leading-3.5 text-studio-text outline-none focus:border-cyan-400" placeholder="正向提示词" />
+                          <textarea value={entry.negative_prompt} onChange={(event) => updatePromptEntry(entry.id, "negative_prompt", event.target.value)} rows={2}
+                            className="w-full resize-y rounded border border-studio-border bg-studio-panel/70 px-1.5 py-1 text-[9px] leading-3.5 text-studio-text outline-none focus:border-cyan-400" placeholder="负向提示词" />
+                          <div>
+                            <p className="mb-1 text-[8px] text-studio-muted">参考图顺序（上移/下移可调整最终发送顺序）</p>
+                            {entry.reference_order.length ? entry.reference_order.map((reference, index) => (
+                              <div key={`${entry.id}-${reference.asset_id}`} className="mb-0.5 flex items-center gap-1 rounded bg-studio-panel/70 px-1 py-0.5">
+                                <span className="w-3 text-center text-[8px] text-studio-muted">{index + 1}</span>
+                                <span className="min-w-0 flex-1 truncate text-[8px] text-studio-text">{reference.asset_name} · {reference.role}</span>
+                                <button type="button" disabled={creativeBusy || index === 0} onClick={() => movePromptReference(entry.id, index, -1)} className="rounded p-0.5 text-studio-muted hover:bg-white/10 hover:text-cyan-100 disabled:opacity-30" title="上移"><ChevronUp className="h-2.5 w-2.5" /></button>
+                                <button type="button" disabled={creativeBusy || index === entry.reference_order.length - 1} onClick={() => movePromptReference(entry.id, index, 1)} className="rounded p-0.5 text-studio-muted hover:bg-white/10 hover:text-cyan-100 disabled:opacity-30" title="下移"><ChevronDown className="h-2.5 w-2.5" /></button>
+                              </div>
+                            )) : <p className="text-[8px] text-studio-muted">当前没有可用参考图。</p>}
+                          </div>
+                          <details className="rounded bg-studio-panel/60 px-1.5 py-1">
+                            <summary className="cursor-pointer text-[8px] text-cyan-200">查看最终 driver_request</summary>
+                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[8px] leading-3 text-studio-muted">{JSON.stringify(entry.driver_request, null, 2)}</pre>
+                          </details>
+                        </article>
+                      ))}
+                      <button type="button" disabled={creativeBusy} onClick={() => void savePromptDraft()}
+                        className="w-full rounded bg-cyan-500/20 px-2 py-1.5 text-[9px] text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40">保存镜头提示词和参考顺序</button>
                     </div>
                   )}
                 </section>

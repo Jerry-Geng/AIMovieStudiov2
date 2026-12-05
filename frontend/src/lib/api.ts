@@ -2330,6 +2330,40 @@ export interface AssetPlan {
   updated_at: string;
 }
 
+export interface PromptReference {
+  asset_id: string;
+  asset_type: string;
+  asset_name: string;
+  role: string;
+  image_path: string | null;
+  reason: string;
+  order: number;
+}
+
+export interface PromptPlanEntry {
+  id: string;
+  scene_plan_id: string;
+  shot_plan_id: string;
+  scene_number: number;
+  shot_name: string;
+  positive_prompt: string;
+  negative_prompt: string;
+  reference_order: PromptReference[];
+  model_id: string;
+  model_capabilities: Record<string, unknown>;
+  driver_request: Record<string, unknown>;
+}
+
+export interface PromptPlan {
+  id: string;
+  screenplay_plan_id: string;
+  model_id: string;
+  model_capabilities: Record<string, unknown>;
+  entries: PromptPlanEntry[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DirectorSession {
   id: string;
   project_id: string;
@@ -2340,6 +2374,7 @@ export interface DirectorSession {
   creative_plans: CreativePlan[];
   screenplay_plans: ScreenplayPlan[];
   asset_plans: AssetPlan[];
+  prompt_plans: PromptPlan[];
   created_at: string;
   updated_at: string;
 }
@@ -2521,6 +2556,42 @@ export async function createAssetPlan(
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(error.detail || `Failed to create asset plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function createPromptPlan(
+  projectId: string,
+  sessionId: string,
+  screenplayPlanId: string,
+  input: { model_id?: string; model_capabilities?: Record<string, unknown>; negative_prompt?: string } = {},
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/screenplay-plans/${encodeURIComponent(screenplayPlanId)}/prompt-plans`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to create prompt plan: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function updatePromptPlan(
+  projectId: string,
+  sessionId: string,
+  promptPlanId: string,
+  entries: PromptPlanEntry[],
+): Promise<DirectorSession> {
+  const response = await fetch(directorUrl(projectId, `/${encodeURIComponent(sessionId)}/prompt-plans/${encodeURIComponent(promptPlanId)}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to update prompt plan: ${response.status}`);
   }
   return response.json();
 }

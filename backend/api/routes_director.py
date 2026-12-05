@@ -78,6 +78,7 @@ class DirectorSession(BaseModel):
     creative_plans: List["CreativePlan"] = Field(default_factory=list, max_length=50)
     screenplay_plans: List["ScreenplayPlan"] = Field(default_factory=list, max_length=50)
     asset_plans: List["AssetPlan"] = Field(default_factory=list, max_length=50)
+    prompt_plans: List["PromptPlan"] = Field(default_factory=list, max_length=50)
     created_at: str = ""
     updated_at: str = ""
 
@@ -236,6 +237,53 @@ class AssetPlan(BaseModel):
     updated_at: str = ""
 
 
+class PromptReference(BaseModel):
+    asset_id: str = Field(min_length=1, max_length=128)
+    asset_type: str = Field(min_length=1, max_length=64)
+    asset_name: str = Field(min_length=1, max_length=256)
+    role: str = Field(min_length=1, max_length=128)
+    image_path: str | None = None
+    reason: str = Field(default="", max_length=2_000)
+    order: int = Field(ge=0)
+
+
+class PromptPlanEntry(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    scene_plan_id: str = Field(min_length=1, max_length=128)
+    shot_plan_id: str = Field(min_length=1, max_length=128)
+    scene_number: int = Field(ge=1)
+    shot_name: str = Field(min_length=1, max_length=256)
+    positive_prompt: str = Field(default="", max_length=20_000)
+    negative_prompt: str = Field(default="", max_length=20_000)
+    reference_order: List[PromptReference] = Field(default_factory=list, max_length=128)
+    model_id: str = Field(min_length=1, max_length=256)
+    model_capabilities: Dict[str, Any] = Field(default_factory=dict)
+    driver_request: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PromptPlan(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    screenplay_plan_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=256)
+    model_capabilities: Dict[str, Any] = Field(default_factory=dict)
+    entries: List[PromptPlanEntry] = Field(default_factory=list, max_length=10_000)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class PromptPlanRequest(BaseModel):
+    model_id: str = Field(default="qwen_image", min_length=1, max_length=256)
+    model_capabilities: Dict[str, Any] = Field(default_factory=dict)
+    negative_prompt: str = Field(
+        default="low quality, blurry, deformed, extra limbs, inconsistent identity, watermark, text",
+        max_length=20_000,
+    )
+
+
+class PromptPlanUpdateRequest(BaseModel):
+    entries: List[PromptPlanEntry] = Field(max_length=10_000)
+
+
 class ScreenplayPlanUpdateRequest(BaseModel):
     scenes: List[ScreenplayScenePlan] = Field(max_length=100)
 
@@ -342,6 +390,13 @@ def _find_asset_plan(session: DirectorSession, plan_id: str) -> AssetPlan:
     plan = next((item for item in session.asset_plans if item.id == plan_id), None)
     if plan is None:
         raise HTTPException(status_code=404, detail="Asset plan not found")
+    return plan
+
+
+def _find_prompt_plan(session: DirectorSession, plan_id: str) -> PromptPlan:
+    plan = next((item for item in session.prompt_plans if item.id == plan_id), None)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Prompt plan not found")
     return plan
 
 
@@ -752,6 +807,119 @@ def _build_asset_plan(
     )
 
 
+def _prompt_reference_from_asset(
+    asset: dict[str, Any], role: str, reason: str, order: int,
+) -> PromptReference:
+    return PromptReference(
+        asset_id=_text(asset.get("id")),
+        asset_type=_text(asset.get("type")) or "unknown",
+        asset_name=_text(asset.get("name")) or _text(asset.get("id")),
+        role=role,
+        image_path=asset.get("primary_image"),
+        reason=reason,
+        order=order,
+    )
+
+
+def _prompt_driver_request(entry: PromptPlanEntry) -> dict[str, Any]:
+    return {
+        "model_id": entry.model_id,
+        "prompt": entry.positive_prompt,
+        "negative_prompt": entry.negative_prompt,
+        "reference_image_paths": [
+            reference.image_path for reference in entry.reference_order if reference.image_path
+        ],
+        "reference_asset_ids": [reference.asset_id for reference in entry.reference_order],
+        "reference_order": [reference.model_dump(mode="json") for reference in entry.reference_order],
+        "extra_params": deepcopy(entry.model_capabilities),
+    }
+
+
+def _build_prompt_plan(
+    screenplay_plan: ScreenplayPlan,
+    asset_plan: AssetPlan | None,
+    assets: list[dict[str, Any]],
+    request: PromptPlanRequest,
+) -> PromptPlan:
+    assets_by_id = {asset.get("id"): asset for asset in assets if asset.get("id")}
+    exact_assets_by_type_name: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for asset in assets:
+        key = (_text(asset.get("type")), _asset_name_key(asset.get("name")))
+        if key[0] and key[1]:
+            exact_assets_by_type_name.setdefault(key, []).append(asset)
+    entries: list[PromptPlanEntry] = []
+
+    for scene in screenplay_plan.scenes:
+        for shot in scene.shots:
+            references: list[PromptReference] = []
+            reference_ids: set[str] = set()
+
+            def add_asset(asset: dict[str, Any] | None, role: str, reason: str) -> None:
+                if not asset or not asset.get("id") or asset["id"] in reference_ids:
+                    return
+                reference_ids.add(asset["id"])
+                references.append(_prompt_reference_from_asset(asset, role, reason, len(references)))
+
+            if scene.screenplay_location and not _is_placeholder(scene.screenplay_location):
+                location_matches = exact_assets_by_type_name.get(("location", _asset_name_key(scene.screenplay_location)), [])
+                if len(location_matches) == 1:
+                    add_asset(location_matches[0], "scene_location", "场景地点名称唯一匹配")
+            for asset_id in shot.character_asset_ids:
+                add_asset(assets_by_id.get(asset_id), "character", "镜头计划显式引用的角色")
+            for asset_id in shot.prop_asset_ids:
+                add_asset(assets_by_id.get(asset_id), "prop", "镜头计划显式引用的道具")
+
+            if asset_plan:
+                shot_ref = f"screenplay:{screenplay_plan.id}:scene:{scene.id}:shot:{shot.id}"
+                scene_ref = f"screenplay:{screenplay_plan.id}:scene:{scene.id}"
+                for item in asset_plan.items:
+                    if item.match_type != "exact" or not item.candidates:
+                        continue
+                    if not any(reference == shot_ref or reference == scene_ref for reference in item.source_refs):
+                        continue
+                    candidate = assets_by_id.get(item.candidates[0].asset_id)
+                    role = "scene_location" if item.kind == "location" else item.kind
+                    add_asset(candidate, role, item.reasons[0] if item.reasons else "资产匹配计划中的唯一匹配")
+
+            reference_names = ", ".join(reference.asset_name for reference in references)
+            shot_type = shot.shot_type.replace("_", " ")
+            positive_parts = [f"{shot_type} cinematic shot", f"Scene: {scene.name}."]
+            for value in (scene.description, shot.description, shot.action):
+                if value and value not in positive_parts:
+                    positive_parts.append(value)
+            if shot.dialogue:
+                positive_parts.append(f"Dialogue context: {shot.dialogue}")
+            if shot.visual_direction:
+                positive_parts.append(f"Visual direction: {shot.visual_direction}")
+            if reference_names:
+                positive_parts.append(f"Preserve the identity and visual traits of: {reference_names}.")
+            positive_prompt = " ".join(part.strip() for part in positive_parts if part.strip())
+            entry = PromptPlanEntry(
+                id=f"prompt-entry-{uuid.uuid4().hex}",
+                scene_plan_id=scene.id,
+                shot_plan_id=shot.id,
+                scene_number=scene.scene_number,
+                shot_name=shot.name,
+                positive_prompt=positive_prompt,
+                negative_prompt=request.negative_prompt,
+                reference_order=references,
+                model_id=request.model_id,
+                model_capabilities=deepcopy(request.model_capabilities),
+            )
+            entry.driver_request = _prompt_driver_request(entry)
+            entries.append(entry)
+    now = _utc_now()
+    return PromptPlan(
+        id=f"prompt-plan-{uuid.uuid4().hex}",
+        screenplay_plan_id=screenplay_plan.id,
+        model_id=request.model_id,
+        model_capabilities=deepcopy(request.model_capabilities),
+        entries=entries,
+        created_at=now,
+        updated_at=now,
+    )
+
+
 def _load_project_list(project_id: str, filename: str) -> list[dict[str, Any]]:
     path = _project_dir(project_id) / filename
     if not path.exists():
@@ -1119,6 +1287,66 @@ async def create_asset_plan(project_id: str, session_id: str, screenplay_plan_id
         )
         session.asset_plans.append(asset_plan)
         session.updated_at = asset_plan.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.post(
+    "/{project_id}/sessions/{session_id}/screenplay-plans/{screenplay_plan_id}/prompt-plans",
+    response_model=DirectorSession,
+    status_code=201,
+)
+async def create_prompt_plan(
+    project_id: str,
+    session_id: str,
+    screenplay_plan_id: str,
+    request: PromptPlanRequest,
+):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        screenplay_plan = _find_screenplay_plan(session, screenplay_plan_id)
+        if len(session.prompt_plans) >= 50:
+            raise HTTPException(status_code=409, detail="Prompt plan limit reached")
+        asset_plan = next(
+            (item for item in reversed(session.asset_plans) if item.screenplay_plan_id == screenplay_plan_id),
+            None,
+        )
+        prompt_plan = _build_prompt_plan(
+            screenplay_plan,
+            asset_plan,
+            _load_project_list(project_id, "assets.json"),
+            request,
+        )
+        session.prompt_plans.append(prompt_plan)
+        session.updated_at = prompt_plan.updated_at
+        _save_sessions(project_id, sessions)
+        return session
+
+
+@router.put(
+    "/{project_id}/sessions/{session_id}/prompt-plans/{prompt_plan_id}",
+    response_model=DirectorSession,
+)
+async def update_prompt_plan(
+    project_id: str,
+    session_id: str,
+    prompt_plan_id: str,
+    request: PromptPlanUpdateRequest,
+):
+    async with _session_lock(project_id):
+        sessions = _load_sessions(project_id)
+        session = _find_session(sessions, session_id)
+        plan = _find_prompt_plan(session, prompt_plan_id)
+        entries = [entry.model_copy(deep=True) for entry in request.entries]
+        for entry in entries:
+            entry.driver_request = _prompt_driver_request(entry)
+        plan.entries = entries
+        if entries:
+            plan.model_id = entries[0].model_id
+            plan.model_capabilities = deepcopy(entries[0].model_capabilities)
+        plan.updated_at = _utc_now()
+        session.updated_at = plan.updated_at
         _save_sessions(project_id, sessions)
         return session
 
