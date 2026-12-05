@@ -335,6 +335,22 @@ export interface ShotResponse {
   hidden?: boolean;
 }
 
+export type StoryboardLayoutSize = 9 | 25;
+
+export interface StoryboardCell {
+  slot_id: string;
+  shot_id: string | null;
+}
+
+export interface StoryboardBoard {
+  project_id: string;
+  layout_size: StoryboardLayoutSize;
+  revision: number;
+  cells: StoryboardCell[];
+  updated_at: string;
+  can_undo: boolean;
+}
+
 export interface ProjectResponse {
   id: string;
   name: string;
@@ -962,6 +978,50 @@ export async function fetchShots(projectId: string, sceneId?: string): Promise<S
     ? `${API_BASE}/shots/${projectId}?scene_id=${sceneId}`
     : `${API_BASE}/shots/${projectId}`;
   const resp = await fetch(url);
+  return resp.json();
+}
+
+export async function fetchStoryboard(projectId: string, layoutSize: StoryboardLayoutSize = 9): Promise<StoryboardBoard> {
+  const resp = await fetch(`${API_BASE}/storyboards/${encodeURIComponent(projectId)}?layout_size=${layoutSize}`);
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to load storyboard" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to load storyboard");
+  }
+  return resp.json();
+}
+
+export async function saveStoryboard(
+  projectId: string,
+  layoutSize: StoryboardLayoutSize,
+  cells: StoryboardCell[],
+  expectedRevision: number,
+): Promise<StoryboardBoard> {
+  const resp = await fetch(`${API_BASE}/storyboards/${encodeURIComponent(projectId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ layout_size: layoutSize, cells, expected_revision: expectedRevision }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to save storyboard" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to save storyboard");
+  }
+  return resp.json();
+}
+
+export async function undoStoryboard(
+  projectId: string,
+  layoutSize: StoryboardLayoutSize,
+  expectedRevision: number,
+): Promise<StoryboardBoard> {
+  const resp = await fetch(`${API_BASE}/storyboards/${encodeURIComponent(projectId)}/undo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ layout_size: layoutSize, expected_revision: expectedRevision }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: "Failed to undo storyboard" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Failed to undo storyboard");
+  }
   return resp.json();
 }
 

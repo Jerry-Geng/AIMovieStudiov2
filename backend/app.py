@@ -105,6 +105,7 @@ from api.routes_canvas import router as canvas_router
 from api.routes_queues import router as queues_router
 from api.routes_director import router as director_router
 from api.routes_director_skill import router as director_skill_router
+from api.routes_storyboards import router as storyboards_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -125,3 +126,4 @@ app.include_router(canvas_router, prefix="/api/canvas", tags=["Canvas"])
 app.include_router(queues_router, prefix="/api/queues", tags=["Queues"])
 app.include_router(director_router, prefix="/api/director", tags=["Director"])
 app.include_router(director_skill_router, prefix="/api/director-skill", tags=["Director Skill"])
+app.include_router(storyboards_router, prefix="/api/storyboards", tags=["Storyboards"])

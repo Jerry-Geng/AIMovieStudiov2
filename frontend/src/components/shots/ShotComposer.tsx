@@ -14,8 +14,9 @@ import { findRecoverableSceneQueue, SceneFrameQueue } from "./SceneFrameQueue";
 import { SceneVideoQueue } from "./SceneVideoQueue";
 import { ProjectBatchQueues } from "./ProjectBatchQueues";
 import { ShotCreatePanel } from "./ShotCreatePanel";
+import { StoryboardGrid } from "./StoryboardGrid";
 import {
-  Plus, Trash2, Clapperboard, GripVertical, Camera, Layers,
+  Plus, Trash2, Clapperboard, GripVertical, Camera, Layers, LayoutGrid,
   Loader2, RefreshCw, Copy, List,
 } from "lucide-react";
 import { useGenerationPolling } from "@/lib/useGenerationPolling";
@@ -36,6 +37,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
 
   const [showCreate, setShowCreate] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [fixedStoryboardOpen, setFixedStoryboardOpen] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const restoredQueueProjectRef = useRef<string | null>(null);
   const selectedSceneIdRef = useRef(selectedSceneId);
@@ -265,6 +267,14 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                 Project storyboard sheet
               </button>
               <button
+                type="button"
+                onClick={() => setFixedStoryboardOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Fixed storyboard
+              </button>
+              <button
                 onClick={() => setShowCreate(!showCreate)}
                 disabled={!selectedSceneId}
                 title={!selectedSceneId ? "Select a scene first" : "Create new shot"}
@@ -289,6 +299,10 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
               onRevealInspector();
             }}
           />
+
+          {fixedStoryboardOpen && (
+            <StoryboardGrid projectId={projectId} shots={shots} onClose={() => setFixedStoryboardOpen(false)} />
+          )}
 
           {selectedSceneId && (
             <SceneFrameQueue
