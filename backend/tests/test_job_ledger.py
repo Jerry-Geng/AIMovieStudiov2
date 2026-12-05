@@ -50,3 +50,10 @@ class JobLedgerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             upsert_job("audio", "../audio-1", project_id="demo", status="pending", root=self.root)
         self.assertFalse(self.root.exists())
+
+    def test_clear_error_removes_previous_failure_on_retry(self):
+        upsert_job("production_node", "run-1", project_id="demo", status="failed", error="boom", root=self.root)
+        retried = upsert_job(
+            "production_node", "run-1", project_id="demo", status="queued", clear_error=True, root=self.root,
+        )
+        self.assertIsNone(retried["error"])

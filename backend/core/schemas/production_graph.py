@@ -34,6 +34,7 @@ RunStatus = Literal[
     "succeeded",
     "failed",
     "cancelled",
+    "skipped",
 ]
 
 PORT_COMPATIBILITY: dict[PortType, set[PortType]] = {
@@ -80,6 +81,10 @@ class ProductionRun(BaseModel):
     input_snapshot: dict[str, Any] = Field(default_factory=dict)
     output_references: list[str] = Field(default_factory=list, max_length=128)
     error: str | None = Field(default=None, max_length=10_000)
+    created_at: str = ""
+    updated_at: str = ""
+    attempt: int = Field(default=1, ge=1, le=10_000)
+    progress: int = Field(default=0, ge=0, le=100)
 
 
 class ProductionMediaReference(BaseModel):

@@ -8,9 +8,11 @@ import {
 } from "@xyflow/react";
 import { Copy, Download, Plus, StickyNote, Trash2, Upload, X } from "lucide-react";
 import {
-  fetchCanvasState, fetchShots, saveCanvasState, type AssetResponse, type CanvasManualEdge,
+  controlProductionNodeRun, fetchCanvasState, fetchShots, runProductionNode, saveCanvasState,
+  type AssetResponse, type CanvasManualEdge,
   type CanvasPosition, type CanvasViewport, type ProductionGraph, type ProductionNode,
-  type ProductionNodeKind, type ProductionPort, type ProductionPortType,
+  type ProductionNodeKind, type ProductionNodeRunAction, type ProductionPort, type ProductionPortType,
+  type ProductionRun,
   type ProjectCanvasState, type SceneResponse, type ShotResponse,
 } from "@/lib/api";
 
@@ -25,9 +27,12 @@ type NodeData = {
   productionKind?: ProductionNodeKind;
   graphInputs?: ProductionPort[];
   graphOutputs?: ProductionPort[];
+  latestRun?: ProductionRun;
   text?: string;
   onOpen?: () => void;
   onGraphOpen?: () => void;
+  onRun?: (scope: "single" | "downstream") => void;
+  onRunAction?: (action: ProductionNodeRunAction) => void;
   onNoteChange?: (id: string, text: string) => void;
   onDeleteNote?: (id: string) => void;
 };
@@ -210,9 +215,22 @@ function arePortTypesCompatible(source: ProductionPortType, target: ProductionPo
   return compatible[source].includes(target);
 }
 
+function runStatusLabel(status: ProductionRun["status"]): string {
+  return {
+    queued: "排队中",
+    running: "运行中",
+    paused: "已暂停",
+    succeeded: "已完成",
+    failed: "失败",
+    cancelled: "已停止",
+    skipped: "已跳过",
+  }[status];
+}
+
 function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
   const note = data.kind === "note";
   const graph = data.kind === "graph";
+  const run = data.latestRun;
   const label = graph
     ? GRAPH_NODE_DEFINITIONS[data.productionKind || "text"].label
     : data.kind === "asset" ? "素材" : data.kind === "scene" ? "场景" : data.kind === "shot" ? "镜头" : "便笺";
@@ -247,6 +265,16 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
           <h3 className="line-clamp-2 text-xs font-semibold text-studio-text">{data.title}</h3>
           {data.subtitle && <p className="mt-1 text-[10px] text-studio-muted">{data.subtitle}</p>}
           {data.description && <p className="mt-2 line-clamp-3 text-[10px] leading-4 text-studio-muted/80">{data.description}</p>}
+          {run && (
+            <div className="mt-2 rounded-md border border-cyan-400/20 bg-cyan-950/20 px-2 py-1.5 text-[10px]">
+              <div className="flex items-center justify-between text-cyan-100">
+                <span>{runStatusLabel(run.status)} · 第 {run.attempt} 次</span>
+                <span>{run.progress}%</span>
+              </div>
+              <div className="mt-1 h-1 overflow-hidden rounded bg-studio-bg"><div className="h-full bg-cyan-400 transition-all" style={{ width: `${run.progress}%` }} /></div>
+              {run.error && <p className="mt-1 line-clamp-2 text-red-300">{run.error}</p>}
+            </div>
+          )}
           {!!data.graphInputs?.length && (
             <div className="mt-3 border-t border-studio-border/60 pt-2">
               <p className="mb-1 text-[9px] uppercase tracking-wider text-studio-muted">输入端口</p>
@@ -275,8 +303,40 @@ function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
               </div>
             </div>
           )}
-          <button type="button" className="nodrag nopan mt-3 rounded-md border border-cyan-400/30 px-2 py-1 text-[10px] text-cyan-200 hover:border-cyan-300/60 hover:text-cyan-100"
-            onClick={(event) => { event.stopPropagation(); data.onGraphOpen?.(); }}>编辑节点</button>
+          <div className="nodrag nopan mt-3 flex flex-wrap gap-1.5">
+            {(!run || ["succeeded", "skipped"].includes(run.status)) && (
+              <button type="button" className="rounded-md bg-cyan-500/20 px-2 py-1 text-[10px] text-cyan-100 hover:bg-cyan-500/30"
+                onClick={(event) => { event.stopPropagation(); data.onRun?.("single"); }}>运行</button>
+            )}
+            {(!run || ["succeeded", "skipped"].includes(run.status)) && (
+              <button type="button" className="rounded-md border border-cyan-400/30 px-2 py-1 text-[10px] text-cyan-200 hover:border-cyan-300/60"
+                onClick={(event) => { event.stopPropagation(); data.onRun?.("downstream"); }}>从此节点运行</button>
+            )}
+            {run?.status === "queued" || run?.status === "running" ? (
+              <>
+                <button type="button" className="rounded-md border border-amber-400/30 px-2 py-1 text-[10px] text-amber-200 hover:border-amber-300/60"
+                  onClick={(event) => { event.stopPropagation(); data.onRunAction?.("pause"); }}>暂停</button>
+                <button type="button" className="rounded-md border border-red-400/30 px-2 py-1 text-[10px] text-red-300 hover:border-red-300/60"
+                  onClick={(event) => { event.stopPropagation(); data.onRunAction?.("stop"); }}>停止</button>
+              </>
+            ) : run?.status === "paused" ? (
+              <>
+                <button type="button" className="rounded-md bg-cyan-500/20 px-2 py-1 text-[10px] text-cyan-100 hover:bg-cyan-500/30"
+                  onClick={(event) => { event.stopPropagation(); data.onRunAction?.("resume"); }}>继续</button>
+                <button type="button" className="rounded-md border border-red-400/30 px-2 py-1 text-[10px] text-red-300 hover:border-red-300/60"
+                  onClick={(event) => { event.stopPropagation(); data.onRunAction?.("stop"); }}>停止</button>
+              </>
+            ) : run?.status === "failed" || run?.status === "cancelled" ? (
+              <>
+                <button type="button" className="rounded-md bg-cyan-500/20 px-2 py-1 text-[10px] text-cyan-100 hover:bg-cyan-500/30"
+                  onClick={(event) => { event.stopPropagation(); data.onRunAction?.("retry"); }}>重试</button>
+                <button type="button" className="rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:text-studio-text"
+                  onClick={(event) => { event.stopPropagation(); data.onRunAction?.("skip"); }}>跳过</button>
+              </>
+            ) : null}
+            <button type="button" className="rounded-md border border-studio-border px-2 py-1 text-[10px] text-studio-muted hover:border-cyan-400/50 hover:text-cyan-100"
+              onClick={(event) => { event.stopPropagation(); data.onGraphOpen?.(); }}>编辑节点</button>
+          </div>
         </div>
       ) : (
         <div className="p-3">
@@ -326,6 +386,34 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       return next;
     });
   }, []);
+
+  const applyRunResponse = useCallback((runs: ProductionRun[]) => {
+    updateGraph((current) => {
+      const byId = new Map(current.runs.map((run) => [run.id, run]));
+      runs.forEach((run) => byId.set(run.id, run));
+      return { ...current, runs: [...byId.values()] };
+    });
+  }, [updateGraph]);
+
+  const runGraphNode = useCallback(async (nodeId: string, scope: "single" | "downstream") => {
+    try {
+      const response = await runProductionNode(projectId, nodeId, scope);
+      applyRunResponse(response.runs);
+      setGraphActionError("");
+    } catch (error) {
+      setGraphActionError(error instanceof Error ? error.message : "节点运行失败");
+    }
+  }, [applyRunResponse, projectId]);
+
+  const controlGraphRun = useCallback(async (runId: string, action: ProductionNodeRunAction) => {
+    try {
+      const response = await controlProductionNodeRun(projectId, runId, action);
+      applyRunResponse(response.runs);
+      setGraphActionError("");
+    } catch (error) {
+      setGraphActionError(error instanceof Error ? error.message : "节点任务操作失败");
+    }
+  }, [applyRunResponse, projectId]);
 
   const graphPosition = useCallback((): CanvasPosition => {
     const bounds = document.querySelector(".production-canvas-flow")?.getBoundingClientRect();
@@ -417,6 +505,17 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     setDraftConfig(JSON.stringify(copy.config, null, 2));
     setEditorError("");
   }, [graphPosition, nodes, productionGraph.nodes, updateGraph]);
+
+  const latestRunByNode = useMemo(() => {
+    const latest = new Map<string, ProductionRun>();
+    productionGraph.runs.forEach((run) => {
+      const previous = latest.get(run.node_id);
+      if (!previous || (run.updated_at || run.created_at) >= (previous.updated_at || previous.created_at)) {
+        latest.set(run.node_id, run);
+      }
+    });
+    return latest;
+  }, [productionGraph.runs]);
 
   const updateNote = useCallback((noteId: string, text: string) => {
     setNodes((current) => current.map((node) =>
@@ -530,10 +629,16 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
             productionKind: graphNode.kind,
             graphInputs: graphNode.inputs,
             graphOutputs: graphNode.outputs,
+            latestRun: latestRunByNode.get(graphNode.id),
             title: graphNode.title,
             subtitle: `${graphNode.inputs.length} 输入 · ${graphNode.outputs.length} 输出`,
             description: definition.description,
             onGraphOpen: () => openGraphEditor(graphNode.id),
+            onRun: (scope) => { void runGraphNode(graphNode.id, scope); },
+            onRunAction: (action) => {
+              const run = latestRunByNode.get(graphNode.id);
+              if (run) void controlGraphRun(run.id, action);
+            },
           },
         });
       });
@@ -551,7 +656,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
       });
       return [...result, ...notes];
     });
-  }, [loaded, assets, scenes, shots, productionGraph.nodes, onOpenNode, openGraphEditor, updateNote, deleteNote, setNodes]);
+  }, [loaded, assets, scenes, shots, productionGraph.nodes, latestRunByNode, onOpenNode, openGraphEditor, runGraphNode, controlGraphRun, updateNote, deleteNote, setNodes]);
 
   const autoEdges = useMemo<Edge[]>(() => {
     const ids = new Set(nodes.map((node) => node.id));

@@ -67,6 +67,7 @@ def upsert_job(
     state: Any = None,
     result_snapshot: Any = None,
     error: str | None = None,
+    clear_error: bool = False,
     metadata: dict[str, Any] | None = None,
     root: Path = LEDGER_DIR,
 ) -> dict[str, Any]:
@@ -98,7 +99,7 @@ def upsert_job(
                 result_snapshot if result_snapshot is not None
                 else previous.get("result_snapshot")
             ),
-            "error": error if error is not None else previous.get("error"),
+            "error": None if clear_error else (error if error is not None else previous.get("error")),
             "metadata": metadata if metadata is not None else previous.get("metadata", {}),
         }
         path = _job_path(root, job_type, job_id)

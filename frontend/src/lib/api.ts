@@ -436,7 +436,7 @@ export type ProductionNodeKind =
   | "text" | "screenplay" | "asset" | "image"
   | "video" | "audio" | "timeline" | "export";
 export type ProductionRunStatus =
-  | "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled";
+  | "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled" | "skipped";
 
 export interface ProductionPort {
   id: string;
@@ -470,6 +470,10 @@ export interface ProductionRun {
   input_snapshot: Record<string, unknown>;
   output_references: string[];
   error: string | null;
+  created_at: string;
+  updated_at: string;
+  attempt: number;
+  progress: number;
 }
 
 export interface ProductionMediaReference {
@@ -2185,6 +2189,47 @@ export async function saveCanvasState(
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(error.detail || `Failed to save project canvas: ${response.status}`);
+  }
+  return response.json();
+}
+
+export type ProductionNodeRunScope = "single" | "downstream";
+export type ProductionNodeRunAction = "pause" | "resume" | "stop" | "retry" | "skip";
+
+export interface ProductionNodeRunResponse {
+  runs: ProductionRun[];
+  jobs: Array<Record<string, unknown>>;
+}
+
+export async function runProductionNode(
+  projectId: string,
+  nodeId: string,
+  scope: ProductionNodeRunScope = "single",
+  inputSnapshot: Record<string, unknown> = {},
+): Promise<ProductionNodeRunResponse> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope, input_snapshot: inputSnapshot }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to run production node: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function controlProductionNodeRun(
+  projectId: string,
+  runId: string,
+  action: ProductionNodeRunAction,
+): Promise<ProductionNodeRunResponse> {
+  const response = await fetch(`${API_BASE}/canvas/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/${action}`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || `Failed to ${action} production node run: ${response.status}`);
   }
   return response.json();
 }
