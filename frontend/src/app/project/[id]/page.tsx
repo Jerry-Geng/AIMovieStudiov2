@@ -23,6 +23,7 @@ import { ProjectHistoryPanel } from "@/components/shared/ProjectHistoryPanel";
 import { SyncPanel } from "@/components/shared/SyncPanel";
 import { UsagePanel } from "@/components/shared/UsagePanel";
 import { WorkflowSharePanel } from "@/components/shared/WorkflowSharePanel";
+import { ProjectSyncControl } from "@/components/shared/ProjectSyncControl";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -221,10 +222,11 @@ export default function ProjectWorkspacePage() {
   }, [projectId]);
 
   const refreshProject = useCallback(async () => {
-    const [nextShots, nextScenes] = await Promise.all([fetchShots(projectId), fetchScenes(projectId)]);
+    const [nextAssets, nextShots, nextScenes] = await Promise.all([fetchAssets(projectId), fetchShots(projectId), fetchScenes(projectId)]);
+    setAssets(nextAssets);
     setShots(nextShots);
     setScenes(nextScenes);
-  }, [projectId, setScenes, setShots]);
+  }, [projectId, setAssets, setScenes, setShots]);
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
@@ -309,6 +311,8 @@ export default function ProjectWorkspacePage() {
           </button>
 
           <div className="w-px h-5 bg-studio-border" />
+
+          <ProjectSyncControl projectId={projectId} onRefresh={refreshProject} />
 
           {/* Settings */}
           <button

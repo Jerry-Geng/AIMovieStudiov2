@@ -5461,3 +5461,59 @@ export function fetchProjectUsage(projectId: string, options: { taskLimit?: numb
   const query = params.toString();
   return syncJson<ProjectUsageResponse>(`${API_BASE}/usage/${encodeURIComponent(projectId)}${query ? `?${query}` : ""}`, { cache: "no-store" });
 }
+
+export interface ProjectSyncTask {
+  task_id: string;
+  job_type: string;
+  status: string;
+  model_id?: string | null;
+  scene_id?: string | null;
+  shot_id?: string | null;
+  progress?: number | null;
+  updated_at?: string | null;
+}
+
+export interface ProjectSyncSession {
+  session_id: string;
+  client_id: string;
+  device_name: string;
+  platform: string;
+  actor: { id: string; username: string };
+  created_at: string;
+  last_seen_at: string;
+}
+
+export interface ProjectSyncState {
+  project_id: string;
+  project_state_hash: string;
+  task_state_hash: string;
+  state_hash: string;
+  generated_at: string;
+  metadata_file_count: number;
+  active_tasks: ProjectSyncTask[];
+  recent_tasks: ProjectSyncTask[];
+  sessions: ProjectSyncSession[];
+}
+
+export function getProjectSyncState(projectId: string): Promise<ProjectSyncState> {
+  return syncJson<ProjectSyncState>(`${API_BASE}/project-sync/${encodeURIComponent(projectId)}/state`, { cache: "no-store" });
+}
+
+export function registerProjectSyncSession(
+  projectId: string,
+  input: { client_id: string; device_name: string; platform: string },
+): Promise<{ session: ProjectSyncSession; state: ProjectSyncState }> {
+  return syncJson(`${API_BASE}/project-sync/${encodeURIComponent(projectId)}/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function heartbeatProjectSyncSession(projectId: string, sessionId: string): Promise<{ session: ProjectSyncSession; state: ProjectSyncState }> {
+  return syncJson(`${API_BASE}/project-sync/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/heartbeat`, { method: "POST" });
+}
+
+export function deleteProjectSyncSession(projectId: string, sessionId: string): Promise<{ status: string; session_id: string }> {
+  return syncJson(`${API_BASE}/project-sync/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+}
