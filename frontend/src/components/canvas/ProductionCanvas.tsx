@@ -14,12 +14,14 @@ import {
 import { DirectorTemplateControls } from "@/components/canvas/DirectorTemplateControls";
 import {
   controlProductionNodeRun, fetchCanvasState, fetchProductionNodeRuns, fetchShots, runProductionNode, saveCanvasState,
+  getTimeline, saveTimeline, updateShot,
   type AssetResponse, type CanvasGroup, type CanvasManualEdge,
   type CanvasPosition, type CanvasViewport, type ProductionGraph, type ProductionNode,
   type ProductionNodeKind, type ProductionNodeRunAction, type ProductionPort, type ProductionPortType,
-  type ProductionRun,
+  type ProductionRun, type TimelineClip, type TimelineState, type TimelineTrack,
   type ProjectCanvasState, type SceneResponse, type ShotResponse,
 } from "@/lib/api";
+import { useStudioStore } from "@/lib/store";
 
 type NodeData = {
   kind: "asset" | "scene" | "shot" | "note" | "graph";
@@ -253,6 +255,60 @@ function canOpenRunReference(reference: string): boolean {
     || reference.startsWith("https://") || reference.startsWith("file:");
 }
 
+function timelineClipDuration(clip: TimelineClip): number {
+  if (typeof clip.trimOutSeconds === "number" && clip.trimOutSeconds > (clip.trimInSeconds || 0)) {
+    return clip.trimOutSeconds - (clip.trimInSeconds || 0);
+  }
+  return typeof clip.mediaDurationSeconds === "number" && clip.mediaDurationSeconds > 0
+    ? clip.mediaDurationSeconds
+    : 5;
+}
+
+function appendCanvasOutputToTimeline(
+  timeline: TimelineState,
+  sourceType: string,
+  sourceId: string,
+  name: string,
+  sourceUrl: string,
+  durationSeconds: number,
+): TimelineState {
+  const trackType = sourceType === "audio" ? "audio" : "video";
+  const currentTracks = trackType === "audio" ? timeline.audioTracks : timeline.videoTracks;
+  const fallbackTrack: TimelineTrack = trackType === "audio"
+    ? { id: "a1", name: "A1", type: "audio", clips: [], volume: 1 }
+    : { id: "v1", name: "V1", type: "video", clips: [] };
+  const tracks = currentTracks.length ? currentTracks : [fallbackTrack];
+  const lastClipEnd = tracks.flatMap((track) => track.clips).reduce(
+    (max, clip) => Math.max(max, clip.startTime + timelineClipDuration(clip)),
+    0,
+  );
+  const clip: TimelineClip = {
+    id: `canvas-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    sourceType,
+    sourceId,
+    name,
+    sourceUrl,
+    trimInSeconds: 0,
+    trimOutSeconds: durationSeconds,
+    startTime: lastClipEnd,
+    mediaDurationSeconds: durationSeconds,
+  };
+  const updatedTracks = tracks.map((track, index) => index === 0
+    ? { ...track, clips: [...track.clips, clip] }
+    : track);
+  return trackType === "audio"
+    ? { ...timeline, audioTracks: updatedTracks }
+    : { ...timeline, videoTracks: updatedTracks };
+}
+
+function outputKindForNode(node: ProductionNode | null): "image" | "video" | "audio" | null {
+  if (!node) return null;
+  if (node.kind === "image") return "image";
+  if (node.kind === "video") return "video";
+  if (node.kind === "audio") return "audio";
+  return null;
+}
+
 function ProductionNodeView({ data, selected }: NodeProps<CanvasNode>) {
   const note = data.kind === "note";
   const graph = data.kind === "graph";
@@ -406,6 +462,11 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
   const [selectedGraphNodeId, setSelectedGraphNodeId] = useState<string | null>(null);
   const [historyNodeId, setHistoryNodeId] = useState<string | null>(null);
   const [selectedHistoryRunId, setSelectedHistoryRunId] = useState<string | null>(null);
+  const [downstreamKind, setDownstreamKind] = useState<ProductionNodeKind>("image");
+  const [handoff, setHandoff] = useState<{ referenceId: string; mode: "shot" | "timeline" } | null>(null);
+  const [handoffShotId, setHandoffShotId] = useState("");
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffMessage, setHandoffMessage] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
   const [draftConfig, setDraftConfig] = useState("{}");
   const [editorError, setEditorError] = useState("");
@@ -592,6 +653,7 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     .sort((a, b) => (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at)),
   [historyNodeId, productionGraph.runs]);
   const selectedHistoryRun = historyRuns.find((run) => run.id === selectedHistoryRunId) || historyRuns[0] || null;
+  const historyOutputKind = outputKindForNode(historyNode);
 
   const selectedGeneratorGroup = useMemo<GeneratorGroupConfig | null>(() => (
     selectedGraphNodeId
@@ -1082,6 +1144,125 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
     [productionGraph.nodes, selectedGraphNodeId],
   );
 
+  const downstreamOptions = useMemo(() => {
+    if (!selectedGraphNode) return [];
+    return GRAPH_NODE_KINDS.filter((kind) => GRAPH_NODE_DEFINITIONS[kind].inputs.some((targetPort) =>
+      selectedGraphNode.outputs.some((sourcePort) => arePortTypesCompatible(sourcePort.type, targetPort.type))));
+  }, [selectedGraphNode]);
+
+  useEffect(() => {
+    if (downstreamOptions.length && !downstreamOptions.includes(downstreamKind)) {
+      setDownstreamKind(downstreamOptions[0]);
+    }
+  }, [downstreamKind, downstreamOptions]);
+
+  const createDownstreamNode = useCallback(() => {
+    if (!selectedGraphNode || !downstreamOptions.includes(downstreamKind)) return;
+    const definition = GRAPH_NODE_DEFINITIONS[downstreamKind];
+    const sourcePort = selectedGraphNode.outputs.find((port) =>
+      definition.inputs.some((targetPort) => arePortTypesCompatible(port.type, targetPort.type)));
+    const targetPort = sourcePort
+      ? definition.inputs.find((port) => arePortTypesCompatible(sourcePort.type, port.type))
+      : null;
+    if (!sourcePort || !targetPort) {
+      setGraphActionError("当前节点没有可用的兼容下游端口");
+      return;
+    }
+    const node = createGraphNode(downstreamKind);
+    node.title = `${selectedGraphNode.title} → ${definition.label}`;
+    node.config = {
+      upstream: { node_id: selectedGraphNode.id, port_id: sourcePort.id },
+    };
+    const sourcePosition = nodes.find((item) => item.id === `graph:${selectedGraphNode.id}`)?.position || graphPosition();
+    const flowId = `graph:${node.id}`;
+    saved.current.positions = {
+      ...saved.current.positions,
+      [flowId]: { x: sourcePosition.x + 360, y: sourcePosition.y },
+    };
+    updateGraph((current) => ({
+      ...current,
+      nodes: [...current.nodes, node],
+      connections: [...current.connections, {
+        id: createId("connection"),
+        source_node_id: selectedGraphNode.id,
+        source_port_id: sourcePort.id,
+        target_node_id: node.id,
+        target_port_id: targetPort.id,
+      }],
+    }));
+    setSelectedGraphNodeId(node.id);
+    setDraftTitle(node.title);
+    setDraftConfig(JSON.stringify(node.config, null, 2));
+    setEditorError("");
+    setGraphActionError(`已创建并连接下游节点：${definition.label}`);
+  }, [downstreamKind, downstreamOptions, graphPosition, nodes, selectedGraphNode, updateGraph]);
+
+  const beginHandoff = useCallback((referenceId: string, mode: "shot" | "timeline") => {
+    setHandoff({ referenceId, mode });
+    setHandoffShotId(shots.find((shot) => !shot.hidden)?.id || "");
+    setHandoffMessage("");
+    setGraphActionError("");
+  }, [shots]);
+
+  const applyHandoff = useCallback(async () => {
+    if (!handoff || !selectedHistoryRun || !historyNode) return;
+    const reference = productionGraph.media_references.find((item) => item.id === handoff.referenceId);
+    const sourceUrl = reference?.url || reference?.id;
+    if (!sourceUrl) {
+      setHandoffMessage("该输出没有可回写的引用地址");
+      return;
+    }
+    try {
+      setHandoffBusy(true);
+      setHandoffMessage("");
+      const outputKind = outputKindForNode(historyNode);
+      if (handoff.mode === "shot") {
+        const shot = shots.find((item) => item.id === handoffShotId);
+        if (!shot) throw new Error("请选择要接收分镜结果的镜头");
+        if (outputKind !== "image") throw new Error("只有图片节点输出可以送入分镜帧");
+        await updateShot(projectId, shot.id, {
+          frame_image_path: sourceUrl,
+          generation_recipe: {
+            ...(isRecord(shot.generation_recipe) ? shot.generation_recipe : {}),
+            canvas_handoff: {
+              run_id: selectedHistoryRun.id,
+              node_id: historyNode.id,
+              reference_id: handoff.referenceId,
+              version_id: reference?.version_id || null,
+              approved_at: new Date().toISOString(),
+            },
+          },
+        });
+        setHandoffMessage(`已将输出送入镜头“${shot.name}”的分镜帧`);
+      } else {
+        if (!outputKind || !["image", "video", "audio"].includes(outputKind)) {
+          throw new Error("当前节点没有可送入时间线的媒体输出");
+        }
+        const timeline = await getTimeline(projectId);
+        if (timeline.projectId && timeline.projectId !== projectId) throw new Error("时间线项目不匹配，已停止写入");
+        const duration = typeof reference?.snapshot?.duration_seconds === "number"
+          && reference.snapshot.duration_seconds > 0 ? reference.snapshot.duration_seconds : 5;
+        const sourceType = outputKind === "image" ? "asset_image" : outputKind;
+        const nextTimeline = appendCanvasOutputToTimeline(
+          timeline,
+          sourceType,
+          `canvas:${projectId}:${handoff.referenceId}`,
+          `${historyNode.title} · 画布审核输出`,
+          sourceUrl,
+          duration,
+        );
+        await saveTimeline(projectId, nextTimeline);
+        useStudioStore.getState().hydrateTimeline(nextTimeline);
+        setHandoffMessage(`已将输出追加到时间线${outputKind === "audio" ? "音频轨" : "视频轨"}；来源引用已写入片段`);
+      }
+      setGraphActionError("");
+    } catch (error) {
+      setHandoffMessage(error instanceof Error ? error.message : "审核结果回写失败");
+    } finally {
+      setHandoffBusy(false);
+    }
+  }, [handoff, handoffShotId, historyNode, productionGraph.media_references, projectId, selectedHistoryRun, shots]);
+
   useEffect(() => {
     if (!loaded || loadError) return;
     const timer = setTimeout(async () => {
@@ -1281,6 +1462,22 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
               <textarea value={draftConfig} onChange={(event) => setDraftConfig(event.target.value)} rows={8}
                 className="mt-1 w-full resize-y rounded-md border border-studio-border bg-studio-bg px-2 py-1.5 font-mono text-[10px] leading-4 text-studio-text outline-none focus:border-cyan-400" />
             </label>
+            <div className="mt-3 rounded-md border border-cyan-400/20 bg-cyan-950/15 p-2">
+              <p className="text-[10px] font-semibold text-cyan-100">从当前节点创建下游</p>
+              {downstreamOptions.length ? (
+                <>
+                  <p className="mt-1 text-[9px] leading-4 text-studio-muted">按端口类型自动选择第一个兼容输入，并立即写入生产图连接。</p>
+                  <div className="mt-2 flex gap-1.5">
+                    <select value={downstreamKind} onChange={(event) => setDownstreamKind(event.target.value as ProductionNodeKind)}
+                      className="min-w-0 flex-1 rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-cyan-400">
+                      {downstreamOptions.map((kind) => <option key={kind} value={kind}>{GRAPH_NODE_DEFINITIONS[kind].label}</option>)}
+                    </select>
+                    <button type="button" onClick={createDownstreamNode}
+                      className="rounded bg-cyan-500/20 px-2 py-1 text-[9px] text-cyan-100 hover:bg-cyan-500/30">创建并连接</button>
+                  </div>
+                </>
+              ) : <p className="mt-1 text-[9px] text-studio-muted">当前节点没有可兼容的下游输入端口。</p>}
+            </div>
             {selectedGeneratorGroup && (
               <GeneratorGroupPanel
                 key={selectedGraphNode.id}
@@ -1363,24 +1560,56 @@ function CanvasInner({ projectId, assets, scenes, shots, onOpenNode }: Props) {
                         <p className="mt-1 text-[9px] text-studio-muted">本次运行没有输出引用。</p>
                       ) : (
                         <div className="mt-1 space-y-1">
-                          {selectedHistoryRun.output_references.map((reference) => (
-                            <div key={reference} className="flex items-center gap-1 text-[9px]">
-                              <code className="min-w-0 flex-1 truncate text-cyan-200/80" title={reference}>
-                                {productionGraph.media_references.find((item) => item.id === reference)?.version_id
-                                  ? `版本 ${productionGraph.media_references.find((item) => item.id === reference)?.version_id}`
-                                  : reference}
-                              </code>
-                              {canOpenRunReference(reference) ? (
-                                <a className="shrink-0 text-cyan-200 underline hover:text-cyan-100" href={reference} target="_blank" rel="noreferrer">打开</a>
-                              ) : (
-                                <button type="button" className="nodrag nopan shrink-0 text-cyan-200 underline hover:text-cyan-100"
-                                  onClick={() => { void navigator.clipboard?.writeText(reference); setGraphActionError("结果引用已复制"); }}>复制</button>
-                              )}
-                            </div>
-                          ))}
+                          {selectedHistoryRun.output_references.map((reference) => {
+                            const mediaReference = productionGraph.media_references.find((item) => item.id === reference);
+                            const referenceUrl = mediaReference?.url || reference;
+                            return (
+                              <div key={reference} className="rounded border border-studio-border/70 bg-studio-bg/40 px-1.5 py-1">
+                                <div className="flex items-center gap-1 text-[9px]">
+                                  <code className="min-w-0 flex-1 truncate text-cyan-200/80" title={reference}>
+                                    {mediaReference?.version_id ? `版本 ${mediaReference.version_id}` : reference}
+                                  </code>
+                                  {canOpenRunReference(referenceUrl) ? (
+                                    <a className="shrink-0 text-cyan-200 underline hover:text-cyan-100" href={referenceUrl} target="_blank" rel="noreferrer">打开</a>
+                                  ) : (
+                                    <button type="button" className="nodrag nopan shrink-0 text-cyan-200 underline hover:text-cyan-100"
+                                      onClick={() => { void navigator.clipboard?.writeText(referenceUrl); setGraphActionError("结果引用已复制"); }}>复制</button>
+                                  )}
+                                </div>
+                                {historyOutputKind === "image" && (
+                                  <button type="button" className="nodrag nopan mt-1 rounded bg-violet-500/15 px-1.5 py-1 text-[8px] text-violet-100 hover:bg-violet-500/25"
+                                    onClick={() => beginHandoff(reference, "shot")}>送入分镜</button>
+                                )}
+                                {historyOutputKind && (
+                                  <button type="button" className="nodrag nopan ml-1 mt-1 rounded bg-emerald-500/15 px-1.5 py-1 text-[8px] text-emerald-100 hover:bg-emerald-500/25"
+                                    onClick={() => beginHandoff(reference, "timeline")}>送入时间线</button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
+                    {handoff && (
+                      <div className="mt-3 rounded-md border border-amber-400/30 bg-amber-950/15 px-2 py-2">
+                        <div className="flex items-center gap-2">
+                          <p className="flex-1 text-[10px] font-semibold text-amber-100">审核结果 → {handoff.mode === "shot" ? "分镜" : "时间线"}</p>
+                          <button type="button" className="nodrag nopan text-[9px] text-studio-muted hover:text-studio-text"
+                            onClick={() => { setHandoff(null); setHandoffMessage(""); }}>取消</button>
+                        </div>
+                        {handoff.mode === "shot" ? (
+                          <select value={handoffShotId} onChange={(event) => setHandoffShotId(event.target.value)}
+                            className="mt-2 w-full rounded border border-studio-border bg-studio-bg px-1.5 py-1 text-[9px] text-studio-text outline-none focus:border-amber-400">
+                            <option value="">选择接收镜头</option>
+                            {shots.filter((shot) => !shot.hidden).map((shot) => <option key={shot.id} value={shot.id}>{shot.name}</option>)}
+                          </select>
+                        ) : <p className="mt-1 text-[9px] leading-4 text-studio-muted">将追加到当前项目的第一条{historyOutputKind === "audio" ? "音频" : "视频"}轨道末尾；会保留画布运行和版本引用。</p>}
+                        {handoffMessage && <p className="mt-2 text-[9px] text-amber-100">{handoffMessage}</p>}
+                        <button type="button" disabled={handoffBusy || (handoff.mode === "shot" && !handoffShotId)}
+                          className="nodrag nopan mt-2 rounded bg-amber-500/20 px-2 py-1.5 text-[9px] text-amber-100 hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-40"
+                          onClick={() => void applyHandoff()}>{handoffBusy ? "写入中…" : "确认送入"}</button>
+                      </div>
+                    )}
                     {['failed', 'cancelled', 'skipped'].includes(selectedHistoryRun.status) && (
                       <button type="button" className="nodrag nopan mt-3 rounded-md bg-cyan-500/20 px-3 py-1.5 text-[10px] text-cyan-100 hover:bg-cyan-500/30"
                         onClick={() => void controlGraphRun(selectedHistoryRun.id, "retry")}>重试本次运行</button>
