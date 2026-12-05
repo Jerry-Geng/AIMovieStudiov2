@@ -526,6 +526,51 @@ export interface ContinuityCheckResponse {
   issues: ContinuityIssue[];
 }
 
+export type ShotContinuityCategory = "characters" | "wardrobe" | "location" | "lighting" | "gaze" | "motion" | "framing";
+
+export interface ShotContinuityIssue {
+  code: string;
+  severity: "error" | "warning";
+  category: ShotContinuityCategory;
+  message: string;
+  suggestions: string[];
+  fields: string[];
+  previous_shot_id: string;
+  current_shot_id: string;
+  previous_shot_name: string;
+  current_shot_name: string;
+}
+
+export interface ShotContinuityEndpoint {
+  shot_id: string;
+  shot_name: string;
+  scene_id: string | null;
+  scene_name: string | null;
+  sequence_order: number;
+}
+
+export interface ShotContinuityPair {
+  previous: ShotContinuityEndpoint;
+  current: ShotContinuityEndpoint;
+  same_scene: boolean;
+  valid: boolean;
+  review_required: boolean;
+  boundary_note?: string;
+  comparison?: Record<string, any>;
+  issues: ShotContinuityIssue[];
+}
+
+export interface ShotContinuityResponse {
+  project_id: string;
+  checked_count: number;
+  pair_count: number;
+  valid: boolean;
+  review_required: boolean;
+  summary: { errors: number; warnings: number; pairs_with_issues: number };
+  pairs: ShotContinuityPair[];
+  issues: ShotContinuityIssue[];
+}
+
 export type StoryboardLayoutSize = 9 | 25;
 
 export interface StoryboardCell {
@@ -1376,6 +1421,27 @@ export async function checkContinuity(
   if (!resp.ok) {
     const error = await resp.json().catch(() => ({ detail: "Continuity check failed" }));
     throw new Error(typeof error.detail === "string" ? error.detail : "Continuity check failed");
+  }
+  return resp.json();
+}
+
+export async function analyzeShotContinuity(
+  projectId: string,
+  shotIds?: string[],
+  includeHidden = false,
+): Promise<ShotContinuityResponse> {
+  const resp = await fetch(`${API_BASE}/shot-continuity/${encodeURIComponent(projectId)}/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(shotIds && shotIds.length > 0 ? { shot_ids: shotIds } : {}),
+      include_hidden: includeHidden,
+    }),
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: "Shot continuity analysis failed" }));
+    const detail = typeof error.detail === "string" ? error.detail : "Shot continuity analysis failed";
+    throw new Error(detail);
   }
   return resp.json();
 }

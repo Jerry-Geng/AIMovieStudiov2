@@ -17,6 +17,7 @@ import { ShotCreatePanel } from "./ShotCreatePanel";
 import { StoryboardGrid } from "./StoryboardGrid";
 import { ShotGroupPanel } from "./ShotGroupPanel";
 import { ShotRowEditor } from "./ShotRowEditor";
+import { ShotContinuityPanel } from "./ShotContinuityPanel";
 import {
   Plus, Trash2, Clapperboard, GripVertical, Camera, Layers, LayoutGrid,
   Loader2, RefreshCw, Copy, List, Pencil,
@@ -305,6 +306,12 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
               </button>
             </div>
           </div>
+
+          <ShotContinuityPanel
+            projectId={projectId}
+            shots={shots}
+            selectedSceneId={selectedSceneId}
+          />
 
           <ProjectBatchQueues
             projectId={projectId}
