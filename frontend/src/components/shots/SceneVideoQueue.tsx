@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { useStudioStore } from "@/lib/store";
 import { ModelSelector } from "../shared/ModelSelector";
+import { ResourceEstimatePanel } from "../shared/ResourceEstimatePanel";
 
 type ResolutionTier = "native" | "fast";
 type FailedShot = { shotId: string; name: string; error: string };
@@ -319,6 +320,19 @@ export function SceneVideoQueue({
       </div>
 
       <p className="mt-2 text-[10px] text-studio-muted">{activeResolutionTier === "fast" ? "快速草稿只处理尚无视频 take 的镜头。" : "原生档会处理尚无视频的镜头，以及已在相机 take 卡片中审核通过的快速草稿；按镜头顺序逐个提交，并继续使用分镜图。"}</p>
+      <div className="mt-2">
+        <ResourceEstimatePanel
+          request={selectedDriver ? {
+            model_id: selectedDriver.driver_id,
+            modality: "video",
+            count: Math.max(1, pendingShots.length),
+            duration_seconds: durationSeconds,
+            resolution_tier: activeResolutionTier,
+            reference_count: 1,
+          } : null}
+          compact
+        />
+      </div>
       {controlError && <p className="mt-2 text-[10px] text-studio-danger">{controlError}</p>}
       {queue && (
         <div className="mt-2">

@@ -20,6 +20,14 @@ from core.drivers.base import (
     VideoGenerationRequest,
 )
 from core.drivers.lora_utils import fetch_lora_list
+from core.logic.job_ledger import read_job, upsert_job
+from core.logic.resource_estimates import (
+    ResourceEstimate,
+    attach_estimate_metadata,
+    driver_estimate_options,
+    estimate_resource,
+    now_iso,
+)
 
 router = APIRouter()
 
@@ -356,7 +364,39 @@ async def generate_image(
         reference_image_paths=reference_image_paths or [],
         extra_params=parsed_extra,
     )
+    submitted_at = now_iso()
+    info = driver.get_info()
+    estimate = estimate_resource(
+        model_id=model_id,
+        modality="image",
+        width=width,
+        height=height,
+        reference_count=len(reference_image_paths or []),
+        steps=parsed_extra.get("steps"),
+        **driver_estimate_options(info, model_id),
+    )
     response = await driver.generate(req)
+    response.metadata = attach_estimate_metadata(
+        response.metadata,
+        estimate,
+        submitted_at=submitted_at,
+        status=response.status.value,
+        output_count=len(getattr(response, "image_urls", None) or getattr(response, "image_paths", None) or []),
+    )
+    if response.job_id:
+        upsert_job(
+            "image",
+            response.job_id,
+            project_id=None,
+            status=response.status.value,
+            request_snapshot={
+                "model_id": model_id,
+                "request": req.model_dump(),
+                "resource_estimate": response.metadata["resource_estimate"],
+            },
+            result_snapshot=response.model_dump(),
+            error=response.error_message,
+        )
     return response.model_dump()
 
 
@@ -367,6 +407,29 @@ async def check_status(job_id: str, model_id: str = "qwen_image"):
     if not driver:
         raise HTTPException(status_code=400, detail=f"Unknown model: {model_id}")
     response = await driver.check_status(job_id)
+    record = read_job("image", job_id)
+    request_snapshot = record.get("request_snapshot", {}) if record else {}
+    estimate_data = request_snapshot.get("resource_estimate") if isinstance(request_snapshot, dict) else None
+    if isinstance(estimate_data, dict):
+        try:
+            estimate = ResourceEstimate.model_validate(estimate_data)
+            response.metadata = attach_estimate_metadata(
+                response.metadata,
+                estimate,
+                submitted_at=estimate_data.get("submitted_at") or now_iso(),
+                status=response.status.value,
+                output_count=len(getattr(response, "image_urls", None) or getattr(response, "image_paths", None) or []),
+            )
+        except Exception:
+            pass
+    upsert_job(
+        "image",
+        job_id,
+        project_id=record.get("project_id") if record else None,
+        status=response.status.value,
+        result_snapshot=response.model_dump(),
+        error=response.error_message,
+    )
     return response.model_dump()
 
 

@@ -20,6 +20,12 @@ from pydantic import BaseModel
 from core.drivers import get_audio_driver
 from core.drivers.base import AudioGenerationRequest, prune_job_store
 from core.logic.job_ledger import read_job, upsert_job
+from core.logic.resource_estimates import (
+    attach_estimate_metadata,
+    driver_estimate_options,
+    estimate_resource,
+    now_iso,
+)
 
 router = APIRouter()
 VAULT_DIR = Path(__file__).parent.parent / "assets"
@@ -121,6 +127,25 @@ async def start_audio_job(req: AudioJobRequest):
             _persist_audio_job(job)
             raise HTTPException(status_code=400, detail=f"Unknown audio generator: {req.generator}")
 
+        info = driver.get_info()
+        submitted_at = now_iso()
+        estimate = estimate_resource(
+            model_id=req.generator,
+            modality="audio",
+            duration_seconds=(
+                req.duration_seconds
+                if req.duration_seconds is not None
+                else (max(1.0, len(req.text.strip()) / 12) if req.text else None)
+            ),
+            reference_count=int(bool(req.reference_audio_filename)),
+            steps=req.steps,
+            **driver_estimate_options(info, req.generator),
+        )
+        job["submitted_at"] = submitted_at
+        job["resource_estimate"] = estimate.model_dump()
+        job["request"]["resource_estimate"] = {**estimate.model_dump(), "submitted_at": submitted_at}
+        _persist_audio_job(job)
+
         # Resolve input video path for foley generation
         video_path = None
         video_url = req.input_video_url  # Cloud drivers need a public URL
@@ -165,6 +190,13 @@ async def start_audio_job(req: AudioJobRequest):
         job["updated_at"] = datetime.utcnow().isoformat()
 
         response = await driver.generate_speech(gen_req)
+        response.metadata = attach_estimate_metadata(
+            response.metadata,
+            estimate,
+            submitted_at=submitted_at,
+            status=response.status.value,
+        )
+        job["response_metadata"] = response.metadata
 
         # Check if the driver returned a processing status (e.g. ComfyUI)
         # In this case, the job stays in "processing" and is polled via /status
@@ -295,6 +327,20 @@ async def get_audio_job_status(job_id: str):
             _audio_status_inflight.add(job_id)
             try:
                 response = await driver.check_status(job_id)
+                estimate_data = job.get("resource_estimate") or req_data.get("resource_estimate")
+                if isinstance(estimate_data, dict):
+                    try:
+                        from core.logic.resource_estimates import ResourceEstimate
+                        estimate = ResourceEstimate.model_validate(estimate_data)
+                        response.metadata = attach_estimate_metadata(
+                            response.metadata,
+                            estimate,
+                            submitted_at=estimate_data.get("submitted_at") or job.get("submitted_at") or now_iso(),
+                            status=response.status.value,
+                        )
+                        job["response_metadata"] = response.metadata
+                    except Exception:
+                        pass
                 if response.status.value == "completed":
                     # Transition to "finalizing" before the download so a
                     # concurrent poll doesn't re-enter this block and download
@@ -375,7 +421,36 @@ async def generate_tts(
         voice_id=voice_id,
         reference_audio_path=reference_audio_path,
     )
+    info = driver.get_info()
+    submitted_at = now_iso()
+    estimate = estimate_resource(
+        model_id=model_id,
+        modality="audio",
+        duration_seconds=max(1.0, len(text.strip()) / 12),
+        reference_count=int(bool(reference_audio_path)),
+        **driver_estimate_options(info, model_id),
+    )
     response = await driver.generate_speech(req)
+    response.metadata = attach_estimate_metadata(
+        response.metadata,
+        estimate,
+        submitted_at=submitted_at,
+        status=response.status.value,
+    )
+    if response.job_id:
+        upsert_job(
+            "audio",
+            response.job_id,
+            project_id=None,
+            status=response.status.value,
+            request_snapshot={
+                "model_id": model_id,
+                "request": req.model_dump(),
+                "resource_estimate": {**estimate.model_dump(), "submitted_at": submitted_at},
+            },
+            result_snapshot=response.model_dump(),
+            error=response.error_message,
+        )
     return response.model_dump()
 
 

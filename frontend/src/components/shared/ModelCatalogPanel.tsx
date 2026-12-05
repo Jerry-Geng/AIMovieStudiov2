@@ -65,7 +65,12 @@ function ModelCard({ model }: { model: ModelCatalogEntry }) {
             <span>Duration: {limitLabel(model.max_duration_seconds, "s")}</span>
             <span>Image refs: {model.max_reference_images}</span>
             <span>Video/audio refs: {model.max_reference_videos}/{model.max_reference_audio}</span>
+            <span>Concurrency: {model.concurrency_limit || "—"}</span>
+            <span>VRAM estimate: {model.estimated_vram_gb == null ? "provider-side" : `~${model.estimated_vram_gb} GB`}</span>
           </div>
+          <p className="mt-1 text-[9px] text-studio-muted/70">
+            Consumption: {model.compute_unit || "seconds"}; {model.cost_estimate_available ? `${model.cost_currency || "provider"} pricing enabled` : model.category === "local" ? "local / no provider billing" : "provider pricing not configured"}
+          </p>
           {capabilityTags.length > 0 && (
             <div className="mt-2 text-[9px] text-studio-muted/70 truncate" title={model.supported_features.join(", ")}>
               {capabilityTags.join(" · ")}

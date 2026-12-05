@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useStudioStore } from "@/lib/store";
 import { generateTTS, fetchAudioFiles } from "@/lib/api";
+import { ResourceEstimatePanel } from "@/components/shared/ResourceEstimatePanel";
 import { Loader2, Play, Music, Plus } from "lucide-react";
 
 export function AudioPanel({ projectId }: { projectId: string }) {
@@ -143,6 +144,17 @@ export function AudioPanel({ projectId }: { projectId: string }) {
           <option value="de">German</option>
           <option value="es">Spanish</option>
         </select>
+      </div>
+
+      <div className="mb-5">
+        <ResourceEstimatePanel
+          request={selectedAudioDriver ? {
+            model_id: selectedAudioDriver,
+            modality: "audio",
+            count: 1,
+            duration_seconds: text.trim() ? Math.max(1, text.trim().length / 12) : 1,
+          } : null}
+        />
       </div>
 
       <button

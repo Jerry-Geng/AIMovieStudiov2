@@ -43,7 +43,14 @@ from core.logic.screenplay_assets import can_sync_screenplay_assets, sync_screen
 from core.logic.asset_primary_versions import primary_image_versions, project_primary_image_path
 from core.logic.shot_asset_references import shot_asset_reference_image
 from core.logic.video_take_recipe import restore_draft_request
-from core.logic.job_ledger import upsert_job
+from core.logic.job_ledger import read_job, upsert_job
+from core.logic.resource_estimates import (
+    ResourceEstimate,
+    attach_estimate_metadata,
+    driver_estimate_options,
+    estimate_resource,
+    now_iso,
+)
 from core.security import redact_sensitive
 
 router = APIRouter()
@@ -843,7 +850,25 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
         extra_params=extra_params,
     )
 
+    submitted_at = now_iso()
+    info = driver.get_info()
+    estimate = estimate_resource(
+        model_id=req.model_id,
+        modality="image",
+        width=req.width,
+        height=req.height,
+        reference_count=len(ref_paths),
+        steps=extra_params.get("steps"),
+        **driver_estimate_options(info, req.model_id),
+    )
     response = await driver.generate(gen_req)
+    response.metadata = attach_estimate_metadata(
+        response.metadata,
+        estimate,
+        submitted_at=submitted_at,
+        status=response.status.value,
+        output_count=len(getattr(response, "image_urls", None) or getattr(response, "image_paths", None) or []),
+    )
     image_job_id = getattr(response, "job_id", None)
     if image_job_id:
         upsert_job(
@@ -855,6 +880,7 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
                 "shot_id": req.shot_id,
                 "model_id": req.model_id,
                 "request": gen_req.model_dump(),
+                "resource_estimate": response.metadata["resource_estimate"],
             },
             result_snapshot=response.model_dump(),
             error=getattr(response, "error_message", None),
@@ -875,6 +901,8 @@ async def generate_shot_frame(req: ShotFrameGenerateRequest):
                 "user_prompt": req.prompt,
                 "linked_reference_paths": req.reference_image_paths,
                 "execution": response.metadata,
+                "resource_estimate": response.metadata.get("resource_estimate"),
+                "resource_actual": response.metadata.get("resource_actual"),
                 "checkpoint_override": extra_params.get("checkpoint_override"),
                 "megapixels": extra_params.get("megapixels"),
                 "width": req.width, "height": req.height,
@@ -953,10 +981,25 @@ async def check_generation_status(job_id: str, model_id: str = "qwen_image_edit"
     if not driver:
         raise HTTPException(status_code=400, detail=f"Unknown model: {model_id}")
     response = await driver.check_status(job_id)
+    record = read_job("image", job_id)
+    request_snapshot = record.get("request_snapshot", {}) if record else {}
+    estimate_data = request_snapshot.get("resource_estimate") if isinstance(request_snapshot, dict) else None
+    if isinstance(estimate_data, dict):
+        try:
+            estimate = ResourceEstimate.model_validate(estimate_data)
+            response.metadata = attach_estimate_metadata(
+                response.metadata,
+                estimate,
+                submitted_at=estimate_data.get("submitted_at") or now_iso(),
+                status=response.status.value,
+                output_count=len(getattr(response, "image_urls", None) or getattr(response, "image_paths", None) or []),
+            )
+        except Exception:
+            pass
     upsert_job(
         "image",
         job_id,
-        project_id=None,
+        project_id=record.get("project_id") if record else None,
         status=response.status.value,
         result_snapshot=response.model_dump(),
         error=getattr(response, "error_message", None),
@@ -1908,7 +1951,28 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
         extra_params=req.extra_params or {},
     )
 
+    submitted_at = now_iso()
+    info = driver.get_info()
+    estimate = estimate_resource(
+        model_id=req.model_id,
+        modality="video",
+        duration_seconds=req.duration_seconds,
+        resolution_tier=req.resolution,
+        reference_count=(
+            len(effective_ref_images)
+            + int(bool(req.reference_video_path))
+            + int(bool(req.reference_audio_path))
+        ),
+        steps=(req.extra_params or {}).get("steps"),
+        **driver_estimate_options(info, req.model_id),
+    )
     response = await driver.generate(gen_req)
+    response.metadata = attach_estimate_metadata(
+        response.metadata,
+        estimate,
+        submitted_at=submitted_at,
+        status=response.status.value,
+    )
 
     if response.status == GenerationStatus.FAILED:
         return response.model_dump()
@@ -1920,6 +1984,8 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
         "project_id": req.project_id,
         "model_id": req.model_id,
         "take_id": take_id,
+            "resource_estimate": response.metadata["resource_estimate"],
+            "submitted_at": submitted_at,
         "request": {
             **req.model_dump(),
             "seed": effective_seed,
@@ -1932,6 +1998,7 @@ async def generate_shot_video(req: ShotVideoGenerateRequest):
                 "seed": effective_seed,
                 "first_frame_path": effective_first_frame,
                 "reference_image_paths": effective_ref_images,
+                    "resource_estimate": response.metadata["resource_estimate"],
             },
         },
     })
@@ -1965,6 +2032,19 @@ async def check_video_status(job_id: str, model_id: str = "fal_seedance_2_5"):
 
     response = await driver.check_status(job_id)
     job_info = await _get_video_job(job_id)
+    if job_info:
+        estimate_data = job_info.get("resource_estimate") or (job_info.get("request") or {}).get("resource_estimate")
+        if isinstance(estimate_data, dict):
+            try:
+                estimate = ResourceEstimate.model_validate(estimate_data)
+                response.metadata = attach_estimate_metadata(
+                    response.metadata,
+                    estimate,
+                    submitted_at=estimate_data.get("submitted_at") or job_info.get("submitted_at") or now_iso(),
+                    status=response.status.value,
+                )
+            except Exception:
+                pass
 
     if response.status == GenerationStatus.FAILED and job_info:
         _persist_video_job_ledger(

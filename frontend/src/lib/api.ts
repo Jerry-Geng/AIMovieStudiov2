@@ -243,6 +243,13 @@ export interface ModelCapabilityDescriptor {
   max_total_references?: number | null;
   supports_loras?: boolean;
   supports_audio_input?: boolean;
+  estimated_vram_gb?: number | null;
+  concurrency_limit?: number;
+  compute_unit?: string;
+  estimate_basis?: string;
+  cost_estimate_available?: boolean;
+  cost_currency?: string | null;
+  cost_basis?: string;
 }
 
 export function supportsModelRequirements(
@@ -288,6 +295,42 @@ export interface ModelCatalogEntry extends ModelCapabilityDescriptor {
 export interface ModelCatalogResponse {
   version: number;
   models: ModelCatalogEntry[];
+}
+
+export type ResourceEstimateModality = "image" | "video" | "audio";
+
+export interface ResourceEstimateRequest {
+  model_id: string;
+  modality: ResourceEstimateModality;
+  count?: number;
+  width?: number;
+  height?: number;
+  duration_seconds?: number;
+  resolution_tier?: string;
+  reference_count?: number;
+  steps?: number;
+}
+
+export interface ResourceEstimate {
+  model_id: string;
+  display_name: string;
+  modality: ResourceEstimateModality;
+  count: number;
+  width?: number | null;
+  height?: number | null;
+  duration_seconds?: number | null;
+  resolution_tier?: string | null;
+  reference_count: number;
+  concurrency_limit: number;
+  estimated_wall_seconds: number;
+  estimated_compute_seconds: number;
+  estimated_vram_gb?: number | null;
+  compute_unit: string;
+  estimated_cost?: number | null;
+  cost_currency?: string | null;
+  cost_basis: string;
+  estimate_basis: string;
+  warnings: string[];
 }
 
 export interface ModelCatalogQuery extends ModelCapabilityRequirements {
@@ -1010,6 +1053,20 @@ export async function getModelCatalog(query: ModelCatalogQuery = {}): Promise<Mo
   const suffix = params.toString() ? `?${params.toString()}` : "";
   const resp = await fetch(`${API_BASE}/model-catalog${suffix}`, { cache: "no-store" });
   if (!resp.ok) throw new Error(`Could not load model catalog (HTTP ${resp.status})`);
+  return resp.json();
+}
+
+export async function getResourceEstimate(request: ResourceEstimateRequest): Promise<ResourceEstimate> {
+  const resp = await fetch(`${API_BASE}/model-catalog/estimate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+    cache: "no-store",
+  });
+  if (!resp.ok) {
+    const error = await resp.json().catch(() => ({}));
+    throw new Error(typeof error.detail === "string" ? error.detail : `Could not estimate resources (HTTP ${resp.status})`);
+  }
   return resp.json();
 }
 

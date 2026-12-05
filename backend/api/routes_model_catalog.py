@@ -14,11 +14,17 @@ import os
 import shutil
 from typing import Iterable, List, Literal, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core.drivers import list_audio_drivers, list_image_drivers, list_video_drivers
 from core.drivers.base import DriverInfo
+from core.logic.resource_estimates import (
+    EstimateModality,
+    ResourceEstimate,
+    estimate_resource,
+    profile_summary,
+)
 
 
 router = APIRouter()
@@ -51,6 +57,13 @@ class CatalogModel(BaseModel):
     resolution_tiers: List[str] = Field(default_factory=list)
     supports_loras: bool = False
     supports_audio_input: bool = False
+    estimated_vram_gb: Optional[float] = None
+    concurrency_limit: int = 1
+    compute_unit: str = "seconds"
+    estimate_basis: str = ""
+    cost_estimate_available: bool = False
+    cost_currency: Optional[str] = None
+    cost_basis: str = ""
 
 
 class ModelCatalogResponse(BaseModel):
@@ -95,6 +108,7 @@ def _catalog_from_driver(modality: Literal["image", "video", "audio"], info: Dri
         max_duration = None
         audio_input = max_audio > 0 or "audio_input" in info.supported_features
 
+    estimate_fields = profile_summary(info.driver_id, modality, info.category.value)
     return CatalogModel(
         model_id=info.driver_id,
         display_name=info.display_name,
@@ -118,6 +132,7 @@ def _catalog_from_driver(modality: Literal["image", "video", "audio"], info: Dri
         resolution_tiers=list(info.resolution_tiers),
         supports_loras=info.supports_loras,
         supports_audio_input=audio_input,
+        **estimate_fields,
     )
 
 
@@ -232,6 +247,58 @@ def filter_catalog(
             continue
         filtered.append(model)
     return filtered
+
+
+class ModelEstimateRequest(BaseModel):
+    model_id: str
+    modality: EstimateModality
+    count: int = Field(default=1, ge=1, le=5000)
+    width: Optional[int] = Field(default=None, ge=1, le=16384)
+    height: Optional[int] = Field(default=None, ge=1, le=16384)
+    duration_seconds: Optional[float] = Field(default=None, ge=0, le=3600)
+    resolution_tier: Optional[str] = None
+    reference_count: int = Field(default=0, ge=0, le=64)
+    steps: Optional[int] = Field(default=None, ge=1, le=200)
+
+
+@router.post("/estimate", response_model=ResourceEstimate)
+async def estimate_model_resources(req: ModelEstimateRequest) -> ResourceEstimate:
+    """Estimate resource usage for a concrete generation request.
+
+    The endpoint intentionally returns a planning estimate and its basis. It
+    never claims provider pricing when no deployment-specific price table is
+    configured.
+    """
+
+    model = next(
+        (
+            item for item in build_model_catalog()
+            if item.model_id == req.model_id and item.modality == req.modality
+        ),
+        None,
+    )
+    if model is None:
+        raise HTTPException(status_code=404, detail=f"Unknown model or modality: {req.model_id}/{req.modality}")
+    if model.entry_type != "driver":
+        raise HTTPException(status_code=422, detail="Resource estimates are only available for generation drivers")
+
+    return estimate_resource(
+        model_id=model.model_id,
+        display_name=model.display_name,
+        modality=req.modality,
+        category=model.category,
+        count=req.count,
+        width=req.width,
+        height=req.height,
+        duration_seconds=req.duration_seconds,
+        resolution_tier=req.resolution_tier,
+        reference_count=req.reference_count,
+        steps=req.steps,
+        max_width=model.max_width,
+        max_height=model.max_height,
+        max_duration_seconds=model.max_duration_seconds,
+        resolution_tiers=model.resolution_tiers,
+    )
 
 
 @router.get("", response_model=ModelCatalogResponse)

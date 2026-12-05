@@ -8,6 +8,7 @@ import { ModelSelector } from "@/components/shared/ModelSelector";
 import { StepsCfgControl } from "@/components/shared/StepsCfgControl";
 import { MegapixelsControl } from "@/components/shared/MegapixelsControl";
 import { CheckpointOverride } from "@/components/shared/CheckpointOverride";
+import { ResourceEstimatePanel } from "@/components/shared/ResourceEstimatePanel";
 import {
   Sparkles, Loader2, Save, Download, Check, RotateCcw,
   Dices, ChevronDown, Settings, Clock, X, Layers,
@@ -435,6 +436,20 @@ export function GenerationPanel({ projectId }: { projectId: string }) {
         {imageDrivers.length === 0 && (
           <p className="text-[11px] text-studio-muted mt-1.5">No drivers available — check API keys and ComfyUI connection</p>
         )}
+        <div className="mt-2">
+          <ResourceEstimatePanel
+            request={{
+              model_id: selectedImageDriver,
+              modality: "image",
+              width,
+              height,
+              count: 1,
+              reference_count: selectedAsset?.primary_image ? 1 : 0,
+              steps: userSteps || undefined,
+            }}
+            compact
+          />
+        </div>
       </div>
 
       {/* Reference image */}

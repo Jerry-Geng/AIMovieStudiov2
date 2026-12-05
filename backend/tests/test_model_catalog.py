@@ -80,6 +80,43 @@ class ModelCatalogRouteTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual([item["model_id"] for item in response.json()["models"]], ["synthetic-video"])
 
+    def test_estimate_reports_runtime_vram_concurrency_and_warnings(self):
+        image = DriverInfo(
+            driver_id="synthetic-image",
+            display_name="Synthetic Image",
+            category=DriverCategory.LOCAL,
+            supported_features=["text_to_image"],
+            max_width=1024,
+            max_height=1024,
+            resolution_tiers=["native"],
+        )
+        with patch.object(routes_model_catalog, "list_image_drivers", return_value=[image]), \
+             patch.object(routes_model_catalog, "list_video_drivers", return_value=[]), \
+             patch.object(routes_model_catalog, "list_audio_drivers", return_value=[]), \
+             patch.object(routes_model_catalog, "_has_ffmpeg", return_value=False):
+            catalog = self.client.get("/model-catalog")
+            response = self.client.post("/model-catalog/estimate", json={
+                "model_id": "synthetic-image",
+                "modality": "image",
+                "count": 3,
+                "width": 2048,
+                "height": 1024,
+                "reference_count": 2,
+                "resolution_tier": "native",
+            })
+
+        self.assertEqual(catalog.status_code, 200, catalog.text)
+        entry = next(item for item in catalog.json()["models"] if item["model_id"] == "synthetic-image")
+        self.assertEqual(entry["concurrency_limit"], 1)
+        self.assertEqual(entry["estimated_vram_gb"], 20.0)
+        self.assertEqual(response.status_code, 200, response.text)
+        estimate = response.json()
+        self.assertGreater(estimate["estimated_wall_seconds"], 0)
+        self.assertGreaterEqual(estimate["estimated_compute_seconds"], estimate["estimated_wall_seconds"])
+        self.assertEqual(estimate["concurrency_limit"], 1)
+        self.assertTrue(any("width exceeds" in warning for warning in estimate["warnings"]))
+        self.assertTrue(any("concurrency waves" in warning for warning in estimate["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()
