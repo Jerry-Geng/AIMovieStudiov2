@@ -241,7 +241,7 @@ LTV-XX [x] 功能名称，commit abcdef0，验证 测试命令
 - [x] LTV-92 对话创作工作区。围绕项目原文、选定章节和用户指令建立可持续的创作会话；显示来源范围、消息历史和上下文状态，支持续写、改编、删改和提问，不能因聊天自动写入项目或启动生成任务。验收要求是会话可恢复、上下文范围明确、长文按章节/窗口加载、失败可重试且不丢消息。对应 commit：`7d273d1`；Dify 多轮会话修复：`a2c7ec2`。
 - [x] LTV-93 小说改编剧本生成。将选定原文范围按可配置的场景/镜头粒度生成结构化剧本草稿，提供原文引用、场景和对白校对、重新生成单场以及版本差异；生成必须经过人工确认，不直接覆盖正式剧本。验收要求是无模型/模型失败时明确报错，不伪造生成结果，草稿可保存和恢复。对应 commit：`7566deb`。
 - [x] LTV-94 剧本审批与现有生产链路衔接。把已审核的剧本草稿显式转换为现有场景/镜头计划，复用资产匹配、提示词编译、分镜和任务中心；保留原文来源、草稿版本和应用记录，重复应用必须幂等。验收要求是未审批草稿不能进入生成，单场景可应用/撤销，旧项目数据不被覆盖。对应 commit：`21256eb`。
-- [ ] LTV-95 统一创作入口与模型适配。将原文、对话、剧本、资产和分镜入口收敛到项目工作台；支持已配置的 OpenAI-compatible、本地 Ollama/Qwen 或其他文本驱动，明确显示服务可用性和上下文限制。验收要求是同一项目可从原文一路走到可审核分镜，驱动不可用时保留草稿状态并提供重试。
+- [x] LTV-95 统一创作入口与模型适配。将原文、对话、剧本、资产和分镜入口收敛到项目工作台；支持已配置的 OpenAI-compatible、本地 Ollama/Qwen 或其他文本驱动，明确显示服务可用性和上下文限制。验收要求是同一项目可从原文一路走到可审核分镜，驱动不可用时保留草稿状态并提供重试。对应 commit：`a620b7c`。
 
 #### LTV-91/LTV-92 使用与模型配置
 
@@ -276,6 +276,8 @@ Dify Chatflow 应提供名为 `context`（或由 `CREATION_DIFY_INPUT_CONTEXT_KE
 点击对话创作面板中的“生成剧本草稿”会以当前原文/章节范围生成候选分场，草稿默认是 `pending`，包含场景、镜头、对白和 `source_quote`，不会写入正式场景或启动生成。每场可点击“重生成本场”并填写改写要求；每次重生成递增草稿 revision，旧版本保留，可通过差异接口比较。相关接口为 `POST /api/creation/{project_id}/sessions/{session_id}/screenplay-drafts`、`POST /api/creation/{project_id}/drafts/{draft_id}/scenes/{scene_number}/regenerate`、`GET /api/creation/{project_id}/drafts/{draft_id}/diff`。LTV-94 完成前，草稿没有进入正式生产链路的写入权限。
 
 草稿在面板中点击“批准”后才可“应用到项目”。应用会追加带有 `creation_draft_id`、revision、原文 source/chapter 信息的场景和镜头，并复用现有场景配方、剧本 breakdown、资产匹配和后续任务入口；不会覆盖旧场景，也不会自动生成画面或视频。同一草稿 revision 的同一场景重复应用会返回已存在的应用记录，不重复创建。应用记录可以逐场撤销；如果该场景已经有生成媒体，后端会拒绝危险撤销，避免误删用户产物。相关接口为 `POST /api/creation/{project_id}/drafts/{draft_id}/approve`、`POST /api/creation/{project_id}/drafts/{draft_id}/apply` 和 `POST /api/creation/{project_id}/drafts/{draft_id}/applications/{application_id}/undo`。
+
+创作面板打开时会探测模型服务：本地兼容服务检查 `/models`，Dify 检查 `/v1/parameters`；状态会显示为 `available`、`unreachable`、`unauthorized` 或 `not_configured`。探测失败只影响提示，不会删除会话或草稿；恢复服务后重新打开面板即可重试。上下文上限由后端返回，当前默认值为 30,000 字符。
 
 ### 模型资源预估使用说明
 
