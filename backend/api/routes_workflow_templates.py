@@ -24,7 +24,7 @@ import aiohttp
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from api import routes_projects, routes_settings
+from api import routes_settings
 from core.security import redact_sensitive
 
 
@@ -181,8 +181,8 @@ def _validate_project_id(project_id: str) -> str:
     value = project_id.strip()
     if not value or value in {".", ".."} or "/" in value or "\\" in value:
         raise HTTPException(status_code=400, detail=f"Invalid project id: {project_id}")
-    project_dir = (routes_projects.VAULT_DIR / value).resolve()
-    if project_dir.parent != routes_projects.VAULT_DIR.resolve() or not project_dir.is_dir():
+    project_dir = (VAULT_DIR / value).resolve()
+    if project_dir.parent != VAULT_DIR.resolve() or not project_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Project '{value}' not found")
     return value
 

@@ -4098,6 +4098,318 @@ export async function uploadScreenplay(projectId: string, file: File, allowDupli
   return resp.json();
 }
 
+// =============================================================================
+// Novel / source text library
+// =============================================================================
+
+export interface SourceTextChapter {
+  chapter_id: string;
+  title: string;
+  start_char: number;
+  end_char: number;
+  char_count: number;
+}
+
+export interface SourceTextRecord {
+  source_id: string;
+  title: string;
+  filename: string;
+  format: "txt" | "md" | "fountain" | "text" | string;
+  sha256: string;
+  byte_count: number;
+  char_count: number;
+  chapter_count: number;
+  chapters: SourceTextChapter[];
+  created_at: string;
+  updated_at: string;
+  storage_path?: string;
+}
+
+export interface SourceTextContentResponse {
+  project_id: string;
+  source: SourceTextRecord;
+  chapter: SourceTextChapter | null;
+  text: string;
+  char_count: number;
+}
+
+const sourceTextUrl = (projectId: string, suffix = "") =>
+  `${API_BASE}/source-text/${encodeURIComponent(projectId)}${suffix}`;
+
+async function sourceTextError(response: Response, fallback: string): Promise<Error> {
+  const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const detail = payload?.detail;
+  if (typeof detail === "string") return new Error(detail);
+  if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") {
+    return new Error(detail.message);
+  }
+  return new Error(`${fallback} (HTTP ${response.status})`);
+}
+
+export async function fetchSourceTexts(projectId: string): Promise<{ project_id: string; sources: SourceTextRecord[] }> {
+  const response = await fetch(sourceTextUrl(projectId), { cache: "no-store" });
+  if (!response.ok) throw await sourceTextError(response, "无法加载原文源库");
+  return response.json();
+}
+
+export async function fetchSourceTextContent(
+  projectId: string,
+  sourceId: string,
+  chapterId?: string,
+): Promise<SourceTextContentResponse> {
+  const params = chapterId ? `?chapter_id=${encodeURIComponent(chapterId)}` : "";
+  const response = await fetch(sourceTextUrl(projectId, `/${encodeURIComponent(sourceId)}/content${params}`), { cache: "no-store" });
+  if (!response.ok) throw await sourceTextError(response, "无法读取原文");
+  return response.json();
+}
+
+export async function createSourceText(
+  projectId: string,
+  input: { title?: string; filename?: string; text: string; allow_duplicate?: boolean },
+): Promise<{ project_id: string; source: SourceTextRecord }> {
+  const response = await fetch(sourceTextUrl(projectId), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await sourceTextError(response, "无法保存原文");
+  return response.json();
+}
+
+export async function uploadSourceText(
+  projectId: string,
+  file: File,
+  options: { title?: string; allowDuplicate?: boolean } = {},
+): Promise<{ project_id: string; source: SourceTextRecord }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options.title) formData.append("title", options.title);
+  formData.append("allow_duplicate", String(options.allowDuplicate ?? false));
+  const response = await fetch(sourceTextUrl(projectId, "/upload"), { method: "POST", body: formData });
+  if (!response.ok) throw await sourceTextError(response, "无法上传原文");
+  return response.json();
+}
+
+export async function deleteSourceText(
+  projectId: string,
+  sourceId: string,
+  expectedUpdatedAt?: string,
+): Promise<{ status: string; project_id: string; source_id: string }> {
+  const response = await fetch(sourceTextUrl(projectId, `/${encodeURIComponent(sourceId)}`), {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: expectedUpdatedAt ? JSON.stringify({ expected_updated_at: expectedUpdatedAt }) : undefined,
+  });
+  if (!response.ok) throw await sourceTextError(response, "无法删除原文");
+  return response.json();
+}
+
+// =============================================================================
+// Novel creation conversations
+// =============================================================================
+
+export interface CreationMessage {
+  message_id: string;
+  role: "user" | "assistant";
+  content: string;
+  source_id?: string | null;
+  chapter_id?: string | null;
+  provider?: string;
+  model?: string;
+  usage?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface CreationSession {
+  session_id: string;
+  project_id: string;
+  title: string;
+  source_id: string | null;
+  chapter_id: string | null;
+  system_instruction: string;
+  messages: CreationMessage[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreationConfig {
+  provider: string;
+  base_url: string;
+  model: string;
+  configured: boolean;
+  available: boolean | null;
+  status: string;
+  context_limit_chars: number;
+  local_first: boolean;
+}
+
+const creationUrl = (projectId: string, suffix = "") =>
+  `${API_BASE}/creation/${encodeURIComponent(projectId)}${suffix}`;
+
+async function creationError(response: Response, fallback: string): Promise<Error> {
+  const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const detail = payload?.detail;
+  if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") return new Error(detail.message);
+  if (typeof detail === "string") return new Error(detail);
+  return new Error(`${fallback} (HTTP ${response.status})`);
+}
+
+export async function fetchCreationConfig(projectId: string): Promise<{ project_id: string; llm: CreationConfig }> {
+  const response = await fetch(creationUrl(projectId, "/config"), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取创作模型配置");
+  return response.json();
+}
+
+export async function fetchCreationSessions(projectId: string): Promise<{ project_id: string; sessions: CreationSession[] }> {
+  const response = await fetch(creationUrl(projectId, "/sessions"), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取创作对话");
+  return response.json();
+}
+
+export async function createCreationSession(
+  projectId: string,
+  input: { title?: string; source_id?: string; chapter_id?: string; system_instruction?: string } = {},
+): Promise<{ project_id: string; session: CreationSession }> {
+  const response = await fetch(creationUrl(projectId, "/sessions"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "无法创建创作对话");
+  return response.json();
+}
+
+export async function sendCreationMessage(
+  projectId: string,
+  sessionId: string,
+  input: { content: string; source_id?: string; chapter_id?: string; context_chars?: number },
+): Promise<{ project_id: string; session: CreationSession; message: CreationMessage; context: { source_id: string; chapter_id: string | null; char_count: number } | null }> {
+  const response = await fetch(creationUrl(projectId, `/sessions/${encodeURIComponent(sessionId)}/messages`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "创作模型调用失败");
+  return response.json();
+}
+
+export interface ScreenplayDraftShot {
+  shot_number: number;
+  shot_type: string;
+  description: string;
+  action: string;
+  dialogue: { character: string; parenthetical: string; text: string }[];
+  transition: string;
+  source_quote: string;
+}
+
+export interface ScreenplayDraftScene {
+  scene_number: number;
+  heading: string;
+  location: string;
+  time_of_day: string;
+  action: string;
+  source_quote: string;
+  characters: string[];
+  shots: ScreenplayDraftShot[];
+}
+
+export interface ScreenplayDraft {
+  draft_id: string;
+  project_id: string;
+  session_id: string;
+  source_id: string | null;
+  chapter_id: string | null;
+  status: "pending" | "approved" | "partially_applied" | "applied" | "rejected";
+  instruction: string;
+  provider: string;
+  model: string;
+  usage: Record<string, unknown>;
+  revision?: number;
+  applications?: { application_id: string; application_key: string; revision: number; scene_number: number; scene_id: string; shot_ids: string[]; status: "applied" | "undone"; applied_at: string; undone_at?: string }[];
+  content: { title: string; logline: string; source: { source_id: string | null; chapter_id: string | null }; scenes: ScreenplayDraftScene[] };
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchCreationDrafts(projectId: string, sessionId?: string): Promise<{ project_id: string; drafts: ScreenplayDraft[] }> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const response = await fetch(creationUrl(projectId, `/drafts${query}`), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取剧本草稿");
+  return response.json();
+}
+
+export async function createScreenplayDraft(
+  projectId: string,
+  sessionId: string,
+  input: { source_id?: string; chapter_id?: string; instruction?: string; scene_count?: number; shots_per_scene?: number; context_chars?: number } = {},
+): Promise<{ project_id: string; draft: ScreenplayDraft }> {
+  const response = await fetch(creationUrl(projectId, `/sessions/${encodeURIComponent(sessionId)}/screenplay-drafts`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "无法生成剧本草稿");
+  return response.json();
+}
+
+export async function regenerateScreenplayScene(
+  projectId: string,
+  draftId: string,
+  sceneNumber: number,
+  input: { source_id?: string; chapter_id?: string; instruction?: string; shots_per_scene?: number; context_chars?: number } = {},
+): Promise<{ project_id: string; draft: ScreenplayDraft }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/scenes/${sceneNumber}/regenerate`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "无法重新生成场景");
+  return response.json();
+}
+
+export interface ScreenplayDraftDiff {
+  project_id: string;
+  draft_id: string;
+  from_revision: number;
+  to_revision: number;
+  changes: { scene_number: number | null; before: unknown; after: unknown }[];
+}
+
+export async function fetchScreenplayDraftDiff(projectId: string, draftId: string, fromRevision: number, toRevision?: number): Promise<ScreenplayDraftDiff> {
+  const params = new URLSearchParams({ from_revision: String(fromRevision) });
+  if (toRevision !== undefined) params.set("to_revision", String(toRevision));
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/diff?${params.toString()}`), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取剧本草稿差异");
+  return response.json();
+}
+
+export async function approveScreenplayDraft(projectId: string, draftId: string, expectedRevision?: number): Promise<{ project_id: string; draft: ScreenplayDraft }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/approve`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+  });
+  if (!response.ok) throw await creationError(response, "无法批准剧本草稿");
+  return response.json();
+}
+
+export async function applyScreenplayDraft(projectId: string, draftId: string, sceneNumbers?: number[], expectedRevision?: number): Promise<{ project_id: string; draft: ScreenplayDraft; applied: unknown[]; skipped: unknown[]; idempotent: boolean }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/apply`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...(sceneNumbers ? { scene_numbers: sceneNumbers } : {}), ...(expectedRevision ? { expected_revision: expectedRevision } : {}) }),
+  });
+  if (!response.ok) throw await creationError(response, "无法应用剧本草稿");
+  return response.json();
+}
+
+export async function undoScreenplayApplication(projectId: string, draftId: string, applicationId: string): Promise<{ project_id: string; draft: ScreenplayDraft; application: unknown; idempotent: boolean }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/applications/${encodeURIComponent(applicationId)}/undo`), { method: "POST" });
+  if (!response.ok) throw await creationError(response, "无法撤销剧本应用");
+  return response.json();
+}
+
 /**
  * Render a recorded previs WebM clip to MP4 on the backend using the bundled
  * ffmpeg. The MP4 is stored in the project's video library and can be used as
