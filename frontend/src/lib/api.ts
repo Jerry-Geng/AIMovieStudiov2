@@ -4317,12 +4317,13 @@ export interface ScreenplayDraft {
   session_id: string;
   source_id: string | null;
   chapter_id: string | null;
-  status: "pending" | "approved" | "applied" | "rejected";
+  status: "pending" | "approved" | "partially_applied" | "applied" | "rejected";
   instruction: string;
   provider: string;
   model: string;
   usage: Record<string, unknown>;
   revision?: number;
+  applications?: { application_id: string; application_key: string; revision: number; scene_number: number; scene_id: string; shot_ids: string[]; status: "applied" | "undone"; applied_at: string; undone_at?: string }[];
   content: { title: string; logline: string; source: { source_id: string | null; chapter_id: string | null }; scenes: ScreenplayDraftScene[] };
   created_at: string;
   updated_at: string;
@@ -4377,6 +4378,32 @@ export async function fetchScreenplayDraftDiff(projectId: string, draftId: strin
   if (toRevision !== undefined) params.set("to_revision", String(toRevision));
   const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/diff?${params.toString()}`), { cache: "no-store" });
   if (!response.ok) throw await creationError(response, "无法读取剧本草稿差异");
+  return response.json();
+}
+
+export async function approveScreenplayDraft(projectId: string, draftId: string, expectedRevision?: number): Promise<{ project_id: string; draft: ScreenplayDraft }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/approve`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+  });
+  if (!response.ok) throw await creationError(response, "无法批准剧本草稿");
+  return response.json();
+}
+
+export async function applyScreenplayDraft(projectId: string, draftId: string, sceneNumbers?: number[], expectedRevision?: number): Promise<{ project_id: string; draft: ScreenplayDraft; applied: unknown[]; skipped: unknown[]; idempotent: boolean }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/apply`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...(sceneNumbers ? { scene_numbers: sceneNumbers } : {}), ...(expectedRevision ? { expected_revision: expectedRevision } : {}) }),
+  });
+  if (!response.ok) throw await creationError(response, "无法应用剧本草稿");
+  return response.json();
+}
+
+export async function undoScreenplayApplication(projectId: string, draftId: string, applicationId: string): Promise<{ project_id: string; draft: ScreenplayDraft; application: unknown; idempotent: boolean }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/applications/${encodeURIComponent(applicationId)}/undo`), { method: "POST" });
+  if (!response.ok) throw await creationError(response, "无法撤销剧本应用");
   return response.json();
 }
 

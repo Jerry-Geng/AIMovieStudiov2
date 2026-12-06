@@ -20,9 +20,11 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from api import routes_source_text
+from api import routes_scenes, routes_shots, routes_source_text
 from api.routes_shots import _vault_write_lock
 from core.creation_llm import CreationLLMConfig, CreationLLMError, chat_completion
+from core.schemas.scene import SceneCreateRequest, SceneLighting, SceneMood, SceneTimeOfDay
+from core.schemas.shot import ShotCreateRequest, ShotType
 
 
 router = APIRouter()
@@ -62,6 +64,15 @@ class ScreenplaySceneRegenerateRequest(BaseModel):
     instruction: str = Field(default="只重新设计这一场，保留与前后场景的连续性。", max_length=8000)
     shots_per_scene: int = Field(default=4, ge=1, le=MAX_DRAFT_SHOTS_PER_SCENE)
     context_chars: int = Field(default=DEFAULT_CONTEXT_CHARS, ge=1000, le=MAX_CONTEXT_CHARS)
+
+
+class ScreenplayDraftDecisionRequest(BaseModel):
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+
+
+class ScreenplayDraftApplyRequest(BaseModel):
+    scene_numbers: Optional[list[int]] = Field(default=None, max_length=100)
+    expected_revision: Optional[int] = Field(default=None, ge=1)
 
 
 def _now() -> str:
@@ -339,6 +350,121 @@ def _draft_diff(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str,
     return changes
 
 
+def _enum_or_default(enum_type: Any, value: Any, default: Any) -> Any:
+    candidate = _text(value).lower().replace(" ", "_")
+    for item in enum_type:
+        if item.value == candidate:
+            return item
+    return default
+
+
+def _shot_type(value: Any) -> ShotType:
+    aliases = {
+        "close-up": "close_up", "close up": "close_up", "cu": "close_up",
+        "extreme close-up": "extreme_close_up", "extreme close up": "extreme_close_up", "ecu": "extreme_close_up",
+        "wide shot": "wide", "ws": "wide", "medium shot": "medium", "ms": "medium",
+        "two shot": "two_shot", "ots": "over_the_shoulder", "over the shoulder": "over_the_shoulder",
+    }
+    candidate = _text(value, "medium").lower().replace("_", " ")
+    candidate = aliases.get(candidate, candidate.replace(" ", "_"))
+    try:
+        return ShotType(candidate)
+    except ValueError:
+        return ShotType.MEDIUM
+
+
+def _breakdown_for_scene(scene: dict[str, Any], source_id: Optional[str], chapter_id: Optional[str]) -> list[dict[str, Any]]:
+    breakdown: list[dict[str, Any]] = []
+    for index, shot in enumerate(scene.get("shots", [])):
+        dialogue_blocks = shot.get("dialogue") if isinstance(shot.get("dialogue"), list) else []
+        dialogue_text = "\n".join(
+            f"{_text(item.get('character'), '未命名角色')}：{_text(item.get('text'))}"
+            for item in dialogue_blocks if isinstance(item, dict) and _text(item.get("text"))
+        )
+        action = _text(shot.get("action") or shot.get("description"))
+        breakdown.append({
+            "scene_index": scene.get("scene_number", 1),
+            "shot_type": _shot_type(shot.get("shot_type")).value,
+            "name": f"第 {scene.get('scene_number', 1)} 场·镜头 {index + 1}",
+            "description": _text(shot.get("description") or action),
+            "action": action,
+            "action_lines": [action] if action else [],
+            "dialogue": dialogue_text,
+            "dialogue_blocks": dialogue_blocks,
+            "transition": _text(shot.get("transition")) or None,
+            "visual_direction": _text(shot.get("description") or action),
+            "character_asset_ids": [],
+            "prop_asset_ids": [],
+            "imported_source": {
+                "source_id": source_id,
+                "chapter_id": chapter_id,
+                "source_quote": _text(shot.get("source_quote")),
+            },
+        })
+    return breakdown
+
+
+def _application_key(draft_id: str, revision: int, scene_number: int) -> str:
+    return f"{draft_id}:r{revision}:scene{scene_number}"
+
+
+async def _apply_one_scene(
+    project_id: str,
+    draft: dict[str, Any],
+    scene: dict[str, Any],
+    now: str,
+) -> dict[str, Any]:
+    source_id = draft.get("source_id")
+    chapter_id = draft.get("chapter_id")
+    scene_number = int(scene.get("scene_number", 1))
+    heading = _text(scene.get("heading"), f"INT. 未知地点 - DAY")
+    location = _text(scene.get("location")) or heading
+    name = f"{draft.get('content', {}).get('title', '改编剧本')} · 第 {scene_number} 场"
+    scene_request = SceneCreateRequest(
+        project_id=project_id,
+        name=name[:300],
+        description=_text(scene.get("action"))[:6000] or None,
+        time_of_day=_enum_or_default(SceneTimeOfDay, scene.get("time_of_day"), SceneTimeOfDay.DAY),
+        mood=SceneMood.NEUTRAL,
+        lighting=SceneLighting.NATURAL,
+    )
+    created_scene = await routes_scenes.create_scene(scene_request)
+    breakdown = _breakdown_for_scene(scene, source_id, chapter_id)
+    updated_scene = await routes_scenes.update_scene(project_id, created_scene["id"], {
+        "screenplay_location": location[:300],
+        "screenplay_heading": heading[:300],
+        "script_breakdown": breakdown,
+        "creation_draft_id": draft.get("draft_id"),
+        "creation_draft_revision": draft.get("revision", 1),
+        "creation_source_id": source_id,
+        "creation_chapter_id": chapter_id,
+    })
+
+    shot_ids: list[str] = []
+    for index, shot in enumerate(scene.get("shots", [])):
+        shot_request = ShotCreateRequest(
+            project_id=project_id,
+            scene_id=created_scene["id"],
+            name=f"第 {scene_number} 场·镜头 {index + 1}",
+            shot_type=_shot_type(shot.get("shot_type")),
+            description=_text(shot.get("description") or shot.get("action"))[:6000],
+            script_breakdown_index=index,
+        )
+        created_shot = await routes_shots.create_shot(shot_request)
+        shot_ids.append(created_shot["id"])
+    updated_scene = await routes_scenes.update_scene(project_id, created_scene["id"], {
+        "shot_ids": shot_ids,
+        "updated_at": now,
+    })
+    return {
+        "scene_number": scene_number,
+        "scene_id": created_scene["id"],
+        "shot_ids": shot_ids,
+        "scene": updated_scene,
+        "application_key": _application_key(str(draft.get("draft_id")), int(draft.get("revision", 1)), scene_number),
+    }
+
+
 @router.get("/{project_id}/config")
 async def get_creation_config(project_id: str):
     _project_dir(project_id)
@@ -463,6 +589,135 @@ async def create_screenplay_draft(project_id: str, session_id: str, request: Scr
         drafts = _read_drafts(project_dir)
         _write_drafts(project_dir, [*drafts, draft])
     return {"project_id": project_id, "draft": draft}
+
+
+@router.post("/{project_id}/drafts/{draft_id}/approve")
+async def approve_screenplay_draft(project_id: str, draft_id: str, request: ScreenplayDraftDecisionRequest):
+    project_dir = _project_dir(project_id)
+    async with _vault_write_lock():
+        drafts = _read_drafts(project_dir)
+        draft = next((item for item in drafts if item.get("draft_id") == draft_id), None)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Screenplay draft not found")
+        current_revision = int(draft.get("revision", 1))
+        if request.expected_revision is not None and request.expected_revision != current_revision:
+            raise HTTPException(status_code=409, detail="Screenplay draft revision changed; reload before approving")
+        if draft.get("status") not in {"pending", "approved", "partially_applied", "applied"}:
+            raise HTTPException(status_code=409, detail="Only a pending screenplay draft can be approved")
+        draft["status"] = "approved"
+        draft["approved_revision"] = current_revision
+        draft["approved_at"] = _now()
+        draft["updated_at"] = draft["approved_at"]
+        _write_drafts(project_dir, drafts)
+        result = copy.deepcopy(draft)
+    return {"project_id": project_id, "draft": result}
+
+
+@router.post("/{project_id}/drafts/{draft_id}/reject")
+async def reject_screenplay_draft(project_id: str, draft_id: str, request: ScreenplayDraftDecisionRequest):
+    project_dir = _project_dir(project_id)
+    async with _vault_write_lock():
+        drafts = _read_drafts(project_dir)
+        draft = next((item for item in drafts if item.get("draft_id") == draft_id), None)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Screenplay draft not found")
+        current_revision = int(draft.get("revision", 1))
+        if request.expected_revision is not None and request.expected_revision != current_revision:
+            raise HTTPException(status_code=409, detail="Screenplay draft revision changed; reload before rejecting")
+        if draft.get("applications"):
+            raise HTTPException(status_code=409, detail="A draft with applied scenes cannot be rejected")
+        draft["status"] = "rejected"
+        draft["rejected_at"] = _now()
+        draft["updated_at"] = draft["rejected_at"]
+        _write_drafts(project_dir, drafts)
+        result = copy.deepcopy(draft)
+    return {"project_id": project_id, "draft": result}
+
+
+@router.post("/{project_id}/drafts/{draft_id}/apply")
+async def apply_screenplay_draft(project_id: str, draft_id: str, request: ScreenplayDraftApplyRequest):
+    project_dir = _project_dir(project_id)
+    async with _vault_write_lock():
+        drafts = _read_drafts(project_dir)
+        draft = next((item for item in drafts if item.get("draft_id") == draft_id), None)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Screenplay draft not found")
+        revision = int(draft.get("revision", 1))
+        if request.expected_revision is not None and request.expected_revision != revision:
+            raise HTTPException(status_code=409, detail="Screenplay draft revision changed; reload before applying")
+        if draft.get("status") not in {"approved", "partially_applied", "applied"}:
+            raise HTTPException(status_code=409, detail="Screenplay draft must be approved before applying")
+        all_scenes = [scene for scene in draft.get("content", {}).get("scenes", []) if isinstance(scene, dict)]
+        available_numbers = {int(scene.get("scene_number", 0)) for scene in all_scenes}
+        scene_numbers = request.scene_numbers or sorted(available_numbers)
+        if not scene_numbers or any(number not in available_numbers for number in scene_numbers):
+            raise HTTPException(status_code=422, detail="Requested scene is not present in the screenplay draft")
+        existing_applications = draft.setdefault("applications", [])
+        applied: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        now = _now()
+        for number in scene_numbers:
+            key = _application_key(draft_id, revision, number)
+            existing = next((item for item in existing_applications if item.get("application_key") == key and item.get("status") == "applied"), None)
+            if existing:
+                skipped.append(copy.deepcopy(existing))
+                continue
+            scene = next(item for item in all_scenes if int(item.get("scene_number", 0)) == number)
+            result = await _apply_one_scene(project_id, draft, scene, now)
+            application = {
+                "application_id": f"application-{uuid.uuid4().hex[:24]}",
+                "application_key": key,
+                "revision": revision,
+                "scene_number": number,
+                "scene_id": result["scene_id"],
+                "shot_ids": result["shot_ids"],
+                "status": "applied",
+                "applied_at": now,
+            }
+            existing_applications.append(application)
+            applied.append({**application, "scene": result["scene"]})
+        active_numbers = {int(item.get("scene_number")) for item in existing_applications if item.get("revision") == revision and item.get("status") == "applied"}
+        draft["status"] = "applied" if active_numbers >= available_numbers else "partially_applied"
+        draft["updated_at"] = now
+        _write_drafts(project_dir, drafts)
+        result_draft = copy.deepcopy(draft)
+    return {"project_id": project_id, "draft": result_draft, "applied": applied, "skipped": skipped, "idempotent": not applied and bool(skipped)}
+
+
+@router.post("/{project_id}/drafts/{draft_id}/applications/{application_id}/undo")
+async def undo_screenplay_application(project_id: str, draft_id: str, application_id: str):
+    project_dir = _project_dir(project_id)
+    async with _vault_write_lock():
+        drafts = _read_drafts(project_dir)
+        draft = next((item for item in drafts if item.get("draft_id") == draft_id), None)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Screenplay draft not found")
+        application = next((item for item in draft.get("applications", []) if item.get("application_id") == application_id), None)
+        if application is None:
+            raise HTTPException(status_code=404, detail="Screenplay application not found")
+        if application.get("status") == "undone":
+            return {"project_id": project_id, "draft": draft, "application": application, "idempotent": True}
+        scene_id = application.get("scene_id")
+        scene = next((item for item in routes_scenes._load_scenes(project_id) if item.get("id") == scene_id), None)
+        if scene and scene.get("creation_draft_id") != draft_id:
+            raise HTTPException(status_code=409, detail="Applied scene no longer belongs to this screenplay draft")
+        if scene:
+            created_shots = [item for item in routes_shots._load_shots(project_id) if item.get("id") in set(application.get("shot_ids", []))]
+            has_media = any(item.get("frame_image_path") or item.get("video_clip_path") or item.get("audio_clip_path") or item.get("video_takes") for item in created_shots)
+            if has_media:
+                raise HTTPException(status_code=409, detail="Applied scene already has generated media; remove or archive it manually before undo")
+            await routes_scenes.delete_scene(project_id, scene_id)
+        application["status"] = "undone"
+        application["undone_at"] = _now()
+        active_numbers = {int(item.get("scene_number")) for item in draft.get("applications", []) if item.get("status") == "applied" and item.get("revision") == draft.get("revision")}
+        available_numbers = {int(item.get("scene_number", 0)) for item in draft.get("content", {}).get("scenes", [])}
+        draft["status"] = "partially_applied" if active_numbers else "approved"
+        if active_numbers >= available_numbers:
+            draft["status"] = "applied"
+        draft["updated_at"] = _now()
+        _write_drafts(project_dir, drafts)
+        result = copy.deepcopy(draft)
+    return {"project_id": project_id, "draft": result, "application": copy.deepcopy(application), "idempotent": False}
 
 
 @router.post("/{project_id}/drafts/{draft_id}/scenes/{scene_number}/regenerate")

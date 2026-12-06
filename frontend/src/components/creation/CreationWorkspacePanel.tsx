@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, BookOpen, Bot, Loader2, Plus, Send, X } from "lucide-react";
 import {
+  approveScreenplayDraft,
+  applyScreenplayDraft,
   createScreenplayDraft,
   createCreationSession,
   fetchCreationConfig,
@@ -11,6 +13,7 @@ import {
   fetchSourceTexts,
   regenerateScreenplayScene,
   sendCreationMessage,
+  undoScreenplayApplication,
   type CreationConfig,
   type CreationSession,
   type ScreenplayDraft,
@@ -175,6 +178,44 @@ export function CreationWorkspacePanel({ projectId, onClose, onNotify }: Creatio
     }
   };
 
+  const decideDraft = async (action: "approve" | "apply") => {
+    if (!currentDraft || draftBusy) return;
+    setDraftBusy(true);
+    setError(null);
+    try {
+      const response = action === "approve"
+        ? await approveScreenplayDraft(projectId, currentDraft.draft_id, currentDraft.revision)
+        : await applyScreenplayDraft(projectId, currentDraft.draft_id, undefined, currentDraft.revision);
+      setDrafts((current) => [response.draft, ...current.filter((draft) => draft.draft_id !== response.draft.draft_id)]);
+      setSelectedDraftId(response.draft.draft_id);
+      onNotify?.(action === "approve" ? "剧本草稿已批准，可应用到生产链路" : "已将草稿场景追加到项目，未启动生成", "success");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "无法更新剧本草稿状态";
+      setError(message);
+      onNotify?.(message, "error");
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
+  const undoApplication = async (applicationId: string) => {
+    if (!currentDraft || draftBusy) return;
+    setDraftBusy(true);
+    setError(null);
+    try {
+      const response = await undoScreenplayApplication(projectId, currentDraft.draft_id, applicationId);
+      setDrafts((current) => [response.draft, ...current.filter((draft) => draft.draft_id !== response.draft.draft_id)]);
+      setSelectedDraftId(response.draft.draft_id);
+      onNotify?.("已撤销该草稿应用的场景壳，不影响其他旧场景", "success");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "无法撤销剧本应用";
+      setError(message);
+      onNotify?.(message, "error");
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
   const send = async () => {
     const content = draft.trim();
     if (!content || busy) return;
@@ -228,7 +269,7 @@ export function CreationWorkspacePanel({ projectId, onClose, onNotify }: Creatio
           <main className="flex min-h-0 flex-1 flex-col">
             <div className="flex flex-wrap items-center gap-2 border-b border-studio-border px-4 py-3 sm:px-5"><BookOpen className="h-4 w-4 shrink-0 text-studio-accent" /><select value={sourceId} onChange={(event) => { setSourceId(event.target.value); setChapterId(""); }} className="min-w-0 flex-1 rounded-lg border border-studio-border bg-studio-panel px-2 py-1.5 text-xs text-studio-text outline-none focus:border-studio-accent"><option value="">不使用原文上下文</option>{sources.map((source) => <option key={source.source_id} value={source.source_id}>{source.title}</option>)}</select><select value={chapterId} disabled={!selectedSource} onChange={(event) => setChapterId(event.target.value)} className="max-w-[40%] rounded-lg border border-studio-border bg-studio-panel px-2 py-1.5 text-xs text-studio-text outline-none disabled:opacity-50"><option value="">全文</option>{selectedSource?.chapters.map((chapter) => <option key={chapter.chapter_id} value={chapter.chapter_id}>{chapter.title}</option>)}</select><button type="button" disabled={!currentSession || !sourceId || busy || draftBusy} onClick={() => void generateDraft()} className="flex items-center gap-1.5 rounded-lg border border-violet-300/40 px-2.5 py-1.5 text-[11px] text-violet-200 hover:bg-violet-300/10 disabled:cursor-not-allowed disabled:opacity-50">{draftBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5" />}生成剧本草稿</button></div>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
-              {currentDraft && <section className="rounded-xl border border-violet-300/30 bg-violet-300/5 p-4"><div className="flex items-start justify-between gap-3"><div><div className="text-xs font-semibold text-violet-100">{currentDraft.content.title}</div><div className="mt-1 text-[10px] text-violet-200/70">剧本草稿 · 待审核 · v{currentDraft.revision ?? 1} · {currentDraft.content.scenes.length} 场 · {currentDraft.provider} / {currentDraft.model}</div></div><span className="rounded-full border border-amber-300/30 px-2 py-1 text-[10px] text-amber-200">不可直接入生产</span></div><p className="mt-3 text-xs leading-5 text-studio-text/90">{currentDraft.content.logline}</p><div className="mt-3 space-y-2">{currentDraft.content.scenes.map((scene) => <details key={scene.scene_number} className="rounded-lg border border-studio-border bg-studio-panel/70 p-3" open={scene.scene_number === 1}><summary className="cursor-pointer text-xs font-medium text-studio-text"><span>第 {scene.scene_number} 场 · {scene.heading} · {scene.shots.length} 镜</span><button type="button" disabled={regeneratingScene !== null || busy} onClick={(event) => { event.preventDefault(); void regenerateScene(scene.scene_number); }} className="float-right rounded border border-violet-300/30 px-2 py-0.5 text-[10px] text-violet-200 hover:bg-violet-300/10 disabled:opacity-50">{regeneratingScene === scene.scene_number ? "生成中…" : "重生成本场"}</button></summary><p className="mt-2 text-[11px] leading-5 text-studio-muted">{scene.action}</p><div className="mt-2 space-y-2">{scene.shots.map((shot) => <div key={shot.shot_number} className="rounded-lg border border-studio-border/70 p-2 text-[11px] leading-5"><div className="text-studio-text">{shot.shot_number}. {shot.shot_type} · {shot.description}</div>{shot.action && <div className="mt-1 text-studio-muted">{shot.action}</div>}{shot.dialogue.map((line, index) => <div key={`${shot.shot_number}-${index}`} className="mt-1 text-cyan-200">{line.character}：{line.text}</div>)}</div>)}</div></details>)}</div><div className="mt-3 text-[10px] text-studio-muted">原文范围：{currentDraft.source_id ?? "未指定"} / {currentDraft.chapter_id ?? "全文"}；后续审批后才能应用到正式剧本。</div></section>}
+              {currentDraft && <section className="rounded-xl border border-violet-300/30 bg-violet-300/5 p-4"><div className="flex items-start justify-between gap-3"><div><div className="text-xs font-semibold text-violet-100">{currentDraft.content.title}</div><div className="mt-1 text-[10px] text-violet-200/70">剧本草稿 · {currentDraft.status} · v{currentDraft.revision ?? 1} · {currentDraft.content.scenes.length} 场 · {currentDraft.provider} / {currentDraft.model}</div></div><div className="flex flex-wrap justify-end gap-2"><span className="rounded-full border border-amber-300/30 px-2 py-1 text-[10px] text-amber-200">需人工确认</span>{currentDraft.status === "pending" && <button type="button" disabled={draftBusy} onClick={() => void decideDraft("approve")} className="rounded-lg bg-emerald-500/80 px-2.5 py-1.5 text-[11px] text-white disabled:opacity-50">批准</button>}{(currentDraft.status === "approved" || currentDraft.status === "partially_applied") && <button type="button" disabled={draftBusy} onClick={() => void decideDraft("apply")} className="rounded-lg bg-violet-500/80 px-2.5 py-1.5 text-[11px] text-white disabled:opacity-50">应用到项目</button>}</div></div><p className="mt-3 text-xs leading-5 text-studio-text/90">{currentDraft.content.logline}</p><div className="mt-3 space-y-2">{currentDraft.content.scenes.map((scene) => <details key={scene.scene_number} className="rounded-lg border border-studio-border bg-studio-panel/70 p-3" open={scene.scene_number === 1}><summary className="cursor-pointer text-xs font-medium text-studio-text"><span>第 {scene.scene_number} 场 · {scene.heading} · {scene.shots.length} 镜</span><button type="button" disabled={regeneratingScene !== null || busy || draftBusy} onClick={(event) => { event.preventDefault(); void regenerateScene(scene.scene_number); }} className="float-right rounded border border-violet-300/30 px-2 py-0.5 text-[10px] text-violet-200 hover:bg-violet-300/10 disabled:opacity-50">{regeneratingScene === scene.scene_number ? "生成中…" : "重生成本场"}</button></summary><p className="mt-2 text-[11px] leading-5 text-studio-muted">{scene.action}</p><div className="mt-2 space-y-2">{scene.shots.map((shot) => <div key={shot.shot_number} className="rounded-lg border border-studio-border/70 p-2 text-[11px] leading-5"><div className="text-studio-text">{shot.shot_number}. {shot.shot_type} · {shot.description}</div>{shot.action && <div className="mt-1 text-studio-muted">{shot.action}</div>}{shot.dialogue.map((line, index) => <div key={`${shot.shot_number}-${index}`} className="mt-1 text-cyan-200">{line.character}：{line.text}</div>)}</div>)}</div></details>)}</div>{currentDraft.applications?.some((item) => item.status === "applied") && <div className="mt-3 space-y-1 border-t border-studio-border pt-3"><div className="text-[10px] text-studio-muted">已应用场景（可撤销未生成媒体的场景壳）</div>{currentDraft.applications.filter((item) => item.status === "applied").map((item) => <div key={item.application_id} className="flex items-center justify-between gap-2 text-[11px] text-studio-text"><span>第 {item.scene_number} 场 · {item.scene_id}</span><button type="button" disabled={draftBusy} onClick={() => void undoApplication(item.application_id)} className="rounded border border-red-300/30 px-2 py-1 text-[10px] text-red-200 hover:bg-red-300/10 disabled:opacity-50">撤销</button></div>)}</div>}<div className="mt-3 text-[10px] text-studio-muted">原文范围：{currentDraft.source_id ?? "未指定"} / {currentDraft.chapter_id ?? "全文"}；应用前必须批准，应用只追加项目场景/镜头，不覆盖旧数据。</div></section>}
               {!currentSession ? <div className="flex h-full items-center justify-center text-center text-xs leading-6 text-studio-muted">先选择原文上下文，然后点击“新建”<br />或者直接在下方发送第一条消息。</div> : currentSession.messages.length === 0 ? <div className="flex h-full items-center justify-center text-center text-xs leading-6 text-studio-muted">这是一个空白创作对话。<br />可以问：概括这一章、分析人物动机、设计分场或改写成影视对白。</div> : currentSession.messages.map((message) => <div key={message.message_id} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}><div className={`max-w-[90%] rounded-2xl px-4 py-3 text-xs leading-6 ${message.role === "user" ? "bg-studio-accent text-white" : "border border-studio-border bg-studio-panel text-studio-text"}`}><div className="whitespace-pre-wrap">{message.content}</div>{message.role === "assistant" && message.provider && <div className="mt-2 text-[10px] text-studio-muted">{message.provider} · {message.model}</div>}</div></div>)}
             </div>
             {error && <div className="flex items-start gap-2 border-t border-amber-400/20 bg-amber-400/5 px-4 py-2 text-xs text-amber-200 sm:px-5"><AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{error}</div>}

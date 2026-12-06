@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api import routes_creation, routes_source_text
+from api import routes_creation, routes_scenes, routes_shots, routes_source_text
 from core.creation_llm import CreationLLMError, CreationLLMReply
 
 
@@ -28,6 +28,12 @@ class CreationTest(unittest.TestCase):
         self.vault_patch = patch.object(routes_source_text, "VAULT_DIR", self.root)
         self.vault_patch.start()
         self.addCleanup(self.vault_patch.stop)
+        self.scene_vault_patch = patch.object(routes_scenes, "VAULT_DIR", self.root)
+        self.scene_vault_patch.start()
+        self.addCleanup(self.scene_vault_patch.stop)
+        self.shot_vault_patch = patch.object(routes_shots, "VAULT_DIR", self.root)
+        self.shot_vault_patch.start()
+        self.addCleanup(self.shot_vault_patch.stop)
 
     def _source(self):
         response = self.client.post(
@@ -159,6 +165,49 @@ class CreationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 502, response.text)
         self.assertEqual(response.json()["detail"]["code"], "creation_draft_invalid")
         self.assertEqual(self.client.get("/creation/demo/drafts").json()["drafts"], [])
+
+    def test_approval_apply_is_idempotent_and_undo_is_scoped(self):
+        source = self._source()
+        session = self.client.post(
+            "/creation/demo/sessions",
+            json={"title": "应用测试", "source_id": source["source_id"], "chapter_id": "chapter-001"},
+        ).json()["session"]
+        payload = {
+            "title": "应用测试剧本",
+            "scenes": [{
+                "heading": "INT. 车站 - NIGHT",
+                "location": "车站",
+                "time_of_day": "night",
+                "action": "林默进入车站。",
+                "shots": [{"shot_type": "medium", "description": "林默进入车站。", "action": "林默进入车站。", "dialogue": []}],
+            }],
+        }
+        with patch.object(routes_creation, "chat_completion", return_value=CreationLLMReply(content=json.dumps(payload, ensure_ascii=False), provider="local", model="qwen3:8b", usage={})):
+            draft = self.client.post(
+                f"/creation/demo/sessions/{session['session_id']}/screenplay-drafts",
+                json={"scene_count": 1, "shots_per_scene": 1},
+            ).json()["draft"]
+
+        blocked = self.client.post(f"/creation/demo/drafts/{draft['draft_id']}/apply", json={"scene_numbers": [1]})
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        approved = self.client.post(f"/creation/demo/drafts/{draft['draft_id']}/approve", json={"expected_revision": 1})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        applied = self.client.post(f"/creation/demo/drafts/{draft['draft_id']}/apply", json={"scene_numbers": [1], "expected_revision": 1})
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertEqual(len(applied.json()["applied"]), 1)
+        application_id = applied.json()["applied"][0]["application_id"]
+        repeated = self.client.post(f"/creation/demo/drafts/{draft['draft_id']}/apply", json={"scene_numbers": [1]})
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertTrue(repeated.json()["idempotent"])
+        self.assertEqual(len(repeated.json()["skipped"]), 1)
+        self.assertEqual(len(routes_scenes._load_scenes("demo")), 1)
+        undone = self.client.post(f"/creation/demo/drafts/{draft['draft_id']}/applications/{application_id}/undo")
+        self.assertEqual(undone.status_code, 200, undone.text)
+        self.assertEqual(undone.json()["application"]["status"], "undone")
+        self.assertEqual(routes_scenes._load_scenes("demo"), [])
+        repeated_undo = self.client.post(f"/creation/demo/drafts/{draft['draft_id']}/applications/{application_id}/undo")
+        self.assertEqual(repeated_undo.status_code, 200, repeated_undo.text)
+        self.assertTrue(repeated_undo.json()["idempotent"])
 
 
 if __name__ == "__main__":
