@@ -12,7 +12,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Clapperboard, Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, Network, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal, BookOpen, X } from "lucide-react";
+import { Clapperboard, Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, Network, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal, BookOpen } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -69,7 +69,7 @@ export default function ProjectWorkspacePage() {
   const [showWorkflowShare, setShowWorkflowShare] = useState(false);
   const [showBackups, setShowBackups] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [mobilePanel, setMobilePanel] = useState<"assets" | "scenes" | "inspector" | null>(null);
+  const [mobilePanel, setMobilePanel] = useState<"storyboard" | "assets" | "scenes" | "inspector" | null>("storyboard");
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [canvasDirty, setCanvasDirty] = useState(false);
@@ -109,7 +109,7 @@ export default function ProjectWorkspacePage() {
 
   // Toggle timeline dock — closes if already on the timeline tab, else opens to it
   const handleTimelineToggle = () => {
-    setMobilePanel(null);
+    setMobilePanel("storyboard");
     if (timelineDockOpen && dockTab === "timeline") {
       setTimelineDockOpen(false);
       setStoryboardCollapsed(false);
@@ -120,13 +120,19 @@ export default function ProjectWorkspacePage() {
 
   // Toggle previs dock — closes if already on the previs tab, else opens to it
   const handlePrevisToggle = () => {
-    setMobilePanel(null);
+    setMobilePanel("storyboard");
     if (timelineDockOpen && dockTab === "previs") {
       setTimelineDockOpen(false);
       setStoryboardCollapsed(false);
     } else {
       openDock("previs");
     }
+  };
+
+  const selectMobilePanel = (panel: "storyboard" | "assets" | "scenes" | "inspector") => {
+    setMobilePanel(panel);
+    setTimelineDockOpen(false);
+    setStoryboardCollapsed(false);
   };
 
   const openCanvasNode = useCallback((kind: "asset" | "scene" | "shot", id: string, sceneId?: string | null) => {
@@ -381,11 +387,10 @@ export default function ProjectWorkspacePage() {
       else if (showWorkflowShare) setShowWorkflowShare(false);
       else if (showBackups) setShowBackups(false);
       else if (showHistory) setShowHistory(false);
-      else if (mobilePanel) setMobilePanel(null);
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [mobilePanel, showBackups, showCreation, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSourceText, showSync, showTasks, showUsage, showWorkflowShare]);
+  }, [showBackups, showCreation, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSourceText, showSync, showTasks, showUsage, showWorkflowShare]);
 
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
@@ -400,7 +405,7 @@ export default function ProjectWorkspacePage() {
 
     setCanvasMode(false);
     if (activeStage === "timeline" || activeStage === "delivery") {
-      setMobilePanel(null);
+      setMobilePanel("storyboard");
       setCanvasOpened(false);
       openDock("timeline");
       return;
@@ -418,7 +423,7 @@ export default function ProjectWorkspacePage() {
       setActiveInspector("generate");
       setMobilePanel("inspector");
     } else {
-      setMobilePanel(null);
+      setMobilePanel("storyboard");
     }
   }, [activeStage, setActiveInspector, setTimelineDockOpen]);
 
@@ -663,11 +668,13 @@ export default function ProjectWorkspacePage() {
       )}
 
       {loaded && !canvasMode && (
-        <div className="grid shrink-0 grid-cols-4 gap-1.5 border-b border-studio-border bg-studio-panel/40 px-3 py-2 lg:hidden">
+        <div role="tablist" aria-label="移动端工作区面板" className="grid shrink-0 grid-cols-4 gap-1.5 border-b border-studio-border bg-studio-panel/40 px-3 py-2 lg:hidden">
           <button
             type="button"
-            onClick={() => setMobilePanel("assets")}
-            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-border px-1.5 text-[11px] font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+            role="tab"
+            aria-selected={mobilePanel === "assets"}
+            onClick={() => selectMobilePanel("assets")}
+            className={`flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border px-1.5 text-[11px] font-medium touch-manipulation ${mobilePanel === "assets" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
           >
             <Image className="h-3.5 w-3.5" />
             素材
@@ -675,24 +682,30 @@ export default function ProjectWorkspacePage() {
           </button>
           <button
             type="button"
-            onClick={() => setMobilePanel("scenes")}
-            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-border px-1.5 text-[11px] font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+            role="tab"
+            aria-selected={mobilePanel === "scenes"}
+            onClick={() => selectMobilePanel("scenes")}
+            className={`flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border px-1.5 text-[11px] font-medium touch-manipulation ${mobilePanel === "scenes" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
           >
             <Film className="h-3.5 w-3.5" />
             场景
           </button>
           <button
             type="button"
-            onClick={() => setMobilePanel("inspector")}
-            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-border px-1.5 text-[11px] font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+            role="tab"
+            aria-selected={mobilePanel === "inspector"}
+            onClick={() => selectMobilePanel("inspector")}
+            className={`flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border px-1.5 text-[11px] font-medium touch-manipulation ${mobilePanel === "inspector" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
           >
             <Sparkles className="h-3.5 w-3.5" />
             检查器
           </button>
           <button
             type="button"
-            onClick={() => setMobilePanel(null)}
-            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-accent/70 bg-studio-accent/15 px-1.5 text-[11px] font-medium text-studio-text touch-manipulation"
+            role="tab"
+            aria-selected={mobilePanel === "storyboard"}
+            onClick={() => selectMobilePanel("storyboard")}
+            className={`flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border px-1.5 text-[11px] font-medium touch-manipulation ${mobilePanel === "storyboard" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
           >
             <Clapperboard className="h-3.5 w-3.5" />
             分镜
@@ -782,7 +795,7 @@ export default function ProjectWorkspacePage() {
               {/* Storyboard area (collapses to thumbnail strip) */}
               {!storyboardCollapsed && (
                 <div className="flex-1 overflow-hidden min-h-0 flex flex-col" style={timelineDockOpen ? { height: `${100 - timelineDockHeight}%` } : undefined}>
-                  <div className="flex-1 overflow-hidden min-h-0">
+                  <div className={`flex-1 overflow-hidden min-h-0 ${mobilePanel === "storyboard" ? "" : "hidden"} lg:block`}>
                     <ShotComposer
                       projectId={projectId}
                       onRevealInspector={() => setInspectorCollapsed(false)}
@@ -790,6 +803,17 @@ export default function ProjectWorkspacePage() {
                       onOpenPlan={openPlanEntry}
                       onPlanRequestHandled={clearPlanRequest}
                     />
+                  </div>
+                  <div className={`h-full min-h-0 lg:hidden ${mobilePanel === "storyboard" ? "hidden" : ""}`}>
+                    {mobilePanel === "assets" && (
+                      <div className="h-full overflow-y-auto p-2">
+                        <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} />
+                      </div>
+                    )}
+                    {mobilePanel === "scenes" && (
+                      <ScenePanel projectId={projectId} planRequest={planRequest} onPlanRequestHandled={clearPlanRequest} />
+                    )}
+                    {mobilePanel === "inspector" && <InspectorPanel projectId={projectId} />}
                   </div>
                 </div>
               )}
@@ -911,42 +935,6 @@ export default function ProjectWorkspacePage() {
           </main>
         )}
       </div>
-
-      {mobilePanel && loaded && !canvasMode && (
-        <div className="fixed inset-0 z-[80] lg:hidden">
-          <button
-            type="button"
-            aria-label="关闭移动面板"
-            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
-            onClick={() => setMobilePanel(null)}
-          />
-          <section className="absolute inset-x-0 bottom-0 flex max-h-[82dvh] flex-col rounded-t-2xl border border-studio-border bg-studio-panel shadow-2xl">
-            <div className="flex min-h-14 shrink-0 items-center justify-between border-b border-studio-border px-4">
-              <div>
-                <p className="text-sm font-semibold text-studio-text">{mobilePanel === "assets" ? "素材库" : mobilePanel === "scenes" ? "场景" : "检查器"}</p>
-                <p className="text-[11px] text-studio-muted">向下滑动关闭，面板内容可独立滚动</p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭移动面板"
-                onClick={() => setMobilePanel(null)}
-                className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-studio-muted hover:bg-studio-panelHover hover:text-studio-text touch-manipulation"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-              {mobilePanel === "assets" ? (
-                <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} />
-              ) : mobilePanel === "scenes" ? (
-                <ScenePanel projectId={projectId} planRequest={planRequest} onPlanRequestHandled={clearPlanRequest} />
-              ) : (
-                <InspectorPanel projectId={projectId} />
-              )}
-            </div>
-          </section>
-        </div>
-      )}
 
       {loaded && (
         <WorkflowGuide

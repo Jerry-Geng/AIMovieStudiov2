@@ -626,7 +626,7 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
   };
 
   return (
-    <div className={`min-w-0 w-full border-r border-studio-border shrink-0 bg-studio-panel/30 transition-all duration-200 ${collapsed ? "lg:w-10" : "lg:w-64"} overflow-hidden`}>
+    <div className={`h-full min-w-0 w-full border-r border-studio-border shrink-0 bg-studio-panel/30 transition-all duration-200 ${collapsed ? "lg:w-10" : "lg:w-64"} overflow-hidden`}>
       <div className="flex items-center justify-between p-2">
         {!collapsed && (
           <h2 className="text-xs font-semibold text-studio-muted uppercase tracking-wider">Scenes</h2>
