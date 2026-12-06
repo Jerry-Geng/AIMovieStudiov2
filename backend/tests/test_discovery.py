@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api import routes_discovery, routes_scenes, routes_shots, routes_workflow_templates
+from api import routes_discovery, routes_projects, routes_scenes, routes_shots, routes_workflow_templates
 
 
 class DiscoveryTest(unittest.TestCase):
@@ -51,6 +51,7 @@ class DiscoveryTest(unittest.TestCase):
         self.addCleanup(lambda: self.client_context.__exit__(None, None, None))
         self.patches = [
             patch.object(routes_discovery, "VAULT_DIR", self.root),
+            patch.object(routes_projects, "VAULT_DIR", self.root),
             patch.object(routes_discovery, "TEMPLATES_DIR", self.template_root),
             patch.object(routes_scenes, "VAULT_DIR", self.root),
             patch.object(routes_shots, "VAULT_DIR", self.root),
