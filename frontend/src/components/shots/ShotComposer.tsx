@@ -510,6 +510,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
               <p className="text-xs text-studio-muted/50 mt-1 mb-4">Create your first shot to start the storyboard</p>
               <button
                 onClick={() => setShowCreate(true)}
+                data-guide="new-shot"
                 disabled={!selectedSceneId}
                 className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-studio-accent hover:bg-studio-accentHover text-white transition-colors disabled:opacity-40"
               >

@@ -55,9 +55,9 @@ function stateIndex({
   return GUIDE_STEPS.length;
 }
 
-function targetForStep(step: GuideStep, screenplayImportOpen: boolean) {
+function targetForStep(step: GuideStep, screenplayImportOpen: boolean, hasScript: boolean) {
   if (step === "import") return screenplayImportOpen ? "screenplay-upload" : "screenplay-import";
-  if (step === "drafts") return "create-drafts";
+  if (step === "drafts") return hasScript ? "create-drafts" : "new-shot";
   if (step === "select-shot") return "first-shot";
   if (step === "frame") return "generate-frame";
   if (step === "video") return "generate-video";
@@ -110,7 +110,8 @@ export function WorkflowGuide({
   );
   const currentIndex = Math.min(manualIndex ?? dataIndex, GUIDE_STEPS.length);
   const currentStep = currentIndex < GUIDE_STEPS.length ? GUIDE_STEPS[currentIndex] : null;
-  const targetName = currentStep ? targetForStep(currentStep, screenplayImportOpen) : null;
+  const hasScript = useMemo(() => hasScriptBreakdown(scenes), [scenes]);
+  const targetName = currentStep ? targetForStep(currentStep, screenplayImportOpen, hasScript) : null;
 
   const focusTarget = useCallback(() => {
     if (!targetName) return false;
@@ -203,7 +204,8 @@ export function WorkflowGuide({
       if (screenplayImportOpen) focusTarget();
       else onOpenImport();
     } else if (currentStep === "drafts") {
-      createDraftShots();
+      if (hasScript) createDraftShots();
+      else focusTarget();
     } else if (currentStep === "select-shot") {
       onOpenFirstShot();
     } else if (currentStep === "frame") {
@@ -227,8 +229,10 @@ export function WorkflowGuide({
     },
     drafts: {
       title: "第二步：把剧本镜头变成生产分镜",
-      body: "剧本镜头是文字计划，生产分镜才可以绑定角色、场景和参考图。这个按钮只创建草稿，不会生成图片。",
-      action: "创建草稿分镜",
+      body: hasScript
+        ? "剧本镜头是文字计划，生产分镜才可以绑定角色、场景和参考图。这个按钮只创建草稿，不会生成图片。"
+        : "当前项目没有剧本拆分。先在左侧选中一个场景，再新建第一张生产分镜；它同样不会立即生成图片。",
+      action: hasScript ? "创建草稿分镜" : "定位新建镜头",
       done: "右侧出现可生成的分镜卡片",
     },
     "select-shot": {
