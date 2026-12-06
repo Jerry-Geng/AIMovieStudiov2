@@ -30,6 +30,7 @@ import { DiscoveryPanel } from "@/components/shared/DiscoveryPanel";
 import { useWorkspaceFeedback } from "@/components/shared/WorkspaceFeedback";
 import { normalizeWorkspaceStage, WorkspaceStageNav, type WorkspaceStage } from "@/components/workspace/WorkspaceStageNav";
 import { touchRecentProject } from "@/lib/recentProjects";
+import { WorkflowGuide } from "@/components/onboarding/WorkflowGuide";
 
 export default function ProjectWorkspacePage() {
   const params = useParams();
@@ -250,6 +251,21 @@ export default function ProjectWorkspacePage() {
     setShots(nextShots);
     setScenes(nextScenes);
   }, [projectId, setAssets, setScenes, setShots]);
+
+  const openGuideFirstShot = useCallback(() => {
+    const firstShot = [...shots].sort((a, b) => (a.sequence_order ?? 0) - (b.sequence_order ?? 0))[0];
+    if (!firstShot) return;
+    setSelectedSceneId(firstShot.scene_id);
+    setSelectedShotId(firstShot.id);
+    setActiveInspector("shot");
+    setInspectorCollapsed(false);
+  }, [setActiveInspector, setInspectorCollapsed, setSelectedSceneId, setSelectedShotId, shots]);
+
+  const openGuideVideoQueue = useCallback(() => {
+    setDockTab("previs");
+    setTimelineDockOpen(true);
+    setStoryboardCollapsed(true);
+  }, [setTimelineDockOpen]);
 
   const selectStage = useCallback((stage: WorkspaceStage) => {
     if (canvasDirty && stage !== activeStage && !window.confirm("画布仍有未保存更改，确认离开当前阶段吗？")) {
@@ -474,6 +490,7 @@ export default function ProjectWorkspacePage() {
           {/* Screenplay import */}
           <button
             onClick={() => setShowScreenplayImport(true)}
+            data-guide="screenplay-import"
             className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:flex"
             title="Import Fountain screenplay"
           >
@@ -802,6 +819,17 @@ export default function ProjectWorkspacePage() {
           </main>
         )}
       </div>
+
+      {loaded && (
+        <WorkflowGuide
+          projectId={projectId}
+          scenes={scenes}
+          shots={shots}
+          onOpenImport={() => setShowScreenplayImport(true)}
+          onOpenFirstShot={openGuideFirstShot}
+          onOpenVideoQueue={openGuideVideoQueue}
+        />
+      )}
 
       {/* Settings Modal */}
       {showHistory && <ProjectHistoryPanel projectId={projectId} onClose={() => setShowHistory(false)} />}

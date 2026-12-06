@@ -735,6 +735,7 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
         <button
           type="button"
           onClick={() => void handleCreateAllDraftShots()}
+          data-guide="create-drafts"
           disabled={creatingDraftShotsSceneId !== null || bulkDeleteOpen || deleteConfirm !== null}
           className="mb-2 w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-studio-accent/30 bg-studio-accent/10 text-studio-accent text-[10px] font-medium hover:bg-studio-accent/20 disabled:opacity-50 transition-colors"
           title="Create draft storyboard shots from every imported scene; matching shots are skipped and no images are generated."

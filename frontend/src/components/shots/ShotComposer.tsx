@@ -406,7 +406,10 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                   onClick={() => {
                     const newId = selectedShotId === shot.id ? null : shot.id;
                     setSelectedShotId(newId);
-                    if (newId) useStudioStore.getState().setActiveInspector("shot");
+                    if (newId) {
+                      useStudioStore.getState().setActiveInspector("shot");
+                      onRevealInspector();
+                    }
                   }}
                   className={`group relative rounded-xl border cursor-pointer transition-all overflow-hidden ${
                     selectedShotId === shot.id

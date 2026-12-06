@@ -55,6 +55,16 @@ function buildScenePlans(
   });
 }
 
+function shotHasReferenceImages(shot: ShotResponse): boolean {
+  const recipe = shot.generation_recipe || {};
+  const params = recipe.params || {};
+  const linked = params.linked_reference_paths;
+  const recipeRefs = recipe.reference_paths;
+  return (Array.isArray(linked) && linked.length > 0)
+    || (Array.isArray(recipeRefs) && recipeRefs.length > 0)
+    || (Array.isArray(shot.assets) && shot.assets.length > 0);
+}
+
 function queueStatusLabel(status: ProjectQueueState["status"] | ProjectQueueState["scenes"][number]["status"]): string {
   return status === "running" ? "运行中"
     : status === "paused" ? "已暂停"
@@ -80,7 +90,7 @@ export function ProjectBatchQueues({
 }) {
   const {
     imageDrivers, videoDrivers,
-    selectedStoryboardDriver, selectedVideoDriver, setSelectedVideoDriver,
+    selectedStoryboardDriver, selectedVideoDriver, setSelectedStoryboardDriver, setSelectedVideoDriver,
   } = useStudioStore();
   const currentProjectRef = useRef(projectId);
   currentProjectRef.current = projectId;
@@ -120,7 +130,10 @@ export function ProjectBatchQueues({
   const fallbackDrivers = (kind: SceneQueueKind) => {
     const primary = kind === "frame" ? frameModelId : selectedVideo?.driver_id;
     const drivers = kind === "frame" ? availableImageDrivers : availableVideoDrivers;
-    return drivers.filter((driver) => driver.driver_id !== primary);
+    const referencesRequired = kind === "frame" && projectShots.some(shotHasReferenceImages);
+    return drivers.filter((driver) => driver.driver_id !== primary && (
+      !referencesRequired || driver.supported_features?.includes("image_to_image")
+    ));
   };
   const ordered = useMemo(() => orderedScenes(scenes.filter((scene) => scene.project_id === projectId)), [scenes, projectId]);
   const framePlans = useMemo(
@@ -139,6 +152,18 @@ export function ProjectBatchQueues({
     () => storyboardOpen && haveProjectShots ? buildStoryboardSheetRows(projectId, ordered, projectShots, queues) : [],
     [storyboardOpen, haveProjectShots, projectId, ordered, projectShots, queues],
   );
+
+  useEffect(() => {
+    if (!projectShots.some(shotHasReferenceImages)) return;
+    const selected = imageDrivers.find((driver) => driver.driver_id === selectedStoryboardDriver);
+    if (selected?.supported_features?.includes("image_to_image")) return;
+    const preferred = imageDrivers.find((driver) => (
+      driver.driver_id === "qwen_image_edit" && driver.supported_features?.includes("image_to_image")
+    ));
+    if (preferred && preferred.driver_id !== selectedStoryboardDriver) {
+      setSelectedStoryboardDriver(preferred.driver_id);
+    }
+  }, [imageDrivers, projectShots, selectedStoryboardDriver, setSelectedStoryboardDriver]);
 
   const refreshShots = useCallback(async () => {
     const request = ++shotsRequest.current;
@@ -237,6 +262,12 @@ export function ProjectBatchQueues({
       }
       if (kind === "frame") {
         if (!frameModelId) throw new Error("尚未选择分镜图模型");
+        const plannedShotIds = new Set(plans.flatMap((plan) => plan.shotIds));
+        const referencesRequired = freshShots.some((shot) => plannedShotIds.has(shot.id) && shotHasReferenceImages(shot));
+        const selectedImage = imageDrivers.find((driver) => driver.driver_id === frameModelId);
+        if (referencesRequired && !selectedImage?.supported_features?.includes("image_to_image")) {
+          throw new Error("当前待生成镜头包含参考图，但所选模型不支持参考图。请使用 Qwen Image Edit (ComfyUI) 或先移除镜头参考素材。");
+        }
         setQueueSnapshot(kind, await startProjectQueue(projectId, kind, {
           modelId: frameModelId,
           fallbackModelIds: fallbackModelIds.frame.filter((modelId) => modelId !== frameModelId),
