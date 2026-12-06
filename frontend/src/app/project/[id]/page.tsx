@@ -255,17 +255,24 @@ export default function ProjectWorkspacePage() {
   const openGuideFirstShot = useCallback(() => {
     const firstShot = [...shots].sort((a, b) => (a.sequence_order ?? 0) - (b.sequence_order ?? 0))[0];
     if (!firstShot) return;
+    setTimelineDockOpen(false);
+    setStoryboardCollapsed(false);
     setSelectedSceneId(firstShot.scene_id);
     setSelectedShotId(firstShot.id);
     setActiveInspector("shot");
     setInspectorCollapsed(false);
-  }, [setActiveInspector, setInspectorCollapsed, setSelectedSceneId, setSelectedShotId, shots]);
+  }, [setActiveInspector, setInspectorCollapsed, setSelectedSceneId, setSelectedShotId, setStoryboardCollapsed, setTimelineDockOpen, shots]);
 
   const openGuideVideoQueue = useCallback(() => {
-    setDockTab("previs");
+    setTimelineDockOpen(false);
+    setStoryboardCollapsed(false);
+  }, [setDockTab, setStoryboardCollapsed, setTimelineDockOpen]);
+
+  const openGuideTimeline = useCallback(() => {
+    setDockTab("timeline");
     setTimelineDockOpen(true);
     setStoryboardCollapsed(true);
-  }, [setTimelineDockOpen]);
+  }, [setStoryboardCollapsed, setTimelineDockOpen]);
 
   const selectStage = useCallback((stage: WorkspaceStage) => {
     if (canvasDirty && stage !== activeStage && !window.confirm("画布仍有未保存更改，确认离开当前阶段吗？")) {
@@ -460,6 +467,7 @@ export default function ProjectWorkspacePage() {
           {/* Timeline dock toggle */}
           <button
             onClick={handleTimelineToggle}
+            data-guide="timeline-toggle"
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
               timelineDockOpen && dockTab === "timeline"
                 ? "bg-studio-accent text-white"
@@ -825,9 +833,13 @@ export default function ProjectWorkspacePage() {
           projectId={projectId}
           scenes={scenes}
           shots={shots}
+          selectedShotId={selectedShotId}
+          screenplayImportOpen={showScreenplayImport}
+          timelineDockOpen={timelineDockOpen}
           onOpenImport={() => setShowScreenplayImport(true)}
           onOpenFirstShot={openGuideFirstShot}
           onOpenVideoQueue={openGuideVideoQueue}
+          onOpenTimeline={openGuideTimeline}
         />
       )}
 

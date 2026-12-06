@@ -158,6 +158,8 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Upload area */}
           <div
+            data-guide="screenplay-upload"
+            tabIndex={0}
             onClick={() => fileRef.current?.click()}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
@@ -189,6 +191,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
               Or paste screenplay text
             </label>
             <textarea
+              data-guide="screenplay-text"
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
@@ -204,6 +207,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
           {/* Preview button */}
           <div className="flex items-center gap-2">
             <button
+              data-guide="screenplay-preview"
               onClick={handlePreview}
               disabled={!text.trim() || loading}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-studio-panel border border-studio-border text-studio-text hover:bg-studio-panelHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -434,6 +438,7 @@ export function ScreenplayImportModal({ projectId, onClose }: ScreenplayImportMo
               Cancel
             </button>
             <button
+              data-guide="screenplay-import-submit"
               onClick={handleImport}
               disabled={!text.trim() || importing || !preview || (preview.already_imported && !allowDuplicate)}
               className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-studio-accent text-white hover:bg-studio-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"

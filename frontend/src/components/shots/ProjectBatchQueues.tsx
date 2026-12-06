@@ -467,6 +467,7 @@ export function ProjectBatchQueues({
           </label>
           <button
             type="button"
+            data-guide={kind === "video" ? "generate-video" : undefined}
             onClick={() => { void runQueue(kind); }}
             disabled={disabled || (kind === "frame" ? !frameModelId || framePlans.length === 0 : !selectedVideo || videoPlans.length === 0)}
             className="rounded-lg bg-studio-accent px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-studio-accentHover disabled:cursor-not-allowed disabled:opacity-40"

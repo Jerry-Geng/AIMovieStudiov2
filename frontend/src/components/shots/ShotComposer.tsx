@@ -397,6 +397,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                 return (
                 <div
                   key={shot.id}
+                  data-guide={idx === 0 ? "first-shot" : undefined}
                   draggable
                   onDragStart={(e) => handleDragStart(e, shot.id)}
                   onDragEnd={handleDragEnd}

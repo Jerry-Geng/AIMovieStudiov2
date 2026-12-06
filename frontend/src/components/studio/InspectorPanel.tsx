@@ -26,7 +26,7 @@ export function InspectorPanel({ projectId }: { projectId: string }) {
   const selectedShot = sortedShots.find((s) => s.id === selectedShotId);
 
   return (
-    <div className="h-full flex flex-col bg-studio-panel/30 border-r border-studio-border">
+    <div data-guide="shot-inspector" className="h-full flex flex-col bg-studio-panel/30 border-r border-studio-border">
       {/* Inspector tab bar */}
       <div className="flex items-center gap-0.5 px-2 pt-2 pb-1 border-b border-studio-border bg-studio-panel/50 shrink-0">
         {INSPECTOR_TABS.map((tab) => {

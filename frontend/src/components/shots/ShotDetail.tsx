@@ -384,7 +384,7 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
 
             <div className="flex items-center gap-2 mb-2">
               <label className="text-[10px] text-studio-muted whitespace-nowrap">Model:</label>
-              <div className="flex-1">
+              <div data-guide="frame-model" className="flex-1">
                 <ModelSelector
                   drivers={imageDrivers}
                   value={selectedStoryboardDriver}
@@ -460,6 +460,7 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
             </div>
 
             <button
+              data-guide="generate-frame"
               onClick={handleGenerateFrame}
               disabled={busy || (!prompt.trim() && shot.generation_recipe?.params?.horizontal_angle == null)}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-studio-accent hover:bg-studio-accentHover disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium rounded-lg transition-all"
