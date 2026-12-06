@@ -6,12 +6,13 @@ import { useStudioStore } from "@/lib/store";
 import { getDrivers, fetchAssets, fetchShots, fetchScenes, type AssetUsageTarget, type DiscoveryResult, type ProjectTask } from "@/lib/api";
 import { AssetLibrary } from "@/components/library/MediaLibrary";
 import { ShotComposer } from "@/components/shots/ShotComposer";
+import { ScenePanel } from "@/components/shots/ScenePanel";
 import { InspectorPanel } from "@/components/studio/InspectorPanel";
 import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, Network, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal, BookOpen, X } from "lucide-react";
+import { Clapperboard, Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, Network, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal, BookOpen, X } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -68,7 +69,7 @@ export default function ProjectWorkspacePage() {
   const [showWorkflowShare, setShowWorkflowShare] = useState(false);
   const [showBackups, setShowBackups] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [mobilePanel, setMobilePanel] = useState<"assets" | "inspector" | null>(null);
+  const [mobilePanel, setMobilePanel] = useState<"assets" | "scenes" | "inspector" | null>(null);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [canvasDirty, setCanvasDirty] = useState(false);
@@ -662,11 +663,11 @@ export default function ProjectWorkspacePage() {
       )}
 
       {loaded && !canvasMode && (
-        <div className="mobile-scroll-x flex shrink-0 items-center gap-2 overflow-x-auto border-b border-studio-border bg-studio-panel/40 px-3 py-2 lg:hidden">
+        <div className="grid shrink-0 grid-cols-4 gap-1.5 border-b border-studio-border bg-studio-panel/40 px-3 py-2 lg:hidden">
           <button
             type="button"
             onClick={() => setMobilePanel("assets")}
-            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 text-xs font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-border px-1.5 text-[11px] font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
           >
             <Image className="h-3.5 w-3.5" />
             素材
@@ -674,27 +675,27 @@ export default function ProjectWorkspacePage() {
           </button>
           <button
             type="button"
+            onClick={() => setMobilePanel("scenes")}
+            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-border px-1.5 text-[11px] font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+          >
+            <Film className="h-3.5 w-3.5" />
+            场景
+          </button>
+          <button
+            type="button"
             onClick={() => setMobilePanel("inspector")}
-            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 text-xs font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-border px-1.5 text-[11px] font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
           >
             <Sparkles className="h-3.5 w-3.5" />
             检查器
           </button>
           <button
             type="button"
-            onClick={handleTimelineToggle}
-            className={`flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium touch-manipulation ${timelineDockOpen && dockTab === "timeline" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
+            onClick={() => setMobilePanel(null)}
+            className="flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-studio-accent/70 bg-studio-accent/15 px-1.5 text-[11px] font-medium text-studio-text touch-manipulation"
           >
-            <Video className="h-3.5 w-3.5" />
-            时间线
-          </button>
-          <button
-            type="button"
-            onClick={handlePrevisToggle}
-            className={`flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium touch-manipulation ${timelineDockOpen && dockTab === "previs" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
-          >
-            <Move3d className="h-3.5 w-3.5" />
-            预览
+            <Clapperboard className="h-3.5 w-3.5" />
+            分镜
           </button>
         </div>
       )}
@@ -922,7 +923,7 @@ export default function ProjectWorkspacePage() {
           <section className="absolute inset-x-0 bottom-0 flex max-h-[82dvh] flex-col rounded-t-2xl border border-studio-border bg-studio-panel shadow-2xl">
             <div className="flex min-h-14 shrink-0 items-center justify-between border-b border-studio-border px-4">
               <div>
-                <p className="text-sm font-semibold text-studio-text">{mobilePanel === "assets" ? "素材库" : "检查器"}</p>
+                <p className="text-sm font-semibold text-studio-text">{mobilePanel === "assets" ? "素材库" : mobilePanel === "scenes" ? "场景" : "检查器"}</p>
                 <p className="text-[11px] text-studio-muted">向下滑动关闭，面板内容可独立滚动</p>
               </div>
               <button
@@ -937,6 +938,8 @@ export default function ProjectWorkspacePage() {
             <div className="min-h-0 flex-1 overflow-y-auto p-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
               {mobilePanel === "assets" ? (
                 <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} />
+              ) : mobilePanel === "scenes" ? (
+                <ScenePanel projectId={projectId} planRequest={planRequest} onPlanRequestHandled={clearPlanRequest} />
               ) : (
                 <InspectorPanel projectId={projectId} />
               )}

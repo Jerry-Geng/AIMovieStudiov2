@@ -24,11 +24,12 @@ export function InspectorPanel({ projectId }: { projectId: string }) {
 
   const sortedShots = [...shots].sort((a, b) => (a.sequence_order ?? 0) - (b.sequence_order ?? 0));
   const selectedShot = sortedShots.find((s) => s.id === selectedShotId);
+  const mobileTabId = INSPECTOR_TABS.find((tab) => tab.id === activeInspector)?.id ?? "generate";
 
   return (
-    <div data-guide="shot-inspector" className="h-full flex flex-col bg-studio-panel/30 border-r border-studio-border">
+    <div data-guide="shot-inspector" className="flex h-full min-w-0 flex-col overflow-hidden bg-studio-panel/30 border-r border-studio-border">
       {/* Inspector tab bar */}
-      <div className="flex items-center gap-0.5 px-2 pt-2 pb-1 border-b border-studio-border bg-studio-panel/50 shrink-0">
+      <div className="hidden items-center gap-0.5 border-b border-studio-border bg-studio-panel/50 px-2 pb-1 pt-2 lg:flex">
         {INSPECTOR_TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeInspector === tab.id;
@@ -60,8 +61,30 @@ export function InspectorPanel({ projectId }: { projectId: string }) {
         </div>
       </div>
 
+      <div className="flex min-w-0 items-center gap-2 border-b border-studio-border bg-studio-panel/50 px-2 py-2 lg:hidden">
+        <label htmlFor="mobile-inspector-selector" className="sr-only">检查器面板</label>
+        <select
+          id="mobile-inspector-selector"
+          value={mobileTabId}
+          onChange={(event) => setActiveInspector(event.target.value as typeof mobileTabId)}
+          className="min-h-11 min-w-0 flex-1 rounded-lg border border-studio-border bg-studio-panel px-3 text-xs text-studio-text"
+        >
+          {INSPECTOR_TABS.map((tab) => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+        </select>
+        {selectedShot && activeInspector === "shot" && (
+          <button
+            onClick={() => setSelectedShotId(null)}
+            className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-danger touch-manipulation"
+            title="Close shot"
+            aria-label="关闭当前镜头"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
       {/* Inspector content */}
-      <div className="flex-1 overflow-y-auto min-h-0">
+      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
         {activeInspector === "shot" && selectedShot && (
           <ShotDetail
             shot={selectedShot}

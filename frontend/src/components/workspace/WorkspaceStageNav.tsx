@@ -56,13 +56,32 @@ export function WorkspaceStageNav({
   onSelect,
 }: WorkspaceStageNavProps) {
   const counts = { assetsCount, scenesCount, shotsCount };
+  const activeIndex = WORKSPACE_STAGES.findIndex((stage) => stage.id === activeStage);
 
   return (
     <nav
       aria-label="项目制作阶段"
-      className="mobile-scroll-x shrink-0 overflow-hidden border-b border-studio-border bg-studio-panel/70 px-2 py-1.5 backdrop-blur-md sm:px-3 sm:py-2"
+      className="shrink-0 overflow-hidden border-b border-studio-border bg-studio-panel/70 px-2 py-1.5 backdrop-blur-md sm:px-3 sm:py-2"
     >
-      <div className="mx-auto flex min-w-0 max-w-[1800px] items-center gap-1.5 overflow-x-auto overscroll-x-contain sm:gap-2">
+      <div className="flex min-w-0 items-center gap-2 lg:hidden">
+        <label htmlFor="mobile-workspace-stage" className="sr-only">制作阶段</label>
+        <select
+          id="mobile-workspace-stage"
+          value={activeStage}
+          onChange={(event) => onSelect(event.target.value as WorkspaceStage)}
+          className="min-h-11 min-w-0 flex-1 rounded-lg border border-studio-border bg-studio-panel px-3 text-xs font-medium text-studio-text"
+        >
+          {WORKSPACE_STAGES.map((stage) => {
+            const count = countForStage(stage.id, counts);
+            return <option key={stage.id} value={stage.id}>{stage.label}{count !== null ? ` (${count})` : ""}</option>;
+          })}
+        </select>
+        <span className="shrink-0 rounded-full bg-studio-bg/70 px-2.5 py-1 text-[10px] tabular-nums text-studio-muted">
+          {activeIndex + 1}/{WORKSPACE_STAGES.length}
+        </span>
+      </div>
+
+      <div className="mx-auto hidden min-w-0 max-w-[1800px] items-center gap-2 lg:flex">
         <div className="mr-1 hidden shrink-0 items-center gap-2 pr-2 text-[10px] uppercase tracking-[0.18em] text-studio-muted/60 lg:flex">
           <span className={`h-2 w-2 rounded-full ${connected ? "bg-studio-success animate-pulse" : "bg-studio-danger"}`} />
           <span>制作流程</span>
