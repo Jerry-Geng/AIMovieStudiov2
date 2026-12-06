@@ -1,4 +1,5 @@
 import os
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +85,80 @@ class CreationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotIn("secret-value", response.text)
         self.assertTrue(response.json()["llm"]["configured"])
+
+    def test_screenplay_draft_is_saved_as_pending_with_source_scope(self):
+        source = self._source()
+        created = self.client.post(
+            "/creation/demo/sessions",
+            json={"title": "改编", "source_id": source["source_id"], "chapter_id": "chapter-001"},
+        ).json()["session"]
+        model_payload = {
+            "title": "雨夜开场",
+            "logline": "林默在雨夜进入车站。",
+            "scenes": [{
+                "heading": "INT. 车站 - NIGHT",
+                "location": "车站",
+                "time_of_day": "NIGHT",
+                "action": "林默走进空旷的车站。",
+                "source_quote": "林默走进车站。",
+                "characters": ["林默"],
+                "shots": [{
+                    "shot_type": "medium",
+                    "description": "中景，林默推门进入。",
+                    "action": "林默走进车站。",
+                    "dialogue": [],
+                    "transition": "",
+                    "source_quote": "林默走进车站。",
+                }],
+            }],
+        }
+        fake_reply = CreationLLMReply(content=json.dumps(model_payload, ensure_ascii=False), provider="local", model="qwen3:8b", usage={})
+        with patch.object(routes_creation, "chat_completion", return_value=fake_reply):
+            response = self.client.post(
+                f"/creation/demo/sessions/{created['session_id']}/screenplay-drafts",
+                json={"scene_count": 1, "shots_per_scene": 1},
+            )
+        self.assertEqual(response.status_code, 201, response.text)
+        draft = response.json()["draft"]
+        self.assertEqual(draft["status"], "pending")
+        self.assertEqual(draft["source_id"], source["source_id"])
+        self.assertEqual(draft["content"]["scenes"][0]["shots"][0]["shot_type"], "medium")
+        listed = self.client.get("/creation/demo/drafts", params={"session_id": created["session_id"]})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()["drafts"][0]["draft_id"], draft["draft_id"])
+
+        changed_payload = {
+            "title": "雨夜开场重写",
+            "scenes": [{
+                "heading": "EXT. 车站广场 - NIGHT",
+                "action": "林默在雨幕中停下脚步。",
+                "source_quote": "林默走进车站。",
+                "shots": [{"shot_type": "wide", "description": "远景，雨幕中的车站。", "action": "林默停下脚步。", "dialogue": []}],
+            }],
+        }
+        with patch.object(routes_creation, "chat_completion", return_value=CreationLLMReply(content=json.dumps(changed_payload, ensure_ascii=False), provider="local", model="qwen3:8b", usage={})):
+            regenerated = self.client.post(
+                f"/creation/demo/drafts/{draft['draft_id']}/scenes/1/regenerate",
+                json={"shots_per_scene": 1},
+            )
+        self.assertEqual(regenerated.status_code, 200, regenerated.text)
+        self.assertEqual(regenerated.json()["draft"]["revision"], 2)
+        self.assertEqual(regenerated.json()["draft"]["content"]["scenes"][0]["heading"], "EXT. 车站广场 - NIGHT")
+        diff = self.client.get(f"/creation/demo/drafts/{draft['draft_id']}/diff", params={"from_revision": 1, "to_revision": 2})
+        self.assertEqual(diff.status_code, 200, diff.text)
+        self.assertTrue(diff.json()["changes"])
+
+    def test_invalid_screenplay_draft_is_not_saved(self):
+        created = self.client.post("/creation/demo/sessions", json={}).json()["session"]
+        source = self._source()
+        with patch.object(routes_creation, "chat_completion", return_value=CreationLLMReply(content="not json", provider="local", model="qwen3:8b", usage={})):
+            response = self.client.post(
+                f"/creation/demo/sessions/{created['session_id']}/screenplay-drafts",
+                json={"source_id": source["source_id"]},
+            )
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "creation_draft_invalid")
+        self.assertEqual(self.client.get("/creation/demo/drafts").json()["drafts"], [])
 
 
 if __name__ == "__main__":

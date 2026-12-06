@@ -4290,6 +4290,96 @@ export async function sendCreationMessage(
   return response.json();
 }
 
+export interface ScreenplayDraftShot {
+  shot_number: number;
+  shot_type: string;
+  description: string;
+  action: string;
+  dialogue: { character: string; parenthetical: string; text: string }[];
+  transition: string;
+  source_quote: string;
+}
+
+export interface ScreenplayDraftScene {
+  scene_number: number;
+  heading: string;
+  location: string;
+  time_of_day: string;
+  action: string;
+  source_quote: string;
+  characters: string[];
+  shots: ScreenplayDraftShot[];
+}
+
+export interface ScreenplayDraft {
+  draft_id: string;
+  project_id: string;
+  session_id: string;
+  source_id: string | null;
+  chapter_id: string | null;
+  status: "pending" | "approved" | "applied" | "rejected";
+  instruction: string;
+  provider: string;
+  model: string;
+  usage: Record<string, unknown>;
+  revision?: number;
+  content: { title: string; logline: string; source: { source_id: string | null; chapter_id: string | null }; scenes: ScreenplayDraftScene[] };
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchCreationDrafts(projectId: string, sessionId?: string): Promise<{ project_id: string; drafts: ScreenplayDraft[] }> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const response = await fetch(creationUrl(projectId, `/drafts${query}`), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取剧本草稿");
+  return response.json();
+}
+
+export async function createScreenplayDraft(
+  projectId: string,
+  sessionId: string,
+  input: { source_id?: string; chapter_id?: string; instruction?: string; scene_count?: number; shots_per_scene?: number; context_chars?: number } = {},
+): Promise<{ project_id: string; draft: ScreenplayDraft }> {
+  const response = await fetch(creationUrl(projectId, `/sessions/${encodeURIComponent(sessionId)}/screenplay-drafts`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "无法生成剧本草稿");
+  return response.json();
+}
+
+export async function regenerateScreenplayScene(
+  projectId: string,
+  draftId: string,
+  sceneNumber: number,
+  input: { source_id?: string; chapter_id?: string; instruction?: string; shots_per_scene?: number; context_chars?: number } = {},
+): Promise<{ project_id: string; draft: ScreenplayDraft }> {
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/scenes/${sceneNumber}/regenerate`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "无法重新生成场景");
+  return response.json();
+}
+
+export interface ScreenplayDraftDiff {
+  project_id: string;
+  draft_id: string;
+  from_revision: number;
+  to_revision: number;
+  changes: { scene_number: number | null; before: unknown; after: unknown }[];
+}
+
+export async function fetchScreenplayDraftDiff(projectId: string, draftId: string, fromRevision: number, toRevision?: number): Promise<ScreenplayDraftDiff> {
+  const params = new URLSearchParams({ from_revision: String(fromRevision) });
+  if (toRevision !== undefined) params.set("to_revision", String(toRevision));
+  const response = await fetch(creationUrl(projectId, `/drafts/${encodeURIComponent(draftId)}/diff?${params.toString()}`), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取剧本草稿差异");
+  return response.json();
+}
+
 /**
  * Render a recorded previs WebM clip to MP4 on the backend using the bundled
  * ffmpeg. The MP4 is stored in the project's video library and can be used as
