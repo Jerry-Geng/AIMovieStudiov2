@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api import routes_creation, routes_scenes, routes_shots, routes_source_text
-from core.creation_llm import CreationLLMError, CreationLLMReply
+from core.creation_llm import CreationLLMConfig, CreationLLMError, CreationLLMReply, chat_completion
 
 
 class CreationTest(unittest.TestCase):
@@ -91,6 +91,34 @@ class CreationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotIn("secret-value", response.text)
         self.assertTrue(response.json()["llm"]["configured"])
+
+    def test_dify_adapter_persists_provider_conversation_id_only_after_first_reply(self):
+        config = CreationLLMConfig(
+            provider="dify",
+            base_url="http://dify.local",
+            model="creation-chatflow",
+            api_key="app-secret",
+            timeout_seconds=10,
+            temperature=0.7,
+            max_tokens=512,
+            dify_input_context_key="context",
+        )
+        with patch("core.creation_llm._request_json", return_value={"answer": "第一轮", "conversation_id": "dify-conversation-1", "metadata": {}}) as request:
+            first = chat_completion(
+                [{"role": "system", "content": "系统"}, {"role": "user", "content": "你好"}],
+                session_id="session-local",
+                config=config,
+            )
+        self.assertEqual(first.conversation_id, "dify-conversation-1")
+        self.assertNotIn("conversation_id", request.call_args.args[1])
+        with patch("core.creation_llm._request_json", return_value={"answer": "第二轮", "conversation_id": "dify-conversation-1", "metadata": {}}) as request:
+            chat_completion(
+                [{"role": "system", "content": "系统"}, {"role": "assistant", "content": "第一轮"}, {"role": "user", "content": "继续"}],
+                session_id="session-local",
+                provider_conversation_id=first.conversation_id,
+                config=config,
+            )
+        self.assertEqual(request.call_args.args[1]["conversation_id"], "dify-conversation-1")
 
     def test_screenplay_draft_is_saved_as_pending_with_source_scope(self):
         source = self._source()

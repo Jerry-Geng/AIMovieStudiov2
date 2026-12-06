@@ -80,7 +80,24 @@ class CreationLLMConfig:
             "model": self.model,
             "configured": bool(self.base_url and self.model and (self.provider != "dify" or self.api_key)),
             "local_first": self.provider == "local",
+            "context_limit_chars": 30000,
         }
+
+    def probe(self) -> dict[str, Any]:
+        if not self.public_dict()["configured"]:
+            return {"available": False, "status": "not_configured"}
+        endpoint = f"{self.base_url}/v1/parameters" if self.provider == "dify" else f"{self.base_url}/models"
+        request = urllib.request.Request(endpoint, headers=_authorization_header(self.api_key), method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=min(self.timeout_seconds, 1.5)) as response:
+                response.read(1024)
+            return {"available": True, "status": "available"}
+        except urllib.error.HTTPError as exc:
+            if exc.code in {401, 403}:
+                return {"available": False, "status": "unauthorized"}
+            return {"available": False, "status": "http_error", "http_status": exc.code}
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return {"available": False, "status": "unreachable"}
 
 
 @dataclass(frozen=True)

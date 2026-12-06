@@ -466,9 +466,12 @@ async def _apply_one_scene(
 
 
 @router.get("/{project_id}/config")
-async def get_creation_config(project_id: str):
+async def get_creation_config(project_id: str, probe: bool = Query(default=True)):
     _project_dir(project_id)
-    return {"project_id": project_id, "llm": CreationLLMConfig.from_env().public_dict()}
+    config = CreationLLMConfig.from_env()
+    public = config.public_dict()
+    public.update(config.probe() if probe else {"available": None, "status": "not_probed"})
+    return {"project_id": project_id, "llm": public}
 
 
 @router.get("/{project_id}/drafts")

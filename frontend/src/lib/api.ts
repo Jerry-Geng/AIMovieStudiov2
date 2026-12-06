@@ -4237,6 +4237,9 @@ export interface CreationConfig {
   base_url: string;
   model: string;
   configured: boolean;
+  available: boolean | null;
+  status: string;
+  context_limit_chars: number;
   local_first: boolean;
 }
 
