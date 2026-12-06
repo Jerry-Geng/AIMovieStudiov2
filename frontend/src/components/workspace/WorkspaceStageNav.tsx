@@ -60,9 +60,9 @@ export function WorkspaceStageNav({
   return (
     <nav
       aria-label="项目制作阶段"
-      className="shrink-0 overflow-hidden border-b border-studio-border bg-studio-panel/70 px-2 py-2 backdrop-blur-md sm:px-3"
+      className="mobile-scroll-x shrink-0 overflow-hidden border-b border-studio-border bg-studio-panel/70 px-2 py-1.5 backdrop-blur-md sm:px-3 sm:py-2"
     >
-      <div className="mx-auto flex min-w-0 max-w-[1800px] items-center gap-2 overflow-x-auto">
+      <div className="mx-auto flex min-w-0 max-w-[1800px] items-center gap-1.5 overflow-x-auto overscroll-x-contain sm:gap-2">
         <div className="mr-1 hidden shrink-0 items-center gap-2 pr-2 text-[10px] uppercase tracking-[0.18em] text-studio-muted/60 lg:flex">
           <span className={`h-2 w-2 rounded-full ${connected ? "bg-studio-success animate-pulse" : "bg-studio-danger"}`} />
           <span>制作流程</span>
@@ -79,7 +79,7 @@ export function WorkspaceStageNav({
                   type="button"
                   aria-current={active ? "step" : undefined}
                   onClick={() => onSelect(stage.id)}
-                  className={`group flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-all sm:px-3 ${
+                  className={`group flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-all touch-manipulation sm:px-3 ${
                     active
                       ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text shadow-[0_0_0_1px_rgba(99,102,241,0.15)]"
                       : "border-transparent text-studio-muted hover:border-studio-border hover:bg-studio-panelHover hover:text-studio-text"

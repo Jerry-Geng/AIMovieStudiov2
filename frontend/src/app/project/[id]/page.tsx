@@ -11,7 +11,7 @@ import { TimelineEditor } from "@/components/timeline/TimelineEditor";
 import { PrevisStage } from "@/components/previs/PrevisStage";
 import { UserMenu } from "@/components/UserMenu";
 import { LocaleSwitcher } from "@/components/LocaleProvider";
-import { Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal, BookOpen } from "lucide-react";
+import { Film, FolderSearch, Image, Loader2, ListTodo, MessagesSquare, Network, PanelLeftClose, PanelLeftOpen, Sparkles, Video, ChevronDown, ChevronUp, Settings, Upload, Move3d, History, CloudCog, BarChart3, PackageOpen, Archive, MoreHorizontal, BookOpen, X } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/lib/useAuth";
 import { useRouter } from "next/navigation";
@@ -68,6 +68,7 @@ export default function ProjectWorkspacePage() {
   const [showWorkflowShare, setShowWorkflowShare] = useState(false);
   const [showBackups, setShowBackups] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [mobilePanel, setMobilePanel] = useState<"assets" | "inspector" | null>(null);
   const [canvasMode, setCanvasMode] = useState(false);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const [canvasDirty, setCanvasDirty] = useState(false);
@@ -107,6 +108,7 @@ export default function ProjectWorkspacePage() {
 
   // Toggle timeline dock — closes if already on the timeline tab, else opens to it
   const handleTimelineToggle = () => {
+    setMobilePanel(null);
     if (timelineDockOpen && dockTab === "timeline") {
       setTimelineDockOpen(false);
       setStoryboardCollapsed(false);
@@ -117,6 +119,7 @@ export default function ProjectWorkspacePage() {
 
   // Toggle previs dock — closes if already on the previs tab, else opens to it
   const handlePrevisToggle = () => {
+    setMobilePanel(null);
     if (timelineDockOpen && dockTab === "previs") {
       setTimelineDockOpen(false);
       setStoryboardCollapsed(false);
@@ -131,13 +134,16 @@ export default function ProjectWorkspacePage() {
       setSelectedSceneId(sceneId || null);
       setSelectedShotId(id);
       setActiveInspector("shot");
+      setMobilePanel("inspector");
     } else if (kind === "scene") {
       setSelectedSceneId(id);
       setSelectedShotId(null);
       setActiveInspector("generate");
+      setMobilePanel("inspector");
     } else {
       setSelectedAssetId(id);
       setActiveInspector("generate");
+      setMobilePanel("inspector");
     }
   }, [setActiveInspector, setSelectedAssetId, setSelectedSceneId, setSelectedShotId]);
 
@@ -374,14 +380,16 @@ export default function ProjectWorkspacePage() {
       else if (showWorkflowShare) setShowWorkflowShare(false);
       else if (showBackups) setShowBackups(false);
       else if (showHistory) setShowHistory(false);
+      else if (mobilePanel) setMobilePanel(null);
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [showBackups, showCreation, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSourceText, showSync, showTasks, showUsage, showWorkflowShare]);
+  }, [mobilePanel, showBackups, showCreation, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSourceText, showSync, showTasks, showUsage, showWorkflowShare]);
 
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
     if (activeStage === "canvas") {
+      setMobilePanel(null);
       setCanvasOpened(true);
       setCanvasMode(true);
       setTimelineDockOpen(false);
@@ -391,6 +399,7 @@ export default function ProjectWorkspacePage() {
 
     setCanvasMode(false);
     if (activeStage === "timeline" || activeStage === "delivery") {
+      setMobilePanel(null);
       setCanvasOpened(false);
       openDock("timeline");
       return;
@@ -402,16 +411,20 @@ export default function ProjectWorkspacePage() {
     if (activeStage === "assets") {
       setAssetPanelCollapsed(false);
       setActiveInspector("library");
+      setMobilePanel("assets");
     } else if (activeStage === "generate") {
       setInspectorCollapsed(false);
       setActiveInspector("generate");
+      setMobilePanel("inspector");
+    } else {
+      setMobilePanel(null);
     }
-  }, [activeStage, selectedShotId, setActiveInspector, setTimelineDockOpen]);
+  }, [activeStage, setActiveInspector, setTimelineDockOpen]);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden">
+    <div className="flex h-[100dvh] w-screen flex-col overflow-hidden">
       {/* Header */}
-      <header className="min-h-14 bg-studio-panel/80 backdrop-blur-md border-b border-studio-border flex flex-wrap items-center gap-y-1 px-2 py-1 shrink-0 sm:h-14 sm:flex-nowrap sm:px-4 sm:py-0">
+      <header className="flex h-14 shrink-0 items-center gap-2 overflow-visible border-b border-studio-border bg-studio-panel/80 px-3 backdrop-blur-md sm:px-4">
         {/* Logo + project name */}
         <Link href="/" className="flex min-w-0 shrink-0 items-center gap-2.5 group">
           <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-studio-accent/10 border border-studio-accent/20 group-hover:bg-studio-accent/20 transition-colors">
@@ -421,14 +434,14 @@ export default function ProjectWorkspacePage() {
         </Link>
 
         {/* Right side */}
-        <div className="ml-auto flex w-full min-w-0 flex-wrap items-center justify-end gap-1 sm:w-auto sm:flex-nowrap sm:gap-2">
+        <div className="ml-auto flex min-w-0 items-center justify-end gap-1 sm:gap-2">
           {/* Connection status */}
           <div className="flex items-center gap-1.5 text-xs">
             <div className={`w-2 h-2 rounded-full ${connected ? "bg-studio-success" : "bg-studio-danger"} ${connected ? "animate-pulse" : ""}`} />
             <span className="text-studio-muted hidden sm:inline">{connected ? "Connected" : "Offline"}</span>
           </div>
 
-          <div className="w-px h-5 bg-studio-border" />
+          <div className="hidden h-5 w-px bg-studio-border sm:block" />
 
           {/* Production canvas toggle */}
           <button
@@ -436,7 +449,7 @@ export default function ProjectWorkspacePage() {
               setCanvasOpened(true);
               setCanvasMode((current) => !current);
             }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${canvasMode ? "bg-studio-accent text-white" : "text-studio-muted hover:text-studio-text hover:bg-studio-panelHover"}`}
+            className={`min-h-10 min-w-10 shrink-0 rounded-lg px-2 py-1.5 text-xs font-medium transition-all touch-manipulation sm:px-3 ${canvasMode ? "bg-studio-accent text-white" : "text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"}`}
           >
             {canvasMode ? "返回分镜" : "画布"}
           </button>
@@ -444,7 +457,7 @@ export default function ProjectWorkspacePage() {
           {/* Project AI director */}
           <button
             onClick={() => setShowDirector(true)}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text lg:flex"
           >
             <MessagesSquare className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">导演</span>
@@ -452,7 +465,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowCreation(true)}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text lg:flex"
             title="对话创作：原文上下文与本地模型"
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -462,7 +475,7 @@ export default function ProjectWorkspacePage() {
           {/* Unified task center */}
           <button
             onClick={() => setShowTasks(true)}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text lg:flex"
             title="统一任务中心（Ctrl/Cmd+Shift+T）"
           >
             <ListTodo className="h-3.5 w-3.5" />
@@ -472,7 +485,7 @@ export default function ProjectWorkspacePage() {
           {/* Local material and workflow discovery */}
           <button
             onClick={() => setShowDiscovery(true)}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text lg:flex"
             title="本地素材与工作流发现（Ctrl/Cmd+K）"
           >
             <FolderSearch className="h-3.5 w-3.5" />
@@ -483,7 +496,7 @@ export default function ProjectWorkspacePage() {
           <button
             onClick={handleTimelineToggle}
             data-guide="timeline-toggle"
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
+            className={`hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all lg:flex ${
               timelineDockOpen && dockTab === "timeline"
                 ? "bg-studio-accent text-white"
                 : "text-studio-muted hover:text-studio-text hover:bg-studio-panelHover"
@@ -497,7 +510,7 @@ export default function ProjectWorkspacePage() {
           {/* Previs dock toggle */}
           <button
             onClick={handlePrevisToggle}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
+            className={`hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all lg:flex ${
               timelineDockOpen && dockTab === "previs"
                 ? "bg-studio-accent text-white"
                 : "text-studio-muted hover:text-studio-text hover:bg-studio-panelHover"
@@ -508,13 +521,13 @@ export default function ProjectWorkspacePage() {
             {timelineDockOpen && dockTab === "previs" ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
           </button>
 
-          <div className="w-px h-5 bg-studio-border" />
+          <div className="hidden h-5 w-px bg-studio-border lg:block" />
 
           {/* Screenplay import */}
           <button
             onClick={() => setShowScreenplayImport(true)}
             data-guide="screenplay-import"
-            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:flex"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:flex"
             title="Import Fountain screenplay"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -523,21 +536,21 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowSourceText(true)}
-            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:flex"
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:flex"
             title="原文源库与章节上下文"
           >
             <BookOpen className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">原文</span>
           </button>
 
-          <div className="w-px h-5 bg-studio-border" />
+          <div className="hidden h-5 w-px bg-studio-border lg:block" />
 
           <ProjectSyncControl projectId={projectId} onRefresh={refreshProject} />
 
           {/* Settings */}
           <button
             onClick={() => setShowHistory(true)}
-            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:block"
             title="Project versions and audit"
           >
             <History className="w-4 h-4" />
@@ -545,7 +558,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowSync(true)}
-            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:block"
             title="Local / NAS material sync"
           >
             <CloudCog className="w-4 h-4" />
@@ -553,7 +566,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowUsage(true)}
-            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:block"
             title="Usage and cost statistics"
           >
             <BarChart3 className="w-4 h-4" />
@@ -561,7 +574,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowWorkflowShare(true)}
-            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:block"
             title="Workflow sharing and import"
           >
             <PackageOpen className="w-4 h-4" />
@@ -569,7 +582,7 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowBackups(true)}
-            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:block"
             title="Project backups and restore"
           >
             <Archive className="w-4 h-4" />
@@ -577,36 +590,42 @@ export default function ProjectWorkspacePage() {
 
           <button
             onClick={() => setShowSettings(true)}
-            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text sm:block"
+            className="hidden rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text lg:block"
             title="Settings & API Keys"
           >
             <Settings className="w-4 h-4" />
           </button>
 
-          <div className="hidden sm:block"><LocaleSwitcher /></div>
+          <div className="hidden lg:block"><LocaleSwitcher /></div>
           <UserMenu />
 
-          <div className="relative sm:hidden">
+          <div className="relative lg:hidden">
             <button
               type="button"
               onClick={() => setShowMoreMenu((current) => !current)}
-              className="rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text"
+              className="min-h-10 min-w-10 rounded-lg p-1.5 text-studio-muted transition-colors hover:bg-studio-panelHover hover:text-studio-text touch-manipulation"
               aria-label="打开更多项目工具"
               aria-expanded={showMoreMenu}
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
             {showMoreMenu && (
-              <div className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-studio-border bg-studio-panel p-2 shadow-2xl">
-                <button onClick={() => { setShowMoreMenu(false); setShowScreenplayImport(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Upload className="h-3.5 w-3.5" />导入剧本</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowCreation(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Sparkles className="h-3.5 w-3.5" />对话创作</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowSourceText(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><BookOpen className="h-3.5 w-3.5" />原文源库</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowHistory(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><History className="h-3.5 w-3.5" />版本与审计</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowSync(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><CloudCog className="h-3.5 w-3.5" />本地 / NAS 素材同步</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowUsage(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><BarChart3 className="h-3.5 w-3.5" />用量统计</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowWorkflowShare(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><PackageOpen className="h-3.5 w-3.5" />工作流分享</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowBackups(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Archive className="h-3.5 w-3.5" />备份与恢复</button>
-                <button onClick={() => { setShowMoreMenu(false); setShowSettings(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Settings className="h-3.5 w-3.5" />设置</button>
+              <div className="absolute right-0 top-full z-50 mt-2 max-h-[calc(100dvh-5rem)] w-[min(18rem,calc(100vw-1rem))] overflow-y-auto rounded-xl border border-studio-border bg-studio-panel p-2 shadow-2xl">
+                <button onClick={() => { setShowMoreMenu(false); setShowDirector(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><MessagesSquare className="h-3.5 w-3.5" />导演助手</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowCreation(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Sparkles className="h-3.5 w-3.5" />对话创作</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowTasks(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><ListTodo className="h-3.5 w-3.5" />任务中心</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowDiscovery(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><FolderSearch className="h-3.5 w-3.5" />发现素材与工作流</button>
+                <button onClick={() => { setShowMoreMenu(false); handleTimelineToggle(); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Video className="h-3.5 w-3.5" />时间线</button>
+                <button onClick={() => { setShowMoreMenu(false); handlePrevisToggle(); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Move3d className="h-3.5 w-3.5" />预览</button>
+                <button onClick={() => { setShowMoreMenu(false); setCanvasOpened(true); setCanvasMode((current) => !current); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Network className="h-3.5 w-3.5" />{canvasMode ? "返回分镜" : "打开画布"}</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowScreenplayImport(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Upload className="h-3.5 w-3.5" />导入剧本</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowSourceText(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><BookOpen className="h-3.5 w-3.5" />原文源库</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowHistory(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><History className="h-3.5 w-3.5" />版本与审计</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowSync(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><CloudCog className="h-3.5 w-3.5" />本地 / NAS 素材同步</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowUsage(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><BarChart3 className="h-3.5 w-3.5" />用量统计</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowWorkflowShare(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><PackageOpen className="h-3.5 w-3.5" />工作流分享</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowBackups(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Archive className="h-3.5 w-3.5" />备份与恢复</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowSettings(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Settings className="h-3.5 w-3.5" />设置</button>
                 <div className="mt-1 border-t border-studio-border pt-1"><LocaleSwitcher /></div>
               </div>
             )}
@@ -642,11 +661,49 @@ export default function ProjectWorkspacePage() {
         </div>
       )}
 
+      {loaded && !canvasMode && (
+        <div className="mobile-scroll-x flex shrink-0 items-center gap-2 overflow-x-auto border-b border-studio-border bg-studio-panel/40 px-3 py-2 lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobilePanel("assets")}
+            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 text-xs font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+          >
+            <Image className="h-3.5 w-3.5" />
+            素材
+            <span className="rounded-full bg-studio-bg/70 px-1.5 text-[9px]">{assets.length}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePanel("inspector")}
+            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 text-xs font-medium text-studio-muted touch-manipulation hover:border-studio-accent/60 hover:text-studio-text"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            检查器
+          </button>
+          <button
+            type="button"
+            onClick={handleTimelineToggle}
+            className={`flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium touch-manipulation ${timelineDockOpen && dockTab === "timeline" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
+          >
+            <Video className="h-3.5 w-3.5" />
+            时间线
+          </button>
+          <button
+            type="button"
+            onClick={handlePrevisToggle}
+            className={`flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium touch-manipulation ${timelineDockOpen && dockTab === "previs" ? "border-studio-accent/70 bg-studio-accent/15 text-studio-text" : "border-studio-border text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"}`}
+          >
+            <Move3d className="h-3.5 w-3.5" />
+            预览
+          </button>
+        </div>
+      )}
+
       {/* Main content — 3-pane layout */}
       <div className="flex-1 flex overflow-hidden min-h-0">
         {/* Far-left pane: Asset Library (collapsible, near scenes) */}
         {!loaded ? null : (
-          <aside className={`bg-studio-panel/50 border-r border-studio-border overflow-hidden shrink-0 transition-all duration-200 ${assetPanelCollapsed ? "w-10" : "w-56"} ${canvasMode ? "hidden" : ""}`}>
+          <aside className={`hidden bg-studio-panel/50 border-r border-studio-border overflow-hidden shrink-0 transition-all duration-200 lg:block ${assetPanelCollapsed ? "w-10" : "w-56"} ${canvasMode ? "!hidden" : ""}`}>
             {assetPanelCollapsed ? (
               <div className="flex flex-col items-center pt-3 gap-3">
                 <button
@@ -680,7 +737,7 @@ export default function ProjectWorkspacePage() {
 
         {/* Left pane: Inspector (collapsible) */}
         {!loaded ? null : (
-          <aside className={`shrink-0 overflow-hidden transition-all duration-200 ${inspectorCollapsed ? "w-10" : "w-[420px]"} ${canvasMode ? "hidden" : ""}`}>
+          <aside className={`hidden shrink-0 overflow-hidden transition-all duration-200 lg:block ${inspectorCollapsed ? "w-10" : "w-[420px]"} ${canvasMode ? "!hidden" : ""}`}>
             {inspectorCollapsed ? (
               <div className="flex flex-col items-center pt-3 gap-3 bg-studio-panel/30 border-r border-studio-border h-full">
                 <button
@@ -853,6 +910,40 @@ export default function ProjectWorkspacePage() {
           </main>
         )}
       </div>
+
+      {mobilePanel && loaded && !canvasMode && (
+        <div className="fixed inset-0 z-[80] lg:hidden">
+          <button
+            type="button"
+            aria-label="关闭移动面板"
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setMobilePanel(null)}
+          />
+          <section className="absolute inset-x-0 bottom-0 flex max-h-[82dvh] flex-col rounded-t-2xl border border-studio-border bg-studio-panel shadow-2xl">
+            <div className="flex min-h-14 shrink-0 items-center justify-between border-b border-studio-border px-4">
+              <div>
+                <p className="text-sm font-semibold text-studio-text">{mobilePanel === "assets" ? "素材库" : "检查器"}</p>
+                <p className="text-[11px] text-studio-muted">向下滑动关闭，面板内容可独立滚动</p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭移动面板"
+                onClick={() => setMobilePanel(null)}
+                className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-studio-muted hover:bg-studio-panelHover hover:text-studio-text touch-manipulation"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
+              {mobilePanel === "assets" ? (
+                <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} />
+              ) : (
+                <InspectorPanel projectId={projectId} />
+              )}
+            </div>
+          </section>
+        </div>
+      )}
 
       {loaded && (
         <WorkflowGuide

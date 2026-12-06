@@ -139,3 +139,33 @@ header, aside, nav {
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* Keep the dense desktop workbench usable on touch screens. */
+@media (max-width: 1023px) {
+  html,
+  body {
+    min-height: 100%;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@media (max-width: 639px) {
+  .mobile-scroll-x {
+    scrollbar-width: none;
+  }
+
+  .mobile-scroll-x::-webkit-scrollbar {
+    display: none;
+  }
+}

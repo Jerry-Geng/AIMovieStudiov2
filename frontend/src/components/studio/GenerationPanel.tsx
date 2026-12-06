@@ -563,14 +563,14 @@ export function GenerationPanel({ projectId }: { projectId: string }) {
         <label className="text-[10px] font-semibold text-studio-muted uppercase tracking-wider mb-1.5 block">
           Aspect Ratio
         </label>
-        <div className="flex gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
           {ASPECT_PRESETS.map((ar) => {
             const isActive = width === ar.w && height === ar.h;
             return (
               <button
                 key={ar.id}
                 onClick={() => { setWidth(ar.w); setHeight(ar.h); }}
-                className={`px-2 py-1 text-[10px] font-medium rounded-md transition-all border ${
+                className={`min-h-10 min-w-0 px-2 py-1 text-[10px] font-medium rounded-md transition-all border whitespace-nowrap ${
                   isActive
                     ? "bg-studio-accent/20 text-studio-accent border-studio-accent/40"
                     : "bg-studio-panel border-studio-border text-studio-muted hover:text-studio-text"

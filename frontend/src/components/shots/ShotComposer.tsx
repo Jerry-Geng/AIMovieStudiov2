@@ -248,12 +248,29 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
   useEffect(() => { return () => { if (reorderTimerRef.current) clearTimeout(reorderTimerRef.current); }; }, []);
 
   return (
-    <div className="flex h-full">
-      <ScenePanel projectId={projectId} planRequest={planRequest} onPlanRequestHandled={onPlanRequestHandled} />
+    <div className="flex h-full min-w-0">
+      <div className="hidden lg:block">
+        <ScenePanel projectId={projectId} planRequest={planRequest} onPlanRequestHandled={onPlanRequestHandled} />
+      </div>
 
-      <div className="flex-1 flex overflow-hidden">
-        <div className="flex-1 overflow-auto p-5">
-          <div className="flex items-center justify-between mb-4">
+      <div className="flex min-w-0 flex-1 overflow-hidden">
+        <div className="min-w-0 flex-1 overflow-auto p-3 sm:p-5">
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-2">
+              <label htmlFor="mobile-scene-selector" className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-studio-muted lg:hidden">场景</label>
+              <select
+                id="mobile-scene-selector"
+                value={selectedSceneId || ""}
+                onChange={(event) => {
+                  setSelectedSceneId(event.target.value || null);
+                  setSelectedShotId(null);
+                }}
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-studio-border bg-studio-panel px-3 text-xs text-studio-text lg:hidden"
+              >
+                <option value="">全部场景</option>
+                {scenes.map((scene) => <option key={scene.id} value={scene.id}>{scene.name}</option>)}
+              </select>
+            </div>
             <div>
               <h2 className="text-sm font-semibold">
                 Storyboard{selectedSceneId ? "" : " — All Scenes"}
@@ -262,11 +279,11 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                 {sortedShots.length} shot{sortedShots.length !== 1 ? "s" : ""} · Drag to reorder
               </p>
             </div>
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="mobile-scroll-x flex max-w-full gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:justify-end sm:overflow-visible sm:pb-0">
               <button
                 type="button"
                 onClick={() => setStoryboardOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text touch-manipulation"
               >
                 <List className="h-3.5 w-3.5" />
                 Project storyboard sheet
@@ -274,7 +291,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
               <button
                 type="button"
                 onClick={() => setFixedStoryboardOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text touch-manipulation"
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
                 Fixed storyboard
@@ -282,7 +299,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
               <button
                 type="button"
                 onClick={() => setShotGroupOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text touch-manipulation"
               >
                 <Layers className="h-3.5 w-3.5" />
                 Shot groups
@@ -290,7 +307,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
               <button
                 type="button"
                 onClick={() => setShotRowEditorOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text"
+                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-accent/60 hover:text-studio-text touch-manipulation"
               >
                 <Pencil className="h-3.5 w-3.5" />
                 Shot rows
@@ -299,7 +316,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                 onClick={() => setShowCreate(!showCreate)}
                 disabled={!selectedSceneId}
                 title={!selectedSceneId ? "Select a scene first" : "Create new shot"}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-studio-accent hover:bg-studio-accentHover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg bg-studio-accent px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-studio-accentHover disabled:cursor-not-allowed disabled:opacity-40 touch-manipulation"
               >
                 <Plus className="w-3.5 h-3.5" />
                 New Shot
@@ -391,7 +408,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
 
           {/* Grid of shot cards */}
           {sortedShots.length > 0 ? (
-            <div className="grid grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-2">
+            <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
               {sortedShots.map((shot, idx) => {
                 const shotScene = scenes.find((s) => s.id === shot.scene_id);
                 return (
@@ -420,7 +437,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                         : "border-studio-border hover:border-studio-accent/40"
                   } ${draggedId === shot.id ? "opacity-40" : ""} ${isDragging ? "cursor-grabbing" : ""}`}
                 >
-                  <div className="absolute top-1.5 left-1.5 z-10 p-1 rounded bg-black/40 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity cursor-grab active:cursor-grabbing">
+                  <div className="absolute left-1.5 top-1.5 z-10 cursor-grab rounded bg-black/40 p-1 backdrop-blur-sm opacity-100 transition-opacity active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100">
                     <GripVertical className="w-3 h-3 text-white" />
                   </div>
                   <div className="absolute top-1.5 right-1.5 z-10 px-1.5 py-0.5 rounded text-[10px] font-bold bg-black/60 backdrop-blur-sm text-white">
@@ -445,7 +462,7 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                       <button
                         onClick={(e) => { e.stopPropagation(); handleRegenerate(shot); }}
                         disabled={regeneratingId === shot.id}
-                        className="absolute bottom-1.5 left-1.5 z-10 p-1.5 rounded-lg bg-black/60 backdrop-blur-sm opacity-0 group-hover:opacity-100 hover:bg-studio-accent text-white transition-all disabled:opacity-100"
+                        className="absolute bottom-1.5 left-1.5 z-10 rounded-lg bg-black/60 p-2 text-white opacity-100 backdrop-blur-sm transition-all hover:bg-studio-accent disabled:opacity-100 sm:p-1.5 sm:opacity-0 sm:group-hover:opacity-100 touch-manipulation"
                         title="Regenerate frame"
                       >
                         {regeneratingId === shot.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
@@ -482,17 +499,17 @@ export function ShotComposer({ projectId, onRevealInspector, planRequest, onOpen
                     </div>
                   </div>
 
-                  <div className="absolute bottom-1.5 right-1.5 z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="absolute bottom-1.5 right-1.5 z-10 flex gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
                     <button
                       onClick={(e) => { e.stopPropagation(); handleDuplicate(shot); }}
-                      className="p-1 rounded-lg bg-black/40 backdrop-blur-sm hover:bg-studio-accent text-white transition-all"
+                      className="rounded-lg bg-black/40 p-2 text-white backdrop-blur-sm transition-all hover:bg-studio-accent sm:p-1 touch-manipulation"
                       title="Duplicate shot"
                     >
                       <Copy className="w-3 h-3" />
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); handleDelete(shot.id); }}
-                      className="p-1 rounded-lg bg-black/40 backdrop-blur-sm hover:bg-studio-danger/80 text-white transition-all"
+                      className="rounded-lg bg-black/40 p-2 text-white backdrop-blur-sm transition-all hover:bg-studio-danger/80 sm:p-1 touch-manipulation"
                       title="Delete shot"
                     >
                       <Trash2 className="w-3 h-3" />
