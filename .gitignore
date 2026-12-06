@@ -22,5 +22,7 @@ out/
 .DS_Store
 Thumbs.db
 
-# Runtime job metadata (kept outside the public asset vault)
+# Runtime job metadata and local project vault (kept outside Git)
 /backend/.state/
+/backend/.state
+/backend/assets
