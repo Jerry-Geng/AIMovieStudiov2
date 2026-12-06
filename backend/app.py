@@ -145,6 +145,7 @@ from api.routes_project_sync import router as project_sync_router
 from api.routes_project_backups import router as project_backups_router
 from api.routes_tasks import router as tasks_router
 from api.routes_discovery import router as discovery_router
+from api.routes_source_text import router as source_text_router
 
 # Load saved API keys into env before drivers are initialized
 load_api_keys_into_env()
@@ -193,3 +194,4 @@ app.include_router(project_sync_router, prefix="/api/project-sync", tags=["Proje
 app.include_router(project_backups_router, prefix="/api/project-backups", tags=["Project Backups"])
 app.include_router(tasks_router, prefix="/api/tasks", tags=["Tasks"])
 app.include_router(discovery_router, prefix="/api/discovery", tags=["Discovery"])
+app.include_router(source_text_router, prefix="/api/source-text", tags=["Source Text"])

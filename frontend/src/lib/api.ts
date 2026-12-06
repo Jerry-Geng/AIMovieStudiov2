@@ -4098,6 +4098,112 @@ export async function uploadScreenplay(projectId: string, file: File, allowDupli
   return resp.json();
 }
 
+// =============================================================================
+// Novel / source text library
+// =============================================================================
+
+export interface SourceTextChapter {
+  chapter_id: string;
+  title: string;
+  start_char: number;
+  end_char: number;
+  char_count: number;
+}
+
+export interface SourceTextRecord {
+  source_id: string;
+  title: string;
+  filename: string;
+  format: "txt" | "md" | "fountain" | "text" | string;
+  sha256: string;
+  byte_count: number;
+  char_count: number;
+  chapter_count: number;
+  chapters: SourceTextChapter[];
+  created_at: string;
+  updated_at: string;
+  storage_path?: string;
+}
+
+export interface SourceTextContentResponse {
+  project_id: string;
+  source: SourceTextRecord;
+  chapter: SourceTextChapter | null;
+  text: string;
+  char_count: number;
+}
+
+const sourceTextUrl = (projectId: string, suffix = "") =>
+  `${API_BASE}/source-text/${encodeURIComponent(projectId)}${suffix}`;
+
+async function sourceTextError(response: Response, fallback: string): Promise<Error> {
+  const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const detail = payload?.detail;
+  if (typeof detail === "string") return new Error(detail);
+  if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") {
+    return new Error(detail.message);
+  }
+  return new Error(`${fallback} (HTTP ${response.status})`);
+}
+
+export async function fetchSourceTexts(projectId: string): Promise<{ project_id: string; sources: SourceTextRecord[] }> {
+  const response = await fetch(sourceTextUrl(projectId), { cache: "no-store" });
+  if (!response.ok) throw await sourceTextError(response, "无法加载原文源库");
+  return response.json();
+}
+
+export async function fetchSourceTextContent(
+  projectId: string,
+  sourceId: string,
+  chapterId?: string,
+): Promise<SourceTextContentResponse> {
+  const params = chapterId ? `?chapter_id=${encodeURIComponent(chapterId)}` : "";
+  const response = await fetch(sourceTextUrl(projectId, `/${encodeURIComponent(sourceId)}/content${params}`), { cache: "no-store" });
+  if (!response.ok) throw await sourceTextError(response, "无法读取原文");
+  return response.json();
+}
+
+export async function createSourceText(
+  projectId: string,
+  input: { title?: string; filename?: string; text: string; allow_duplicate?: boolean },
+): Promise<{ project_id: string; source: SourceTextRecord }> {
+  const response = await fetch(sourceTextUrl(projectId), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await sourceTextError(response, "无法保存原文");
+  return response.json();
+}
+
+export async function uploadSourceText(
+  projectId: string,
+  file: File,
+  options: { title?: string; allowDuplicate?: boolean } = {},
+): Promise<{ project_id: string; source: SourceTextRecord }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options.title) formData.append("title", options.title);
+  formData.append("allow_duplicate", String(options.allowDuplicate ?? false));
+  const response = await fetch(sourceTextUrl(projectId, "/upload"), { method: "POST", body: formData });
+  if (!response.ok) throw await sourceTextError(response, "无法上传原文");
+  return response.json();
+}
+
+export async function deleteSourceText(
+  projectId: string,
+  sourceId: string,
+  expectedUpdatedAt?: string,
+): Promise<{ status: string; project_id: string; source_id: string }> {
+  const response = await fetch(sourceTextUrl(projectId, `/${encodeURIComponent(sourceId)}`), {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: expectedUpdatedAt ? JSON.stringify({ expected_updated_at: expectedUpdatedAt }) : undefined,
+  });
+  if (!response.ok) throw await sourceTextError(response, "无法删除原文");
+  return response.json();
+}
+
 /**
  * Render a recorded previs WebM clip to MP4 on the backend using the bundled
  * ffmpeg. The MP4 is stored in the project's video library and can be used as
