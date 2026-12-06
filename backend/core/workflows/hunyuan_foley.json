@@ -15,16 +15,12 @@
       ],
       "prompt": "FOLEY_PROMPT_PLACEHOLDER",
       "cfg_scale": 4.5,
-      "duration": 10,
-      "force_offload": false,
-      "steps": 50,
+      "duration": 5,
+      "force_offload": true,
+      "steps": 30,
       "seed": 55574,
       "image": [
         "71",
-        0
-      ],
-      "torch_compile_cfg": [
-        "75",
         0
       ],
       "hunyuan_deps": [
@@ -43,7 +39,7 @@
         "40",
         1
       ],
-      "index": 1
+      "index": 0
     },
     "_meta": {
       "title": "Select Audio From Batch"
@@ -66,7 +62,7 @@
     "inputs": {
       "model_name": "hunyuanvideo_foley.safetensors",
       "quantization": "auto",
-      "precision": "bf16"
+      "precision": "fp16"
     },
     "_meta": {
       "title": "Hunyuan Model Loader"
