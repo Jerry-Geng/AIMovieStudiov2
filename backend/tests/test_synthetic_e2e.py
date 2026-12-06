@@ -207,6 +207,54 @@ class SyntheticAudioDriver(AudioDriver):
         )
 
 
+class ProcessingSyntheticAudioDriver(AudioDriver):
+    """Small async driver whose internal job id differs from the route id."""
+
+    @property
+    def driver_id(self) -> str:
+        return "processing_audio"
+
+    @property
+    def driver_name(self) -> str:
+        return "Processing Synthetic Audio Driver"
+
+    @property
+    def category(self) -> DriverCategory:
+        return DriverCategory.LOCAL
+
+    @property
+    def supports_voice_cloning(self) -> bool:
+        return False
+
+    @property
+    def supported_languages(self) -> list[str]:
+        return ["en"]
+
+    def __init__(self):
+        self.checked_job_ids: list[str] = []
+
+    async def generate_speech(self, request: AudioGenerationRequest) -> AudioGenerationResponse:
+        return AudioGenerationResponse(
+            job_id="processing-audio-driver-job",
+            status=GenerationStatus.PROCESSING,
+            metadata={"workflow_hash": "processing-audio-workflow"},
+        )
+
+    async def check_status(self, job_id: str) -> AudioGenerationResponse:
+        self.checked_job_ids.append(job_id)
+        if job_id != "processing-audio-driver-job":
+            return AudioGenerationResponse(
+                job_id=job_id,
+                status=GenerationStatus.FAILED,
+                error_message=f"unexpected driver job id: {job_id}",
+            )
+        return AudioGenerationResponse(
+            job_id=job_id,
+            status=GenerationStatus.COMPLETED,
+            audio_url="/assets/async-audio.mp3",
+        )
+
+
 @asynccontextmanager
 async def render_lifespan(app):
     await routes_timeline.resume_saved_timeline_renders()
@@ -434,6 +482,28 @@ class SyntheticEndToEndTest(unittest.TestCase):
         self.assertTrue(refreshed.json()["video_clip_path"])
         self.assertEqual(len(refreshed.json()["video_takes"]), 1)
         return refreshed.json()
+
+    def test_audio_status_uses_driver_job_id_for_async_driver(self):
+        driver = ProcessingSyntheticAudioDriver()
+        with patch.object(
+            routes_audio,
+            "get_audio_driver",
+            lambda model_id: driver if model_id == "processing_audio" else None,
+        ), TestClient(self.app) as client:
+            started = client.post("/api/audio/job", json={
+                "project_id": "async-audio-project",
+                "clip_name": "async-dialogue",
+                "text": "The async job is ready.",
+                "generator": "processing_audio",
+            })
+            self.assertEqual(started.status_code, 200, started.text)
+            self.assertEqual(started.json()["status"], "processing")
+
+            status = client.get(f"/api/audio/status/{started.json()['job_id']}")
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertEqual(status.json()["status"], "completed")
+            self.assertEqual(status.json()["audio_url"], "/assets/async-audio.mp3")
+            self.assertEqual(driver.checked_job_ids, ["processing-audio-driver-job"])
 
     def test_synthetic_production_flow_reaches_timeline_and_exports(self):
         with TestClient(self.app) as client:
