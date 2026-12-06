@@ -82,6 +82,9 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
   }, [shot.id]);
 
   const availableAssets = assets.filter((a) => a.primary_image);
+  const hasReferenceImages = linkedImagePaths.length > 0 || (shot.assets || []).some((asset: any) => Boolean(asset.image_path));
+  const selectedImageDriver = imageDrivers.find((driver) => driver.driver_id === selectedStoryboardDriver);
+  const selectedSupportsReferences = selectedImageDriver?.supported_features.includes("image_to_image") ?? false;
 
   // Next/prev navigation
   const currentIndex = allShots.findIndex((s) => s.id === shot.id);
@@ -129,6 +132,12 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
 
   const handleGenerateFrame = async () => {
     if (submissionRef.current || busy || (!prompt.trim() && shot.generation_recipe?.params?.horizontal_angle == null)) return;
+    if (hasReferenceImages && !selectedSupportsReferences) {
+      poll.setError(zh
+        ? "当前镜头包含参考图，但所选模型不支持参考图。请改用带 Img2Img 标记的模型（例如 Qwen Image Edit）。"
+        : "This shot has reference images, but the selected model does not support them. Choose a model marked Img2Img, such as Qwen Image Edit.");
+      return;
+    }
     submissionRef.current = true;
     setSubmitting(true);
     const recipeParams = shot.generation_recipe?.params;
@@ -389,11 +398,11 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
                   drivers={imageDrivers}
                   value={selectedStoryboardDriver}
                   onChange={(v) => useStudioStore.getState().setSelectedStoryboardDriver(v)}
-                  filterFn={(driver) => linkedImagePaths.length > 0
+                  filterFn={(driver) => hasReferenceImages
                     ? driver.supported_features.includes("image_to_image")
                     : driver.supported_features.includes("text_to_image")}
                   requirements={{
-                    minReferenceImages: linkedImagePaths.length,
+                    minReferenceImages: hasReferenceImages ? Math.max(1, linkedImagePaths.length) : 0,
                     minWidth: shot.generation_recipe?.params?.width ?? 1344,
                     minHeight: shot.generation_recipe?.params?.height ?? 768,
                     requiresLoras: loras.length > 0,
@@ -403,6 +412,15 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
                 />
               </div>
             </div>
+            {hasReferenceImages && (
+              <div data-guide="reference-model-help" role="status" className="mb-2 rounded-lg border border-studio-accent/25 bg-studio-accent/10 px-2.5 py-2 text-[10px] leading-4 text-studio-muted">
+                <p className="font-medium text-studio-accent">已检测到参考图</p>
+                <p className="mt-0.5">
+                  参考图用于保持人物或场景一致性；只能选择带 <span className="font-medium text-studio-text">Img2Img</span> 标记的模型。
+                  {selectedSupportsReferences ? "当前模型可以使用这些参考图。" : "当前选择不兼容，模型选择器会优先切换到兼容项。"}
+                </p>
+              </div>
+            )}
 
             <div className="mb-2">
               <ShotFrameLinker

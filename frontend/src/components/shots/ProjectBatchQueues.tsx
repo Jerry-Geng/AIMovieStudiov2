@@ -357,6 +357,12 @@ export function ProjectBatchQueues({
     const hasActiveQueue = anyQueueActive;
     const disabled = busyKind !== null || hasActiveQueue;
     const queueFallbackDrivers = fallbackDrivers(kind);
+    const referencesRequired = kind === "frame" && projectShots.some(shotHasReferenceImages);
+    const selectedFrameDriver = imageDrivers.find((driver) => driver.driver_id === frameModelId);
+    const frameCanUseReferences = !referencesRequired || Boolean(selectedFrameDriver?.supported_features?.includes("image_to_image"));
+    const compatibleFrameDriver = imageDrivers.find((driver) => (
+      driver.driver_id === "qwen_image_edit" && driver.supported_features?.includes("image_to_image")
+    )) || imageDrivers.find((driver) => driver.supported_features?.includes("image_to_image"));
     return (
       <section className="rounded-xl border border-studio-border bg-studio-panel/50 p-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -469,7 +475,7 @@ export function ProjectBatchQueues({
             type="button"
             data-guide={kind === "video" ? "generate-video" : undefined}
             onClick={() => { void runQueue(kind); }}
-            disabled={disabled || (kind === "frame" ? !frameModelId || framePlans.length === 0 : !selectedVideo || videoPlans.length === 0)}
+            disabled={disabled || (kind === "frame" ? !frameModelId || framePlans.length === 0 || !frameCanUseReferences : !selectedVideo || videoPlans.length === 0)}
             className="rounded-lg bg-studio-accent px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-studio-accentHover disabled:cursor-not-allowed disabled:opacity-40"
             title={kind === "frame" ? "按场次与镜头顺序批量生成缺失分镜帧" : "按场次与镜头顺序批量生成待处理视频"}
           >
@@ -559,7 +565,29 @@ export function ProjectBatchQueues({
             </details>
           </div>
         )}
-        {errors[kind] && <p role="alert" className="mt-2 text-[10px] text-studio-danger">{errors[kind]}</p>}
+        {kind === "frame" && referencesRequired && !frameCanUseReferences && (
+          <div data-guide="queue-reference-help" role="alert" className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[10px] leading-4 text-amber-200">
+            <p className="font-medium">这批镜头包含参考图，当前模型不能读取参考图。</p>
+            <p className="mt-0.5 text-amber-200/80">请使用带 Img2Img 能力的模型；否则会出现“supports 0 reference images”的 400 错误。</p>
+            {compatibleFrameDriver && (
+              <button
+                type="button"
+                onClick={() => setSelectedStoryboardDriver(compatibleFrameDriver.driver_id)}
+                className="mt-1.5 rounded border border-amber-300/40 px-2 py-1 font-medium text-amber-100 hover:bg-amber-300/10"
+              >
+                切换到 {compatibleFrameDriver.display_name}
+              </button>
+            )}
+          </div>
+        )}
+        {errors[kind] && (
+          <div data-guide="queue-error-help" role="alert" className="mt-2 rounded-lg border border-studio-danger/30 bg-studio-danger/10 px-2.5 py-2 text-[10px] leading-4 text-studio-danger">
+            <p>{errors[kind]}</p>
+            {kind === "frame" && referencesRequired && (
+              <p className="mt-1 text-studio-danger/80">排查顺序：确认镜头参考素材存在 → 选择 Img2Img 模型 → 再重试；不要反复提交同一个不兼容模型。</p>
+            )}
+          </div>
+        )}
       </section>
     );
   };
