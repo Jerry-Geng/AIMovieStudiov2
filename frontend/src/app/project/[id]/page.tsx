@@ -20,6 +20,7 @@ import { ScreenplayImportModal } from "@/components/studio/ScreenplayImportModal
 import { ProductionCanvas } from "@/components/canvas/ProductionCanvas";
 import { AIDirectorPanel } from "@/components/director/AIDirectorPanel";
 import { SourceTextPanel } from "@/components/source/SourceTextPanel";
+import { CreationWorkspacePanel } from "@/components/creation/CreationWorkspacePanel";
 import { ProjectHistoryPanel } from "@/components/shared/ProjectHistoryPanel";
 import { SyncPanel } from "@/components/shared/SyncPanel";
 import { UsagePanel } from "@/components/shared/UsagePanel";
@@ -57,6 +58,7 @@ export default function ProjectWorkspacePage() {
   const [showScreenplayImport, setShowScreenplayImport] = useState(false);
   const [showSourceText, setShowSourceText] = useState(false);
   const [showDirector, setShowDirector] = useState(false);
+  const [showCreation, setShowCreation] = useState(false);
   const [showTasks, setShowTasks] = useState(false);
   const [showDiscovery, setShowDiscovery] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -340,6 +342,7 @@ export default function ProjectWorkspacePage() {
       else if (showDiscovery) setShowDiscovery(false);
       else if (showTasks) setShowTasks(false);
       else if (showDirector) setShowDirector(false);
+      else if (showCreation) setShowCreation(false);
       else if (showSourceText) setShowSourceText(false);
       else if (showScreenplayImport) setShowScreenplayImport(false);
       else if (showSettings) setShowSettings(false);
@@ -351,7 +354,7 @@ export default function ProjectWorkspacePage() {
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [showBackups, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSourceText, showSync, showTasks, showUsage, showWorkflowShare]);
+  }, [showBackups, showCreation, showDirector, showDiscovery, showHistory, showMoreMenu, showScreenplayImport, showSettings, showSourceText, showSync, showTasks, showUsage, showWorkflowShare]);
 
   useEffect(() => {
     setShowScreenplayImport(activeStage === "script");
@@ -422,6 +425,15 @@ export default function ProjectWorkspacePage() {
           >
             <MessagesSquare className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">导演</span>
+          </button>
+
+          <button
+            onClick={() => setShowCreation(true)}
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-studio-muted transition-all hover:bg-studio-panelHover hover:text-studio-text"
+            title="对话创作：原文上下文与本地模型"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">创作</span>
           </button>
 
           {/* Unified task center */}
@@ -562,6 +574,7 @@ export default function ProjectWorkspacePage() {
             {showMoreMenu && (
               <div className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-studio-border bg-studio-panel p-2 shadow-2xl">
                 <button onClick={() => { setShowMoreMenu(false); setShowScreenplayImport(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Upload className="h-3.5 w-3.5" />导入剧本</button>
+                <button onClick={() => { setShowMoreMenu(false); setShowCreation(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><Sparkles className="h-3.5 w-3.5" />对话创作</button>
                 <button onClick={() => { setShowMoreMenu(false); setShowSourceText(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><BookOpen className="h-3.5 w-3.5" />原文源库</button>
                 <button onClick={() => { setShowMoreMenu(false); setShowHistory(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><History className="h-3.5 w-3.5" />版本与审计</button>
                 <button onClick={() => { setShowMoreMenu(false); setShowSync(true); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-studio-muted hover:bg-studio-panelHover hover:text-studio-text"><CloudCog className="h-3.5 w-3.5" />本地 / NAS 素材同步</button>
@@ -826,6 +839,7 @@ export default function ProjectWorkspacePage() {
       {showDiscovery && <DiscoveryPanel projectId={projectId} selectedSceneId={selectedSceneId} selectedShotId={selectedShotId} scenes={scenes} shots={shots} onClose={() => setShowDiscovery(false)} onOpenSource={openDiscoverySource} onNotify={notify} />}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
       {showSourceText && <SourceTextPanel projectId={projectId} onClose={() => setShowSourceText(false)} onNotify={notify} />}
+      {showCreation && <CreationWorkspacePanel projectId={projectId} onClose={() => setShowCreation(false)} onNotify={notify} />}
 
       {/* Screenplay Import Modal */}
       {showScreenplayImport && (

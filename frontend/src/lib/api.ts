@@ -4204,6 +4204,92 @@ export async function deleteSourceText(
   return response.json();
 }
 
+// =============================================================================
+// Novel creation conversations
+// =============================================================================
+
+export interface CreationMessage {
+  message_id: string;
+  role: "user" | "assistant";
+  content: string;
+  source_id?: string | null;
+  chapter_id?: string | null;
+  provider?: string;
+  model?: string;
+  usage?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface CreationSession {
+  session_id: string;
+  project_id: string;
+  title: string;
+  source_id: string | null;
+  chapter_id: string | null;
+  system_instruction: string;
+  messages: CreationMessage[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreationConfig {
+  provider: string;
+  base_url: string;
+  model: string;
+  configured: boolean;
+  local_first: boolean;
+}
+
+const creationUrl = (projectId: string, suffix = "") =>
+  `${API_BASE}/creation/${encodeURIComponent(projectId)}${suffix}`;
+
+async function creationError(response: Response, fallback: string): Promise<Error> {
+  const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const detail = payload?.detail;
+  if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") return new Error(detail.message);
+  if (typeof detail === "string") return new Error(detail);
+  return new Error(`${fallback} (HTTP ${response.status})`);
+}
+
+export async function fetchCreationConfig(projectId: string): Promise<{ project_id: string; llm: CreationConfig }> {
+  const response = await fetch(creationUrl(projectId, "/config"), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取创作模型配置");
+  return response.json();
+}
+
+export async function fetchCreationSessions(projectId: string): Promise<{ project_id: string; sessions: CreationSession[] }> {
+  const response = await fetch(creationUrl(projectId, "/sessions"), { cache: "no-store" });
+  if (!response.ok) throw await creationError(response, "无法读取创作对话");
+  return response.json();
+}
+
+export async function createCreationSession(
+  projectId: string,
+  input: { title?: string; source_id?: string; chapter_id?: string; system_instruction?: string } = {},
+): Promise<{ project_id: string; session: CreationSession }> {
+  const response = await fetch(creationUrl(projectId, "/sessions"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "无法创建创作对话");
+  return response.json();
+}
+
+export async function sendCreationMessage(
+  projectId: string,
+  sessionId: string,
+  input: { content: string; source_id?: string; chapter_id?: string; context_chars?: number },
+): Promise<{ project_id: string; session: CreationSession; message: CreationMessage; context: { source_id: string; chapter_id: string | null; char_count: number } | null }> {
+  const response = await fetch(creationUrl(projectId, `/sessions/${encodeURIComponent(sessionId)}/messages`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw await creationError(response, "创作模型调用失败");
+  return response.json();
+}
+
 /**
  * Render a recorded previs WebM clip to MP4 on the backend using the bundled
  * ffmpeg. The MP4 is stored in the project's video library and can be used as
