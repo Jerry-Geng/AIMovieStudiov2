@@ -182,6 +182,7 @@ async def create_creation_session(project_id: str, request: CreationSessionCreat
         "source_id": request.source_id,
         "chapter_id": request.chapter_id,
         "system_instruction": request.system_instruction.strip(),
+        "provider_conversation_id": None,
         "messages": [],
         "created_at": now,
         "updated_at": now,
@@ -207,7 +208,11 @@ async def send_creation_message(project_id: str, session_id: str, request: Creat
     context, context_meta = _load_context(project_dir, source_id, chapter_id, request.context_chars)
     messages = _model_messages(session, request.content, context, context_meta)
     try:
-        reply = chat_completion(messages, session_id=session_id)
+        reply = chat_completion(
+            messages,
+            session_id=session_id,
+            provider_conversation_id=session.get("provider_conversation_id"),
+        )
     except CreationLLMError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)}) from exc
 
@@ -237,6 +242,8 @@ async def send_creation_message(project_id: str, session_id: str, request: Creat
         stored["messages"] = [*stored.get("messages", []), user_message, assistant_message][-MAX_SESSION_MESSAGES:]
         stored["source_id"] = source_id
         stored["chapter_id"] = chapter_id
+        if reply.conversation_id:
+            stored["provider_conversation_id"] = reply.conversation_id
         stored["updated_at"] = now
         _write_sessions(project_dir, sessions)
         result_session = _public_session(stored)

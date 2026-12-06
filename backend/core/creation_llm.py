@@ -89,6 +89,7 @@ class CreationLLMReply:
     provider: str
     model: str
     usage: dict[str, Any]
+    conversation_id: str | None = None
 
 
 def _request_json(
@@ -149,7 +150,7 @@ def _chat_openai_compatible(config: CreationLLMConfig, messages: list[dict[str, 
     return CreationLLMReply(content=content.strip(), provider=config.provider, model=config.model, usage=usage)
 
 
-def _chat_dify(config: CreationLLMConfig, messages: list[dict[str, str]], session_id: str) -> CreationLLMReply:
+def _chat_dify(config: CreationLLMConfig, messages: list[dict[str, str]], conversation_id: str | None) -> CreationLLMReply:
     if not config.api_key:
         raise CreationLLMError("creation_llm_not_configured", "Dify 已选择，但 CREATION_DIFY_API_KEY 未配置")
     system = next((item["content"] for item in messages if item.get("role") == "system"), "")
@@ -161,13 +162,14 @@ def _chat_dify(config: CreationLLMConfig, messages: list[dict[str, str]], sessio
     inputs = {
         config.dify_input_context_key: f"{system}\n\n{context}".strip(),
     }
-    payload = {
+    payload: dict[str, Any] = {
         "inputs": inputs,
         "query": query,
         "response_mode": "blocking",
-        "conversation_id": session_id,
-        "user": f"ai-movie-studio:{session_id}",
+        "user": "ai-movie-studio-creation",
     }
+    if conversation_id:
+        payload["conversation_id"] = conversation_id
     data = _request_json(
         f"{config.base_url}/v1/chat-messages",
         payload,
@@ -177,17 +179,24 @@ def _chat_dify(config: CreationLLMConfig, messages: list[dict[str, str]], sessio
     answer = data.get("answer")
     if not isinstance(answer, str) or not answer.strip():
         raise CreationLLMError("creation_llm_invalid_response", "Dify 没有返回 answer", status_code=502)
-    return CreationLLMReply(content=answer.strip(), provider="dify", model=config.model, usage=data.get("metadata", {}))
+    returned_conversation_id = data.get("conversation_id") if isinstance(data.get("conversation_id"), str) else None
+    return CreationLLMReply(content=answer.strip(), provider="dify", model=config.model, usage=data.get("metadata", {}), conversation_id=returned_conversation_id)
 
 
-def chat_completion(messages: list[dict[str, str]], *, session_id: str, config: CreationLLMConfig | None = None) -> CreationLLMReply:
+def chat_completion(
+    messages: list[dict[str, str]],
+    *,
+    session_id: str,
+    provider_conversation_id: str | None = None,
+    config: CreationLLMConfig | None = None,
+) -> CreationLLMReply:
     selected = config or CreationLLMConfig.from_env()
     if selected.provider in {"disabled", "none", ""}:
         raise CreationLLMError("creation_llm_disabled", "对话创作模型已禁用")
     if not selected.base_url or not selected.model:
         raise CreationLLMError("creation_llm_not_configured", "对话创作模型尚未配置")
     if selected.provider == "dify":
-        return _chat_dify(selected, messages, session_id)
+        return _chat_dify(selected, messages, provider_conversation_id)
     if selected.provider not in {"local", "openai-compatible"}:
         raise CreationLLMError("creation_llm_provider_unknown", f"不支持的对话创作模型提供方：{selected.provider}")
     return _chat_openai_compatible(selected, messages)
