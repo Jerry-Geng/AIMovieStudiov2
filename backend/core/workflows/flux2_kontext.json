@@ -19,7 +19,7 @@
   "3": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "flux1-dev-kontext_fp8_scaled.safetensors",
+      "unet_name": "flux1-kontext-dev-fp8-e4m3fn.safetensors",
       "weight_dtype": "default"
     },
     "_meta": {"title": "Load Flux Kontext UNet"}
