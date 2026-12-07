@@ -283,7 +283,14 @@ export function MultiAnglePanel({ shot, projectId, prompt, onRefresh }: MultiAng
   };
 
   return (
-    <div className="p-3 bg-studio-panel rounded-lg border border-studio-border">
+    <div
+      className="p-3 bg-studio-panel rounded-lg border border-studio-border cursor-pointer touch-manipulation lg:cursor-default"
+      onClick={(event) => {
+        if (show || window.innerWidth >= 1024) return;
+        if ((event.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+        setShow(true);
+      }}
+    >
       <div className="flex items-center justify-between mb-2">
         <h3 className="text-xs font-semibold flex items-center gap-1.5">
           <Camera className="w-3.5 h-3.5 text-studio-accent" /> View Expansion

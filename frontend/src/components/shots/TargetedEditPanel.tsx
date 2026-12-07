@@ -99,7 +99,14 @@ export function TargetedEditPanel({ shot, projectId, onRefresh }: { shot: ShotRe
   };
 
   return (
-    <div className="rounded-lg border border-studio-border bg-studio-panel p-3">
+    <div
+      className="rounded-lg border border-studio-border bg-studio-panel p-3 cursor-pointer touch-manipulation lg:cursor-default"
+      onClick={(event) => {
+        if (show || window.innerWidth >= 1024) return;
+        if ((event.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+        setShow(true);
+      }}
+    >
       <div className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold"><Pencil className="h-3.5 w-3.5 text-studio-accent" />Targeted Edit</h3>
         <button type="button" onClick={() => setShow((current) => !current)} className="text-[10px] text-studio-muted hover:text-studio-accent">{show ? "Hide" : "Open"}</button>
