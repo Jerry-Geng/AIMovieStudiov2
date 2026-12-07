@@ -675,6 +675,60 @@ const EN_TO_ZH: Record<string, string> = {
   "per keyframe pair": "每对关键帧",
   "recipe": "方案",
   "· Drag to reorder": "· 拖动以重新排序",
+
+  // Generation and native select labels. Native select options are now
+  // localized by the text walker as well, so these labels must be present in
+  // the same dictionary as ordinary buttons and headings.
+  "Shot": "镜头",
+  "Camera": "摄影机",
+  "Character": "角色",
+  "Location": "地点",
+  "Prop": "道具",
+  "Vehicle": "载具",
+  "Style": "风格",
+  "Effect": "特效",
+  "Square": "方形",
+  "Portrait": "竖幅",
+  "Landscape": "横幅",
+  "Wide": "宽幅",
+  "Vertical": "竖屏",
+  "Hero": "主角",
+  "Villain": "反派",
+  "Civilian": "普通人",
+  "Child": "儿童",
+  "City": "城市",
+  "Interior": "室内",
+  "Nature": "自然",
+  "Sci-Fi": "科幻",
+  "Weapon": "武器",
+  "Artifact": "神器",
+  "Gadget": "小工具",
+  "Car": "汽车",
+  "Spaceship": "宇宙飞船",
+  "Creature": "生物",
+  "Color Palette": "色板",
+  "Mood Board": "情绪板",
+  "Fire": "火焰",
+  "Magic": "魔法",
+  "Estimated consumption": "预计资源消耗",
+  "wall": "实际耗时",
+  "gpu_seconds": "GPU 秒",
+  "concurrency": "并发数",
+  "VRAM ~": "显存约",
+  "Basis:": "依据：",
+  "Billing:": "计费：",
+  "local inference; electricity is not priced": "本地推理；不计电费",
+  "Qwen Image V100 heuristic": "Qwen Image V100 启发式估算",
+  "Storyboard Models": "分镜模型",
+  "Other Models": "其他模型",
+  "Cloud": "云端",
+  "Local": "本地",
+  "(requires API key)": "（需要 API 密钥）",
+  "ref": "参考图",
+  "refs": "参考图",
+  "No model matches the current reference, resolution, duration, audio, or LoRA requirements.": "没有模型满足当前的参考图、分辨率、时长、音频或 LoRA 要求。",
+  "Calculating resource estimate...": "正在计算资源估算……",
+  "Resource estimate unavailable": "资源估算不可用",
 };
 
 const ZH_TO_EN: Record<string, string> = {};
@@ -716,7 +770,7 @@ const translatedAttributes = ["placeholder", "title", "aria-label", "aria-descri
 
 function processText(node: Text, locale: Locale): void {
   const raw = node.nodeValue ?? "";
-  if (!raw.trim() || node.parentElement?.closest("textarea, input, select, [contenteditable='true'], [data-locale-ignore]")) return;
+  if (!raw.trim() || node.parentElement?.closest("textarea, input, [contenteditable='true'], [data-locale-ignore]")) return;
 
   const stored = textSources.get(node);
   const storedZh = stored === undefined ? undefined : translatePreservingSpace(stored, "zh-CN");
