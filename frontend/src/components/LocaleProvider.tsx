@@ -729,6 +729,13 @@ const EN_TO_ZH: Record<string, string> = {
   "No model matches the current reference, resolution, duration, audio, or LoRA requirements.": "没有模型满足当前的参考图、分辨率、时长、音频或 LoRA 要求。",
   "Calculating resource estimate...": "正在计算资源估算……",
   "Resource estimate unavailable": "资源估算不可用",
+  "Add to scene": "添加到场景",
+  "Already in scene": "已在场景中",
+  "Adding...": "正在添加……",
+  "Selected:": "已选择：",
+  "Select an asset in the Assets tab first": "请先在“素材”面板中选择一个素材",
+  "Select an asset in Assets, then add it here": "请在“素材”面板中选择素材，再在这里添加",
+  "Failed to add asset to scene": "素材添加到场景失败",
 };
 
 const ZH_TO_EN: Record<string, string> = {};

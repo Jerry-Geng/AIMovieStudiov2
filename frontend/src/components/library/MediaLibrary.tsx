@@ -40,6 +40,7 @@ interface AssetLibraryProps {
   projectId: string;
   mode?: "default" | "timeline" | "camera";
   onOpenUsage: (target: AssetUsageTarget) => void;
+  mobile?: boolean;
 }
 
 function AudioRow({
@@ -118,7 +119,7 @@ function AudioRow({
   );
 }
 
-export function AssetLibrary({ projectId, mode = "default", onOpenUsage }: AssetLibraryProps) {
+export function AssetLibrary({ projectId, mode = "default", onOpenUsage, mobile = false }: AssetLibraryProps) {
   const {
     assets, setAssets, selectedAssetId, setSelectedAssetId,
     addTimelineClip, addAudioTrack, timeline, removeTimelineClipsBySourceId,
@@ -797,7 +798,7 @@ export function AssetLibrary({ projectId, mode = "default", onOpenUsage }: Asset
       </div>
 
       {selectedAsset && (
-        <AssetDetailPanel projectId={projectId} asset={selectedAsset} onOpenUsage={onOpenUsage} />
+        <AssetDetailPanel projectId={projectId} asset={selectedAsset} onOpenUsage={onOpenUsage} mobile={mobile} />
       )}
 
         {/* ===== VIDEO CLIPS (by scene, includes uploaded) ===== */}

@@ -807,7 +807,7 @@ export default function ProjectWorkspacePage() {
                   <div className={`h-full min-h-0 lg:hidden ${mobilePanel === "storyboard" ? "hidden" : ""}`}>
                     {mobilePanel === "assets" && (
                       <div className="h-full overflow-y-auto p-2">
-                        <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} />
+                        <AssetLibrary projectId={projectId} mode={sidebarMode} onOpenUsage={openAssetUsage} mobile />
                       </div>
                     )}
                     {mobilePanel === "scenes" && (

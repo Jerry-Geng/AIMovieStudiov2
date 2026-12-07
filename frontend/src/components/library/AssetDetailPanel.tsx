@@ -88,9 +88,10 @@ interface Props {
   projectId: string;
   asset: AssetResponse;
   onOpenUsage: (target: AssetUsageTarget) => void;
+  mobile?: boolean;
 }
 
-export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
+export function AssetDetailPanel({ projectId, asset, onOpenUsage, mobile = false }: Props) {
   const { setSelectedAssetId, setAssets } = useStudioStore();
 
   const [generating, setGenerating] = useState(false);
@@ -427,11 +428,13 @@ export function AssetDetailPanel({ projectId, asset, onOpenUsage }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in"
+      className={mobile
+        ? "relative z-10 mb-3 animate-fade-in"
+        : "fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in"}
       onClick={handleClose}
     >
       <div
-        className="bg-studio-panel border border-studio-border rounded-xl shadow-2xl w-full max-w-md max-h-[85vh] flex flex-col"
+        className={`bg-studio-panel border border-studio-border rounded-xl shadow-2xl w-full max-w-md flex flex-col ${mobile ? "max-h-none" : "max-h-[85vh]"}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

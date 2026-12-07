@@ -91,7 +91,10 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
   planRequest: { sceneId: string; index: number } | null;
   onPlanRequestHandled: () => void;
 }) {
-  const { scenes, setScenes, selectedSceneId, setSelectedSceneId, setShots } = useStudioStore();
+  const {
+    scenes, setScenes, selectedSceneId, setSelectedSceneId, setShots,
+    assets, selectedAssetId,
+  } = useStudioStore();
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -115,6 +118,7 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
   const [breakdownSaveResult, setBreakdownSaveResult] = useState<{ sceneId: string; shotsSynced: number; overridesPreserved: number } | null>(null);
   const [creatingDraftShotsSceneId, setCreatingDraftShotsSceneId] = useState<string | null>(null);
   const [draftShotsProgress, setDraftShotsProgress] = useState("");
+  const [addingRecipeAssetId, setAddingRecipeAssetId] = useState<string | null>(null);
 
   const refresh = async () => {
     const data = await fetchScenes(projectId);
@@ -625,6 +629,29 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
     }
   };
 
+  const selectedAsset = assets.find((asset) => asset.id === selectedAssetId) ?? null;
+
+  const handleAddSelectedAsset = async (scene: SceneResponse) => {
+    if (!selectedAsset || addingRecipeAssetId) return;
+    const existingAssetIds = new Set((scene.reference_assets || []).map((asset) => asset.asset_id));
+    if (existingAssetIds.has(selectedAsset.id)) return;
+
+    setAddingRecipeAssetId(selectedAsset.id);
+    try {
+      await addSceneReferenceAsset(projectId, scene.id, {
+        asset_id: selectedAsset.id,
+        asset_type: selectedAsset.type,
+        asset_name: selectedAsset.name,
+        image_path: selectedAsset.primary_image || null,
+      });
+      await refreshSceneAndShots();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to add asset to scene");
+    } finally {
+      setAddingRecipeAssetId(null);
+    }
+  };
+
   return (
     <div className={`h-full min-w-0 w-full border-r border-studio-border shrink-0 bg-studio-panel/30 transition-all duration-200 ${collapsed ? "lg:w-10" : "lg:w-64"} overflow-hidden`}>
       <div className="flex items-center justify-between p-2">
@@ -823,9 +850,35 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
                 <div className="mt-1 ml-2 p-3 bg-studio-panel rounded-xl border border-studio-border/50 animate-fade-in space-y-3">
                   {/* Recipe Assets - drag and drop */}
                   <div>
-                    <label className="text-[10px] text-studio-muted uppercase tracking-wider flex items-center gap-1 mb-1.5">
-                      <Layers className="w-3 h-3" /> Recipe Assets
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <label className="text-[10px] text-studio-muted uppercase tracking-wider flex items-center gap-1">
+                        <Layers className="w-3 h-3" /> Recipe Assets
+                      </label>
+                      <div className="flex items-center gap-1.5 lg:hidden">
+                        {selectedAsset ? (
+                          <>
+                            <span className="max-w-[8rem] truncate text-[9px] text-studio-muted" title={selectedAsset.name}>
+                              Selected: {selectedAsset.name}
+                            </span>
+                            <button
+                              type="button"
+                              data-mobile-action="add-selected-asset-to-scene"
+                              onClick={() => void handleAddSelectedAsset(scene)}
+                              disabled={addingRecipeAssetId !== null || recipeAssetIds.has(selectedAsset.id)}
+                              className="shrink-0 rounded-md border border-studio-accent/40 bg-studio-accent/10 px-2 py-1 text-[9px] font-medium text-studio-accent hover:bg-studio-accent/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {addingRecipeAssetId === selectedAsset.id
+                                ? "Adding..."
+                                : recipeAssetIds.has(selectedAsset.id)
+                                  ? "Already in scene"
+                                  : "Add to scene"}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[9px] text-studio-muted/70">Select an asset in the Assets tab first</span>
+                        )}
+                      </div>
+                    </div>
                     <div
                       onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDragOverRecipe(true); }}
                       onDragLeave={() => setDragOverRecipe(false)}
@@ -900,8 +953,11 @@ export function ScenePanel({ projectId, planRequest, onPlanRequestHandled }: {
                       ) : (
                         <div className="flex flex-col items-center justify-center py-3 text-center">
                           <Layers className={`w-5 h-5 mb-1 ${dragOverRecipe ? "text-studio-accent" : "text-studio-muted/40"}`} />
-                          <p className={`text-[10px] ${dragOverRecipe ? "text-studio-accent" : "text-studio-muted"}`}>
+                          <p className={`hidden text-[10px] lg:block ${dragOverRecipe ? "text-studio-accent" : "text-studio-muted"}`}>
                             {dragOverRecipe ? "Drop to add to recipe" : "Drag assets here to build the recipe"}
+                          </p>
+                          <p className="text-center text-[10px] text-studio-muted lg:hidden">
+                            Select an asset in Assets, then add it here
                           </p>
                         </div>
                       )}
