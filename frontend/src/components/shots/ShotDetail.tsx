@@ -21,6 +21,7 @@ import { MegapixelsControl } from "../shared/MegapixelsControl";
 import { CheckpointOverride } from "../shared/CheckpointOverride";
 import { Lightbox } from "../shared/Lightbox";
 import { MultiAnglePanel } from "./MultiAnglePanel";
+import { ShotVideoGeneratePanel } from "./ShotVideoGeneratePanel";
 import { VariationPanel } from "./VariationPanel";
 import { TargetedEditPanel } from "./TargetedEditPanel";
 import { RetakePanel } from "./RetakePanel";
@@ -498,6 +499,17 @@ export function ShotDetail({ shot, projectId, allShots, onRefresh, onClose }: Pr
             </button>
             {poll.error && <p className="mt-2 text-[10px] text-studio-danger bg-studio-danger/10 p-1.5 rounded">{poll.error}</p>}
           </div>
+
+          {/* Single-shot video generation */}
+          {shot.frame_image_path && (
+            <ShotVideoGeneratePanel
+              shot={shot}
+              projectId={projectId}
+              prompt={prompt}
+              referenceImagePaths={linkedImagePaths}
+              onRefresh={onRefresh}
+            />
+          )}
 
           {/* Multi-angle generation */}
           {shot.frame_image_path && (
